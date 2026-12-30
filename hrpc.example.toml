@@ -1,0 +1,140 @@
+# HRPC Example Node Configuration
+# Copy to your OS config path as `hrpc.toml` and enable only the modules this machine needs.
+#   Linux:   ~/.config/hrpc/hrpc.toml (or /etc/hrpc/hrpc.toml)
+#   Windows: %APPDATA%\hrpc\hrpc.toml (or %ProgramData%\hrpc\hrpc.toml)
+#   macOS:   ~/Library/Application Support/hrpc/hrpc.toml
+
+[node]
+# Human-friendly name advertised to peers (defaults to OS hostname)
+name = "my-node"
+# Arbitrary tags used by peers for capability/role routing (e.g. "gpu", "living-room", "handheld", "llm")
+tags = ["desktop"]
+
+[mesh]
+# Bind address for the immutable hrpc-edge TLS/HTTP2/WS listener
+listen = "0.0.0.0:7472"
+# Trust policy: "tailnet" | "paired" | "both"
+trust_mode = "both"
+
+[slots]
+# Dual-slot (A/B) zero-downtime hot-swap settings
+slot_a_port = 7473
+slot_b_port = 7474
+# Standby behavior after dual-slot sync: "warm" (both slots stay running in parallel) | "cold" (standby updated & parked)
+standby_mode = "warm"
+# Seconds to verify newly promoted slot before committing (auto-rolls back to previous slot on fault)
+rollback_window_secs = 10
+# Automatically mirror a verified promotion into the inactive slot when deploying
+auto_sync_standby = true
+# Allow authorized agent sessions / CLI to trigger hot-swap deploys via local IPC
+allow_local_deploy = true
+# Optionally allow authorized remote HRPC peers to push signed slot updates
+allow_remote_deploy = false
+
+[mesh.discovery]
+tailscale = true
+mdns = true
+# Optional explicit peers when operating without Tailscale or across routed subnets
+# [[mesh.static_peers]]
+# address = "192.168.1.50:7472"
+# node_id = "hrpc_..."
+
+[web]
+# Optional embedded Liquid Glass web UI served over the daemon listener
+enabled = true
+# Optional Tailscale Serve / reverse proxy public base URL for display in status responses
+public_url = ""
+
+# ---------------------------------------------------------------------------
+# Opt-in Modules (disabled modules consume zero threads and zero memory)
+# ---------------------------------------------------------------------------
+
+[modules.telemetry]
+enabled = true
+# Idle poll interval when no clients/peers are streaming; boosts automatically while subscribed
+idle_interval_ms = 5000
+active_interval_ms = 1000
+
+[modules.power]
+enabled = true
+# Supply type: "atx_80plus_gold" | "atx_80plus_platinum" | "usb_c_pd" | "barrel" | "battery"
+supply_mode = "atx_80plus_gold"
+psu_rated_w = 850.0
+# Wall path: "direct_outlet" | "surge_protector" | "line_interactive_ups"
+wall_path = "surge_protector"
+# Allow fuzzy thermal/load inference when direct package watt sensors are unavailable
+allow_fuzzy_inference = true
+
+[modules.tuning]
+enabled = false
+default_profile = "balanced"
+# Drivers auto-probe by OS; explicitly disable any driver you do not want touched
+disabled_drivers = []
+
+[modules.surfaces]
+enabled = false
+# Optional generic UDP HUD listener (disabled when port = 0)
+hud_udp_port = 0
+# [[modules.surfaces.matrices]]
+# id = "front-matrix"
+# driver = "auto"            # e.g. "asus_ryuo_22x16", "openrgb_matrix", "mock"
+# rotation_deg = 0.0
+# edge_fade_px = 0.0
+
+[modules.peripherals]
+enabled = false
+controller_roster = true
+# Optional generic HID-to-audio bridge (e.g. Bluetooth controller microphone -> OS audio sink)
+hid_audio_bridge = false
+hid_audio_sink = ""
+
+[modules.av]
+enabled = false
+# [[modules.av.devices]]
+# id = "living-room-tv"
+# kind = "lg_webos"          # "wol" | "hdmi_cec" | "lg_webos" | "http_webhook"
+# host = "192.168.1.25"
+# mac = "AA:BB:CC:DD:EE:FF"
+
+[modules.workloads]
+enabled = false
+# Declarative managed local services (ComfyUI, llama.cpp, Ollama, MLX, etc.)
+# [[modules.workloads.services]]
+# id = "comfyui"
+# command = ["python", "main.py", "--listen", "127.0.0.1", "--port", "8188"]
+# cwd = "/path/to/ComfyUI"
+# health_url = "http://127.0.0.1:8188/system_stats"
+# free_resources_url = "http://127.0.0.1:8188/free"
+# capabilities = ["image_gen"]
+
+[modules.assets]
+enabled = false
+# Tombstone-tracked 1:1 synced vaults exposed to authorized HRPC peers
+# [[modules.assets.vaults]]
+# id = "outputs"
+# path = "/path/to/outputs"
+# access = "read_write"      # "read_only" | "read_write"
+# delete_mode = "trash"      # "trash" | "permanent" | "deny"
+# tombstone_ttl_days = 30
+
+[modules.assets.classifier]
+enabled = false
+# "mesh" routes automatically to any online peer advertising `openai_compat`; or specify an explicit URL
+llm_endpoint = "mesh"
+sidecar_suffixes = [".json", ".info", ".sha256", ".preview.png", ".preview.jpg", ".preview.webp"]
+
+[modules.jobs]
+enabled = false
+jobs_dir = ""
+# Pre-emption: pause/free named workloads before launching GPU-heavy jobs
+preempt_workloads = []
+# [[modules.jobs.backends]]
+# id = "lora-musubi"
+# command = ["/path/to/venv/bin/python", "/path/to/trainer.py"]
+# supports = ["flux", "anima", "wan"]
+
+[modules.ops]
+enabled = false
+allow_service_control = false
+# Optional snapshot/save sync hook (e.g. wrapping ludusavi or native vault snapshots)
+snapshot_tool = ""
