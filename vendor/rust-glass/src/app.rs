@@ -386,7 +386,15 @@ impl<A: App> Host<A> {
 
         let stats = live.renderer.poll_stats();
         self.ctx.apply_stats(stats);
-        let ppp = live.window.scale_factor() as f32;
+        let os_ppp = live.window.scale_factor() as f32;
+        self.ctx.os_scale_factor = os_ppp;
+        self.ctx.monitor_physical_size = live
+            .window
+            .current_monitor()
+            .map(|m| (m.size().width, m.size().height))
+            .unwrap_or((width, height));
+        let user_scale = self.ctx.ui_scale.clamp(0.75, 1.75);
+        let ppp = (os_ppp * user_scale).clamp(0.5, 4.0);
         let size = vec2(width as f32, height as f32) / ppp;
         let events = std::mem::take(&mut self.events);
         let time = (now - self.start).as_secs_f64();
@@ -402,8 +410,8 @@ impl<A: App> Host<A> {
                         live.window.set_ime_allowed(true);
                     }
                     live.window.set_ime_cursor_area(
-                        LogicalPosition::new(r.min.x, r.min.y),
-                        LogicalSize::new(r.width().max(1.0), r.height().max(1.0)),
+                        LogicalPosition::new(r.min.x * user_scale, r.min.y * user_scale),
+                        LogicalSize::new((r.width() * user_scale).max(1.0), (r.height() * user_scale).max(1.0)),
                     );
                 }
                 None => live.window.set_ime_allowed(false),
@@ -646,7 +654,9 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         if let Some(l) = &mut self.live {
             l.access.process_event(&l.window, &ev);
         }
-        let ppp = self.live.as_ref().map_or(1.0, |l| l.window.scale_factor());
+        let ppp = (self.live.as_ref().map_or(1.0, |l| l.window.scale_factor())
+            * self.ctx.ui_scale.clamp(0.75, 1.75) as f64)
+            .clamp(0.5, 4.0);
         let mut dirty = true;
         let label = match &ev {
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } => "press",

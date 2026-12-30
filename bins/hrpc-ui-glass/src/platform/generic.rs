@@ -51,3 +51,14 @@ pub fn single_instance_or_focus() -> bool {
 pub fn pick_image_file() -> Option<String> {
     None
 }
+
+pub fn ensure_tray_running() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let tray = dir.join("hrpc-tray");
+        if tray.exists() {
+            let _ = std::process::Command::new(tray).spawn();
+        }
+    }
+}

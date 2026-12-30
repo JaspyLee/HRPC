@@ -16,7 +16,8 @@ use app::HrpcGlassApp;
 use clap::Parser;
 use client::ClientHandle;
 use config::{
-    has_handheld_session_env, resolve_effective_form_factor, FormFactorMode, UiGlassConfig,
+    has_handheld_session_env, resolve_effective_form_factor, DensityMode, FormFactorMode,
+    UiGlassConfig,
 };
 use hrpc_proto::DEFAULT_EDGE_PORT;
 use platform::PlatformHost;
@@ -31,6 +32,12 @@ struct Args {
     #[arg(long, default_value = "auto")]
     profile: String,
     #[arg(long)]
+    scale: Option<f32>,
+    #[arg(long)]
+    density: Option<String>,
+    #[arg(long)]
+    no_tray: bool,
+    #[arg(long)]
     tab: Option<String>,
 }
 
@@ -40,16 +47,26 @@ fn main() {
     }
 
     let args = Args::parse();
+    if !args.no_tray {
+        platform::ensure_tray_running();
+    }
+
     let mut cfg = UiGlassConfig::load();
     if !args.profile.eq_ignore_ascii_case("auto") {
         cfg.layout_mode = FormFactorMode::parse(&args.profile);
+    }
+    if let Some(s) = args.scale {
+        cfg.ui_scale = s.clamp(0.75, 1.60);
+    }
+    if let Some(ref d) = args.density {
+        cfg.density_mode = DensityMode::parse(d);
     }
 
     let initial_form = resolve_effective_form_factor(
         cfg.layout_mode,
         hrpc_hal::os_name(),
         &[],
-        1040.0,
+        1280.0,
         has_handheld_session_env(),
     );
 
@@ -59,7 +76,7 @@ fn main() {
     let (rgba, w, h) = icon::window_icon_rgba();
     let options = rust_glass::Options {
         title: "HRPC Liquid Glass".to_string(),
-        size: (1040.0, 720.0),
+        size: initial_form.default_window_size,
         min_size: (680.0, 520.0),
         vsync: true,
         low_power: initial_form.low_power_gpu,

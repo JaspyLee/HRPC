@@ -572,10 +572,17 @@ impl<'a> Ui<'a> {
                 p.stroke(r, 20.0, 1.0, border);
             }
         }
-        let max = Rect { min: start + vec2(18.0, 16.0), max: vec2(start.x + w - 18.0, self.max_rect.max.y) };
+        let (pad_x, pad_y) = if self.ctx.theme.spacing <= 7.5 {
+            (12.0, 9.0)
+        } else if self.ctx.theme.spacing <= 9.0 {
+            (14.0, 11.0)
+        } else {
+            (18.0, 16.0)
+        };
+        let max = Rect { min: start + vec2(pad_x, pad_y), max: vec2(self.max_rect.max.x - pad_x, self.max_rect.max.y) };
         let mut ui = self.sub(id, max, Dir::Vertical);
         let out = f(&mut ui);
-        let used = ui.content.size().y + 32.0;
+        let used = ui.content.size().y + pad_y * 2.0;
         self.remember(id.with("card"), vec2(w, used));
         self.allocate(vec2(w, used));
         out

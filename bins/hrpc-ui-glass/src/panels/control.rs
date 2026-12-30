@@ -40,6 +40,197 @@ pub struct ControlPanel {
     synced_power_cfg: bool,
 }
 
+impl ControlPanel {
+    fn render_tuning_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let tuning = ctx.snap.rpc("tuning.status");
+        let active_mode = tuning
+            .and_then(|v| v.get("active_mode").and_then(|x| x.as_str()))
+            .unwrap_or("—");
+        let backend = tuning
+            .and_then(|v| v.get("ryzen_backend").and_then(|x| x.as_str()))
+            .unwrap_or("OS Power");
+
+        ui.card(|ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Performance Profile");
+                ui.space(8.0);
+                badge_pill(ui, &active_mode.to_uppercase(), ui.ctx.theme.accent);
+                ui.space(6.0);
+                ui.caption(backend);
+            });
+
+            ui.horizontal(|ui| {
+                for (key, label) in [
+                    ("silent", "Silent (Eco)"),
+                    ("balanced", "Balanced"),
+                    ("turbo", "Turbo"),
+                ] {
+                    let is_active = active_mode.eq_ignore_ascii_case(key);
+                    let resp = if is_active {
+                        ui.prominent_button(label)
+                    } else {
+                        ui.button(label)
+                    };
+                    if resp.clicked() {
+                        ctx.client.call_rpc(
+                            "tuning.set_mode",
+                            json!({ "mode": key }),
+                            Some(format!("Mode -> {label}")),
+                            true,
+                        );
+                    }
+                }
+                if ctx.snap.has_capability("fan_curves") && ui.button("Restore Fans").clicked() {
+                    ctx.client.call_rpc(
+                        "tuning.restore_fans",
+                        json!({}),
+                        Some("Factory fan curves restored".into()),
+                        true,
+                    );
+                }
+            });
+
+            let slider_w = ctx.display.slider_width(ui.available_width());
+            if ctx.snap.has_capability("gpu_power_limit") {
+                ui.label(&format!("GPU Power Limit: {:.0} W", self.gpu_limit_w));
+                if ui
+                    .add(
+                        Slider::new(&mut self.gpu_limit_w, 150.0..=340.0)
+                            .step(5.0)
+                            .width(slider_w),
+                    )
+                    .released
+                {
+                    ctx.client.call_rpc(
+                        "tuning.set_gpu_limit",
+                        json!({ "watts": self.gpu_limit_w.round() as u32 }),
+                        Some(format!("GPU Limit -> {:.0}W", self.gpu_limit_w)),
+                        true,
+                    );
+                }
+            }
+
+            if ctx.snap.has_capability("amd_smu") {
+                ui.label(&format!("All-Core Curve Optimizer: {:.0}", self.co_all));
+                if ui
+                    .add(
+                        Slider::new(&mut self.co_all, -50.0..=30.0)
+                            .step(1.0)
+                            .width(slider_w),
+                    )
+                    .released
+                {
+                    ctx.client.call_rpc(
+                        "tuning.set_co",
+                        json!({ "all_core": self.co_all.round() as i32 }),
+                        Some(format!("Curve Optimizer -> {:.0}", self.co_all)),
+                        true,
+                    );
+                }
+            }
+        });
+    }
+
+    fn render_power_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let pwr = ctx.snap.rpc("power.status");
+        let est = pwr.and_then(|v| v.get("estimate"));
+        ui.card(|ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Wall Power Estimator");
+                ui.space(8.0);
+                let conf = est
+                    .and_then(|e| e.get("confidence").and_then(|x| x.as_str()))
+                    .unwrap_or("Pending");
+                badge_pill(ui, conf, Color::hex(0x34D399));
+            });
+
+            let wall_w = est
+                .and_then(|e| e.get("wall_w").and_then(|x| x.as_f64()))
+                .map(|w| format!("{w:.1} W"))
+                .unwrap_or_else(|| "— W".into());
+            ui.heading(&wall_w);
+
+            if let Some(e) = est {
+                let lo = e.get("wall_low_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let hi = e.get("wall_high_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let psu = e
+                    .get("psu_efficiency_pct")
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(0.0);
+                let e2e = e
+                    .get("end_to_end_efficiency_pct")
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(0.0);
+                let kwh = e.get("daily_kwh").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let usd = e
+                    .get("projected_daily_cost_usd")
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(0.0);
+                ui.secondary(&format!(
+                    "Band: {lo:.0}..{hi:.0} W  •  PSU: {psu:.1}%  •  E2E: {e2e:.1}%  •  {kwh:.2} kWh (${usd:.2}/d)"
+                ));
+
+                if let Some(b) = e.get("breakdown") {
+                    let vrm = b.get("vrm_loss_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let psul = b.get("psu_loss_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let outl = b
+                        .get("outlet_and_cord_loss_w")
+                        .and_then(|x| x.as_f64())
+                        .unwrap_or(0.0);
+                    ui.caption(&format!(
+                        "Losses — VRM: {vrm:.1}W  •  PSU/Adapter: {psul:.1}W  •  Outlet/UPS: {outl:.1}W"
+                    ));
+                }
+            }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ComboBox::new(&mut self.preset_idx, PRESET_LABELS)
+                    .width(155.0)
+                    .show(ui)
+                    || ComboBox::new(&mut self.supply_idx, SUPPLY_LABELS)
+                        .width(155.0)
+                        .show(ui)
+                    || ComboBox::new(&mut self.path_idx, PATH_LABELS)
+                        .width(140.0)
+                        .show(ui)
+                {
+                    let preset = PRESET_KEYS
+                        .get(self.preset_idx)
+                        .copied()
+                        .unwrap_or("GenericDesktop");
+                    let supply = SUPPLY_KEYS
+                        .get(self.supply_idx)
+                        .copied()
+                        .unwrap_or("AtxPsu80PlusGold");
+                    let wall_path = PATH_KEYS
+                        .get(self.path_idx)
+                        .copied()
+                        .unwrap_or("DirectOutlet");
+                    ctx.client.call_rpc(
+                        "power.configure",
+                        json!({
+                            "preset": preset,
+                            "supply": supply,
+                            "wall_path": wall_path,
+                        }),
+                        Some("Power topology updated".into()),
+                        true,
+                    );
+                }
+                if ui.button("Reset").clicked() {
+                    ctx.client.call_rpc(
+                        "power.reset_session",
+                        json!({}),
+                        Some("Power session reset".into()),
+                        true,
+                    );
+                }
+            });
+        });
+    }
+}
+
 impl GlassPanel for ControlPanel {
     fn id(&self) -> &'static str {
         "control"
@@ -74,7 +265,6 @@ impl GlassPanel for ControlPanel {
             return;
         }
 
-        // Sync initial slider values once from live node state.
         if !self.synced_limits
             && let Some(t) = ctx.snap.rpc("tuning.status")
         {
@@ -110,106 +300,38 @@ impl GlassPanel for ControlPanel {
             self.synced_power_cfg = true;
         }
 
-        // Performance tuning card (only if tuning or profiles capability exists)
-        if ctx.snap.has_module("tuning") {
-            let tuning = ctx.snap.rpc("tuning.status");
-            let active_mode = tuning
-                .and_then(|v| v.get("active_mode").and_then(|x| x.as_str()))
-                .unwrap_or("—");
-            let backend = tuning
-                .and_then(|v| v.get("ryzen_backend").and_then(|x| x.as_str()))
-                .unwrap_or("OS Power");
+        let has_tuning = ctx.snap.has_module("tuning");
+        let has_power = ctx.snap.has_module("power");
+        let top_cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 440.0, 2);
 
-            ui.card(|ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("Performance Profile");
-                    ui.space(8.0);
-                    badge_pill(ui, &active_mode.to_uppercase(), ui.ctx.theme.accent);
-                    ui.space(6.0);
-                    ui.caption(backend);
-                });
-
-                ui.horizontal(|ui| {
-                    for (key, label) in [
-                        ("silent", "Silent (Eco)"),
-                        ("balanced", "Balanced"),
-                        ("turbo", "Turbo"),
-                    ] {
-                        let is_active = active_mode.eq_ignore_ascii_case(key);
-                        let resp = if is_active {
-                            ui.prominent_button(label)
-                        } else {
-                            ui.button(label)
-                        };
-                        if resp.clicked() {
-                            ctx.client.call_rpc(
-                                "tuning.set_mode",
-                                json!({ "mode": key }),
-                                Some(format!("Mode -> {label}")),
-                                true,
-                            );
-                        }
-                    }
-                    if ctx.snap.has_capability("fan_curves")
-                        && ui.button("Restore Fans").clicked()
-                    {
-                        ctx.client.call_rpc(
-                            "tuning.restore_fans",
-                            json!({}),
-                            Some("Factory fan curves restored".into()),
-                            true,
-                        );
-                    }
-                });
-
-                if ctx.snap.has_capability("gpu_power_limit") {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(&format!("GPU Power Limit: {:.0} W", self.gpu_limit_w));
-                    });
-                    if ui
-                        .add(
-                            Slider::new(&mut self.gpu_limit_w, 150.0..=340.0)
-                                .step(5.0)
-                                .width(360.0),
-                        )
-                        .released
-                    {
-                        ctx.client.call_rpc(
-                            "tuning.set_gpu_limit",
-                            json!({ "watts": self.gpu_limit_w.round() as u32 }),
-                            Some(format!("GPU Limit -> {:.0}W", self.gpu_limit_w)),
-                            true,
-                        );
-                    }
-                }
-
-                if ctx.snap.has_capability("amd_smu") {
-                    ui.horizontal(|ui| {
-                        ui.label(&format!("All-Core Curve Optimizer: {:.0}", self.co_all));
-                    });
-                    if ui
-                        .add(
-                            Slider::new(&mut self.co_all, -50.0..=30.0)
-                                .step(1.0)
-                                .width(360.0),
-                        )
-                        .released
-                    {
-                        ctx.client.call_rpc(
-                            "tuning.set_co",
-                            json!({ "all_core": self.co_all.round() as i32 }),
-                            Some(format!("Curve Optimizer -> {:.0}", self.co_all)),
-                            true,
-                        );
-                    }
+        if has_tuning && has_power && top_cols >= 2 {
+            ui.grid(2, 10.0, |ui, col| {
+                if col == 0 {
+                    self.render_tuning_card(ui, ctx);
+                } else {
+                    self.render_power_card(ui, ctx);
                 }
             });
+        } else {
+            if has_tuning {
+                self.render_tuning_card(ui, ctx);
+            }
+            if has_power {
+                self.render_power_card(ui, ctx);
+            }
         }
 
-        // Telemetry cards (shown generically whenever telemetry.snapshot is available)
+        // Telemetry row (3-col on wide desktop, 2-col on medium, 1-col on Handheld)
         if let Some(tel) = ctx.snap.rpc("telemetry.snapshot") {
-            let render_cpu_card = |ui: &mut Ui| {
+            let mobo = tel.get("mobo").filter(|m| !m.is_null());
+            let has_fans = mobo.is_some_and(|m| {
+                m.get("cpu_fan_rpm").and_then(|v| v.as_u64()).is_some()
+                    || m.get("chassis_fan_rpm").and_then(|v| v.as_u64()).is_some()
+                    || m.get("aio_pump_rpm").and_then(|v| v.as_u64()).is_some()
+                    || m.get("vrm_fan_rpm").and_then(|v| v.as_u64()).is_some()
+            });
+
+            let render_cpu = |ui: &mut Ui| {
                 ui.card(|ui| {
                     ui.subheading("Processor / APU");
                     let temp = tel
@@ -233,11 +355,12 @@ impl GlassPanel for ControlPanel {
                         .and_then(|v| v.as_f64())
                         .map(|v| format!("{v:.3} V"))
                         .unwrap_or_else(|| "—".into());
-                    ui.secondary(&format!("PPT: {ppt}  •  Clock: {clk}  •  Vcore: {vc}"));
+                    ui.secondary(&format!("PPT: {ppt}  •  {clk}"));
+                    ui.caption(&format!("Core Voltage: {vc}"));
                 });
             };
 
-            let render_gpu_card = |ui: &mut Ui| {
+            let render_gpu = |ui: &mut Ui| {
                 ui.card(|ui| {
                     let gname = tel
                         .pointer("/gpu/name")
@@ -255,150 +378,71 @@ impl GlassPanel for ControlPanel {
                         .and_then(|v| v.as_f64())
                         .map(|w| format!("{w:.1} W"))
                         .unwrap_or_else(|| "—".into());
-                    let vram = match (
-                        tel.pointer("/gpu/vram_used_mb").and_then(|v| v.as_u64()),
-                        tel.pointer("/gpu/vram_total_mb").and_then(|v| v.as_u64()),
-                    ) {
-                        (Some(u), Some(t)) => format!("{u} / {t} MB"),
-                        _ => "—".into(),
-                    };
                     let util = tel
                         .pointer("/gpu/util_pct")
                         .and_then(|v| v.as_u64())
                         .map(|u| format!("{u}%"))
                         .unwrap_or_else(|| "—".into());
-                    ui.secondary(&format!("Power: {pwr}  •  Util: {util}  •  VRAM: {vram}"));
+                    let used = tel.pointer("/gpu/vram_used_mb").and_then(|v| v.as_u64());
+                    let total = tel.pointer("/gpu/vram_total_mb").and_then(|v| v.as_u64());
+                    ui.secondary(&format!("Power: {pwr}  •  Util: {util}"));
+                    if let (Some(u), Some(t)) = (used, total) {
+                        ui.caption(&format!("VRAM: {u} / {t} MB"));
+                        ui.progress((u as f32 / t.max(1) as f32).clamp(0.0, 1.0));
+                    }
                 });
             };
 
-            if ctx.form.compact_columns {
-                render_cpu_card(ui);
-                render_gpu_card(ui);
-            } else {
-                ui.grid(2, 12.0, |ui, col| {
-                    if col == 0 {
-                        render_cpu_card(ui);
-                    } else {
-                        render_gpu_card(ui);
-                    }
-                });
-            }
-
-            if let Some(mobo) = tel.get("mobo")
-                && !mobo.is_null()
-            {
-                let cpu_rpm = mobo.get("cpu_fan_rpm").and_then(|v| v.as_u64());
-                let cha_rpm = mobo.get("chassis_fan_rpm").and_then(|v| v.as_u64());
-                let aio_rpm = mobo.get("aio_pump_rpm").and_then(|v| v.as_u64());
-                let vrm_rpm = mobo.get("vrm_fan_rpm").and_then(|v| v.as_u64());
-                if cpu_rpm.is_some() || cha_rpm.is_some() || aio_rpm.is_some() || vrm_rpm.is_some() {
+            let render_fans = |ui: &mut Ui| {
+                if let Some(m) = mobo {
                     ui.card(|ui| {
                         ui.subheading("Cooling & Fans");
-                        let fmt = |v: Option<u64>| {
-                            v.map(|r| format!("{r} RPM"))
+                        let fmt = |k: &str| {
+                            m.get(k)
+                                .and_then(|v| v.as_u64())
+                                .map(|r| format!("{r} RPM"))
                                 .unwrap_or_else(|| "—".into())
                         };
                         ui.secondary(&format!(
-                            "CPU: {}   •   Chassis: {}   •   Pump: {}   •   VRM: {}",
-                            fmt(cpu_rpm),
-                            fmt(cha_rpm),
-                            fmt(aio_rpm),
-                            fmt(vrm_rpm)
+                            "CPU: {}  •  Chassis: {}",
+                            fmt("cpu_fan_rpm"),
+                            fmt("chassis_fan_rpm")
+                        ));
+                        ui.caption(&format!(
+                            "AIO Pump: {}  •  VRM: {}",
+                            fmt("aio_pump_rpm"),
+                            fmt("vrm_fan_rpm")
                         ));
                     });
                 }
-            }
-        }
+            };
 
-        // Wall Power Estimator (generic across all devices)
-        if ctx.snap.has_module("power") {
-            let pwr = ctx.snap.rpc("power.status");
-            let est = pwr.and_then(|v| v.get("estimate"));
-            ui.card(|ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("Wall Power Estimator");
-                    ui.space(8.0);
-                    let conf = est
-                        .and_then(|e| e.get("confidence").and_then(|x| x.as_str()))
-                        .unwrap_or("Pending");
-                    badge_pill(ui, conf, Color::hex(0x34D399));
+            let max_c = if has_fans { 3 } else { 2 };
+            let cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 320.0, max_c);
+            if cols >= 3 && has_fans {
+                ui.grid(3, 10.0, |ui, col| match col {
+                    0 => render_cpu(ui),
+                    1 => render_gpu(ui),
+                    _ => render_fans(ui),
                 });
-
-                let wall_w = est
-                    .and_then(|e| e.get("wall_w").and_then(|x| x.as_f64()))
-                    .map(|w| format!("{w:.1} W"))
-                    .unwrap_or_else(|| "— W".into());
-                ui.heading(&wall_w);
-
-                if let Some(e) = est {
-                    let lo = e.get("wall_low_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
-                    let hi = e.get("wall_high_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
-                    let psu = e
-                        .get("psu_efficiency_pct")
-                        .and_then(|x| x.as_f64())
-                        .unwrap_or(0.0);
-                    let e2e = e
-                        .get("end_to_end_efficiency_pct")
-                        .and_then(|x| x.as_f64())
-                        .unwrap_or(0.0);
-                    let kwh = e.get("daily_kwh").and_then(|x| x.as_f64()).unwrap_or(0.0);
-                    let usd = e
-                        .get("projected_daily_cost_usd")
-                        .and_then(|x| x.as_f64())
-                        .unwrap_or(0.0);
-                    ui.secondary(&format!(
-                        "Band: {lo:.0}..{hi:.0} W  •  PSU: {psu:.1}%  •  E2E: {e2e:.1}%  •  Daily: {kwh:.2} kWh (${usd:.2}/d)"
-                    ));
-
-                    if let Some(b) = e.get("breakdown") {
-                        let vrm = b.get("vrm_loss_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
-                        let psul = b.get("psu_loss_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
-                        let outl = b
-                            .get("outlet_and_cord_loss_w")
-                            .and_then(|x| x.as_f64())
-                            .unwrap_or(0.0);
-                        ui.caption(&format!(
-                            "Losses — VRM: {vrm:.1}W  •  PSU/Adapter: {psul:.1}W  •  Outlet/UPS: {outl:.1}W"
-                        ));
+            } else if cols == 2 {
+                ui.grid(2, 10.0, |ui, col| {
+                    if col == 0 {
+                        render_cpu(ui);
+                    } else {
+                        render_gpu(ui);
                     }
+                });
+                if has_fans {
+                    render_fans(ui);
                 }
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ComboBox::new(&mut self.preset_idx, PRESET_LABELS)
-                        .width(175.0)
-                        .show(ui)
-                        || ComboBox::new(&mut self.supply_idx, SUPPLY_LABELS)
-                            .width(175.0)
-                            .show(ui)
-                        || ComboBox::new(&mut self.path_idx, PATH_LABELS)
-                            .width(160.0)
-                            .show(ui)
-                    {
-                        let preset = PRESET_KEYS.get(self.preset_idx).copied().unwrap_or("GenericDesktop");
-                        let supply = SUPPLY_KEYS.get(self.supply_idx).copied().unwrap_or("AtxPsu80PlusGold");
-                        let wall_path = PATH_KEYS.get(self.path_idx).copied().unwrap_or("DirectOutlet");
-                        ctx.client.call_rpc(
-                            "power.configure",
-                            json!({
-                                "preset": preset,
-                                "supply": supply,
-                                "wall_path": wall_path,
-                            }),
-                            Some("Power topology updated".into()),
-                            true,
-                        );
-                    }
-                    if ui.button("Reset Session").clicked() {
-                        ctx.client.call_rpc(
-                            "power.reset_session",
-                            json!({}),
-                            Some("Power session reset".into()),
-                            true,
-                        );
-                    }
-                });
-            });
+            } else {
+                render_cpu(ui);
+                render_gpu(ui);
+                if has_fans {
+                    render_fans(ui);
+                }
+            }
         }
     }
 }

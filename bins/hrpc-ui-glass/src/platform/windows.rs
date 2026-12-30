@@ -22,16 +22,17 @@ use windows::Win32::Graphics::Gdi::{
     GetDC, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, GetSystemMetrics, SetForegroundWindow, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_RESTORE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    FindWindowW, GetClientRect, GetSystemMetrics, GetWindowRect, SetForegroundWindow,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, HWND_NOTOPMOST,
+    HWND_TOPMOST, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 
 pub const WINDOW_TITLE: &str = "HRPC Liquid Glass";
@@ -80,7 +81,38 @@ impl PlatformHost {
         if let Ok(handle) = window.window_handle()
             && let RawWindowHandle::Win32(win32) = handle.as_raw()
         {
-            self.hwnd.store(win32.hwnd.get(), Ordering::Relaxed);
+            let raw = win32.hwnd.get();
+            self.hwnd.store(raw, Ordering::Relaxed);
+            let hwnd = HWND(raw as *mut c_void);
+            unsafe {
+                let mut work = RECT::default();
+                let mut win = RECT::default();
+                if SystemParametersInfoW(
+                    SPI_GETWORKAREA,
+                    0,
+                    Some((&mut work as *mut RECT).cast()),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                )
+                .is_ok()
+                    && GetWindowRect(hwnd, &mut win).is_ok()
+                {
+                    let work_w = (work.right - work.left).max(400);
+                    let work_h = (work.bottom - work.top).max(320);
+                    let win_w = (win.right - win.left).min(work_w - 24);
+                    let win_h = (win.bottom - win.top).min(work_h - 24);
+                    let x = work.left + (work_w - win_w) / 2;
+                    let y = work.top + (work_h - win_h) / 2;
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        x,
+                        y,
+                        win_w,
+                        win_h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
         }
     }
 
@@ -390,6 +422,28 @@ pub fn pick_image_file() -> Option<String> {
         None
     } else {
         Some(path)
+    }
+}
+
+pub fn ensure_tray_running() {
+    let name: Vec<u16> = "Local\\HRPC_TRAY_MUTEX\0".encode_utf16().collect();
+    let already_running = unsafe {
+        OpenMutexW(SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000), false, PCWSTR(name.as_ptr())).is_ok()
+    };
+    if already_running {
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let tray = dir.join("hrpc-tray.exe");
+        if tray.exists() {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut cmd = std::process::Command::new(tray);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = cmd.spawn();
+        }
     }
 }
 

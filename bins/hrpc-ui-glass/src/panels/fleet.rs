@@ -4,25 +4,8 @@ use rust_glass::prelude::*;
 
 pub struct FleetPanel;
 
-impl GlassPanel for FleetPanel {
-    fn id(&self) -> &'static str {
-        "fleet"
-    }
-
-    fn title(&self) -> &'static str {
-        "Fleet"
-    }
-
-    fn icon(&self) -> Icon {
-        Icon::Wifi
-    }
-
-    fn is_available(&self, _snap: &UiSnapshot) -> bool {
-        true
-    }
-
-    fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        // Dual-Slot A/B Supervisor
+impl FleetPanel {
+    fn render_slots_card(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         ui.card(|ui| {
             ui.horizontal(|ui| {
                 ui.heading("Dual-Slot A/B Supervisor");
@@ -39,7 +22,7 @@ impl GlassPanel for FleetPanel {
 
             if let Some(ref e) = ctx.snap.edge {
                 ui.caption(&format!(
-                    "Edge v{} (PID {}, {:.1} MB)  •  Standby mode: {}  •  Listen: {}",
+                    "Edge v{} (PID {}, {:.1} MB)  •  Standby: {}  •  {}",
                     e.edge_version,
                     e.edge_pid,
                     e.edge_rss_bytes as f64 / 1_048_576.0,
@@ -50,7 +33,7 @@ impl GlassPanel for FleetPanel {
                     let mb = s.rss_bytes as f64 / 1_048_576.0;
                     let hash = s.binary_hash.as_deref().unwrap_or("—");
                     ui.label(&format!(
-                        "Slot {} ({})  •  Port {}  •  PID {:?}  •  Healthy: {}  •  {mb:.1} MB  •  {hash}",
+                        "Slot {} ({})  •  :{}  •  PID {:?}  •  Healthy: {}  •  {mb:.1} MB  •  {hash}",
                         s.slot.as_str().to_uppercase(),
                         s.role.as_str(),
                         s.port,
@@ -74,8 +57,9 @@ impl GlassPanel for FleetPanel {
                 }
             });
         });
+    }
 
-        // Fleet Peers + Remote Target Switching
+    fn render_peers_card(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         ui.card(|ui| {
             ui.horizontal(|ui| {
                 ui.heading("Fleet Peers");
@@ -131,5 +115,39 @@ impl GlassPanel for FleetPanel {
                 }
             }
         });
+    }
+}
+
+impl GlassPanel for FleetPanel {
+    fn id(&self) -> &'static str {
+        "fleet"
+    }
+
+    fn title(&self) -> &'static str {
+        "Fleet"
+    }
+
+    fn icon(&self) -> Icon {
+        Icon::Wifi
+    }
+
+    fn is_available(&self, _snap: &UiSnapshot) -> bool {
+        true
+    }
+
+    fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 440.0, 2);
+        if cols >= 2 {
+            ui.grid(2, 10.0, |ui, col| {
+                if col == 0 {
+                    self.render_slots_card(ui, ctx);
+                } else {
+                    self.render_peers_card(ui, ctx);
+                }
+            });
+        } else {
+            self.render_slots_card(ui, ctx);
+            self.render_peers_card(ui, ctx);
+        }
     }
 }

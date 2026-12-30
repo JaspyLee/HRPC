@@ -9,7 +9,7 @@ pub mod peripherals;
 pub mod surfaces;
 
 use crate::client::{ClientHandle, UiSnapshot};
-use crate::config::{EffectiveFormFactor, UiGlassConfig};
+use crate::config::{DisplayMetrics, EffectiveFormFactor, UiGlassConfig};
 use crate::platform::PlatformCapabilities;
 use rust_glass::prelude::*;
 
@@ -18,6 +18,7 @@ pub struct PanelContext<'a> {
     pub cfg: &'a mut UiGlassConfig,
     pub client: &'a ClientHandle,
     pub form: EffectiveFormFactor,
+    pub display: DisplayMetrics,
     pub platform_caps: PlatformCapabilities,
     pub config_dirty: &'a mut bool,
 }

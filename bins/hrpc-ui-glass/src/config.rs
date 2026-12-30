@@ -1,5 +1,6 @@
 use rust_glass::{Color, Quality};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -33,8 +34,116 @@ impl FormFactorMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "desktop" => FormFactorMode::Desktop,
             "tablet" | "z13" => FormFactorMode::Tablet,
-            "handheld" | "ally" | "bazzite" => FormFactorMode::Handheld,
+            "handheld" | "ally" | "bazzite" | "steamos" => FormFactorMode::Handheld,
             _ => FormFactorMode::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DensityMode {
+    #[default]
+    Auto,
+    Compact,
+    Balanced,
+    Spacious,
+}
+
+impl DensityMode {
+    pub const ALL: [DensityMode; 4] = [
+        DensityMode::Auto,
+        DensityMode::Compact,
+        DensityMode::Balanced,
+        DensityMode::Spacious,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DensityMode::Auto => "Auto (By Form Factor)",
+            DensityMode::Compact => "Compact (Feature-Dense)",
+            DensityMode::Balanced => "Balanced",
+            DensityMode::Spacious => "Spacious (Touch / Handheld)",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "compact" | "dense" => DensityMode::Compact,
+            "balanced" => DensityMode::Balanced,
+            "spacious" | "touch" | "handheld" => DensityMode::Spacious,
+            _ => DensityMode::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectiveDensity {
+    Compact,
+    Balanced,
+    Spacious,
+}
+
+impl EffectiveDensity {
+    pub fn label(self) -> &'static str {
+        match self {
+            EffectiveDensity::Compact => "Compact",
+            EffectiveDensity::Balanced => "Balanced",
+            EffectiveDensity::Spacious => "Spacious",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DisplayOverride {
+    pub ui_scale: f32,
+    pub density: DensityMode,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplayMetrics {
+    pub display_key: String,
+    pub os_scale: f32,
+    pub ui_scale: f32,
+    pub effective_ppp: f32,
+    pub density: EffectiveDensity,
+    pub body_size: f32,
+    pub caption_size: f32,
+    pub title_size: f32,
+    pub control_height: f32,
+    pub spacing: f32,
+}
+
+impl DisplayMetrics {
+    pub fn is_dense(&self) -> bool {
+        self.density == EffectiveDensity::Compact
+    }
+
+    pub fn columns(&self, form: FormFactor, avail_w: f32, min_col_w: f32, max_cols: usize) -> usize {
+        if form == FormFactor::Handheld || self.density == EffectiveDensity::Spacious {
+            return 1;
+        }
+        let mult = match self.density {
+            EffectiveDensity::Compact => 0.88,
+            EffectiveDensity::Balanced => 1.0,
+            EffectiveDensity::Spacious => 1.25,
+        };
+        let eff_min = (min_col_w * mult).max(200.0);
+        ((avail_w / eff_min).floor() as usize).clamp(1, max_cols.max(1))
+    }
+
+    pub fn slider_width(&self, avail_w: f32) -> f32 {
+        (avail_w - 12.0).clamp(140.0, 360.0)
+    }
+
+    pub fn input_width(&self, avail_w: f32, frac: f32) -> f32 {
+        (avail_w * frac).clamp(140.0, 360.0)
+    }
+
+    pub fn list_limit(&self, dense: usize, balanced: usize, spacious: usize) -> usize {
+        match self.density {
+            EffectiveDensity::Compact => dense,
+            EffectiveDensity::Balanced => balanced,
+            EffectiveDensity::Spacious => spacious,
         }
     }
 }
@@ -149,39 +258,31 @@ pub enum FormFactor {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EffectiveFormFactor {
     pub kind: FormFactor,
-    pub control_height: f32,
-    pub spacing: f32,
     pub poll_interval_ms: u64,
     pub low_power_gpu: bool,
-    pub compact_columns: bool,
+    pub default_window_size: (f32, f32),
 }
 
 impl EffectiveFormFactor {
-    pub fn from_kind(kind: FormFactor, screen_w: f32) -> Self {
+    pub fn from_kind(kind: FormFactor) -> Self {
         match kind {
             FormFactor::Desktop => Self {
                 kind,
-                control_height: 34.0,
-                spacing: 10.0,
                 poll_interval_ms: 1500,
                 low_power_gpu: false,
-                compact_columns: screen_w < 780.0,
+                default_window_size: (1340.0, 840.0),
             },
             FormFactor::Tablet => Self {
                 kind,
-                control_height: 40.0,
-                spacing: 12.0,
                 poll_interval_ms: 2500,
                 low_power_gpu: true,
-                compact_columns: screen_w < 820.0,
+                default_window_size: (1100.0, 740.0),
             },
             FormFactor::Handheld => Self {
                 kind,
-                control_height: 44.0,
-                spacing: 12.0,
                 poll_interval_ms: 3500,
                 low_power_gpu: true,
-                compact_columns: screen_w < 900.0,
+                default_window_size: (1040.0, 720.0),
             },
         }
     }
@@ -208,7 +309,9 @@ pub fn resolve_effective_form_factor(
         FormFactorMode::Handheld => FormFactor::Handheld,
         FormFactorMode::Auto => {
             let has_tag = |needle: &str| tags.iter().any(|t| t.eq_ignore_ascii_case(needle));
-            if has_tag("handheld") || (os.eq_ignore_ascii_case("linux") && (gamescope_env || screen_w <= 960.0)) {
+            if has_tag("handheld")
+                || (os.eq_ignore_ascii_case("linux") && (gamescope_env || screen_w <= 960.0))
+            {
                 FormFactor::Handheld
             } else if has_tag("portable-workstation") || has_tag("tablet") || has_tag("hybrid") {
                 FormFactor::Tablet
@@ -219,7 +322,70 @@ pub fn resolve_effective_form_factor(
             }
         }
     };
-    EffectiveFormFactor::from_kind(kind, screen_w)
+    EffectiveFormFactor::from_kind(kind)
+}
+
+pub fn resolve_display_metrics(
+    cfg: &UiGlassConfig,
+    form: FormFactor,
+    os_scale: f32,
+    monitor_phys_size: (u32, u32),
+) -> DisplayMetrics {
+    let os_s = if os_scale > 0.1 { os_scale } else { 1.0 };
+    let display_key = if monitor_phys_size.0 > 0 && monitor_phys_size.1 > 0 {
+        format!(
+            "{}x{}@{}%",
+            monitor_phys_size.0,
+            monitor_phys_size.1,
+            (os_s * 100.0).round() as u32
+        )
+    } else {
+        "default".to_string()
+    };
+
+    let ov = cfg.display_overrides.get(&display_key);
+    let req_density = ov.map(|o| o.density).unwrap_or(cfg.density_mode);
+    let req_scale = ov.map(|o| o.ui_scale).unwrap_or(cfg.ui_scale);
+
+    let density = match req_density {
+        DensityMode::Compact => EffectiveDensity::Compact,
+        DensityMode::Balanced => EffectiveDensity::Balanced,
+        DensityMode::Spacious => EffectiveDensity::Spacious,
+        DensityMode::Auto => match form {
+            FormFactor::Desktop => EffectiveDensity::Compact,
+            FormFactor::Tablet => EffectiveDensity::Balanced,
+            FormFactor::Handheld => EffectiveDensity::Spacious,
+        },
+    };
+
+    let auto_scale = match form {
+        FormFactor::Desktop if os_s >= 1.75 => 1.12,
+        _ => 1.0,
+    };
+    let ui_scale = if req_scale <= 0.01 {
+        auto_scale
+    } else {
+        req_scale.clamp(0.75, 1.60)
+    };
+
+    let (body_size, caption_size, title_size, control_height, spacing) = match density {
+        EffectiveDensity::Compact => (15.5, 13.5, 20.0, 31.0, 7.5),
+        EffectiveDensity::Balanced => (15.0, 13.0, 22.0, 38.0, 10.0),
+        EffectiveDensity::Spacious => (14.0, 12.0, 24.0, 44.0, 12.0),
+    };
+
+    DisplayMetrics {
+        display_key,
+        os_scale: os_s,
+        ui_scale,
+        effective_ppp: os_s * ui_scale,
+        density,
+        body_size,
+        caption_size,
+        title_size,
+        control_height,
+        spacing,
+    }
 }
 
 pub fn has_handheld_session_env() -> bool {
@@ -233,6 +399,10 @@ pub fn has_handheld_session_env() -> bool {
 pub struct UiGlassConfig {
     pub dark_theme: bool,
     pub layout_mode: FormFactorMode,
+    pub density_mode: DensityMode,
+    pub ui_scale: f32,
+    pub increase_contrast: bool,
+    pub display_overrides: HashMap<String, DisplayOverride>,
     pub accent_preset: AccentPreset,
     pub backdrop_idx: usize,
     pub custom_backdrop_path: String,
@@ -256,13 +426,17 @@ impl Default for UiGlassConfig {
         Self {
             dark_theme: true,
             layout_mode: FormFactorMode::Auto,
+            density_mode: DensityMode::Auto,
+            ui_scale: 0.0,
+            increase_contrast: true,
+            display_overrides: HashMap::new(),
             accent_preset: AccentPreset::Cyan,
             backdrop_idx: 0,
             custom_backdrop_path: String::new(),
             glass_tint: 0.18,
             glass_liquidity: 0.85,
             glass_liquid_cards: true,
-            glass_card_opacity: 0.56,
+            glass_card_opacity: 0.68,
             glass_backdrop_opacity: if is_win { 0.25 } else { 0.88 },
             glass_shell_opacity: 0.14,
             glass_os_backdrop: OsBackdropMode::Clear,
@@ -312,6 +486,7 @@ mod tests {
         let back: UiGlassConfig = serde_json::from_str(&raw).unwrap();
         assert_eq!(back.dark_theme, cfg.dark_theme);
         assert_eq!(back.layout_mode, cfg.layout_mode);
+        assert_eq!(back.density_mode, cfg.density_mode);
         assert_eq!(back.accent_preset, cfg.accent_preset);
     }
 
@@ -345,7 +520,6 @@ mod tests {
             false,
         );
         assert_eq!(handheld.kind, FormFactor::Handheld);
-        assert_eq!(handheld.control_height, 44.0);
 
         let gamescope = resolve_effective_form_factor(
             FormFactorMode::Auto,
@@ -355,5 +529,36 @@ mod tests {
             true,
         );
         assert_eq!(gamescope.kind, FormFactor::Handheld);
+    }
+
+    #[test]
+    fn display_metrics_scales_4k_desktop_and_preserves_handheld() {
+        let mut cfg = UiGlassConfig::default();
+        let m4k = resolve_display_metrics(&cfg, FormFactor::Desktop, 2.0, (3840, 2160));
+        assert_eq!(m4k.display_key, "3840x2160@200%");
+        assert!((m4k.ui_scale - 1.12).abs() < 0.001);
+        assert_eq!(m4k.density, EffectiveDensity::Compact);
+        assert_eq!(m4k.body_size, 15.5);
+        assert_eq!(m4k.columns(FormFactor::Desktop, 1200.0, 330.0, 3), 3);
+
+        // Per-display override takes precedence
+        cfg.display_overrides.insert(
+            "3840x2160@200%".into(),
+            DisplayOverride {
+                ui_scale: 1.25,
+                density: DensityMode::Balanced,
+            },
+        );
+        let ov = resolve_display_metrics(&cfg, FormFactor::Desktop, 2.0, (3840, 2160));
+        assert!((ov.ui_scale - 1.25).abs() < 0.001);
+        assert_eq!(ov.density, EffectiveDensity::Balanced);
+
+        // Handheld / SteamOS remains spacious & 1-column
+        let hh = resolve_display_metrics(&UiGlassConfig::default(), FormFactor::Handheld, 1.0, (1920, 1080));
+        assert_eq!(hh.density, EffectiveDensity::Spacious);
+        assert!((hh.ui_scale - 1.0).abs() < 0.001);
+        assert_eq!(hh.body_size, 14.0);
+        assert_eq!(hh.control_height, 44.0);
+        assert_eq!(hh.columns(FormFactor::Handheld, 1200.0, 330.0, 3), 1);
     }
 }

@@ -1,8 +1,8 @@
 use crate::backdrop::{load_custom_backdrop_image, BACKDROPS};
 use crate::client::{ClientHandle, UiSnapshot};
 use crate::config::{
-    has_handheld_session_env, resolve_effective_form_factor, EffectiveFormFactor, FormFactor,
-    OsBackdropMode, UiGlassConfig,
+    has_handheld_session_env, resolve_display_metrics, resolve_effective_form_factor, DensityMode,
+    DisplayMetrics, EffectiveFormFactor, FormFactor, OsBackdropMode, UiGlassConfig,
 };
 use crate::panels::{badge_pill, PanelContext, PanelRegistry};
 use crate::platform::PlatformHost;
@@ -98,7 +98,8 @@ impl HrpcGlassApp {
         }
     }
 
-    fn sync_theme(&mut self, ctx: &mut Context, form: EffectiveFormFactor) {
+    fn sync_theme(&mut self, ctx: &mut Context, display: &DisplayMetrics) {
+        ctx.ui_scale = display.ui_scale;
         ctx.theme.dark = self.cfg.dark_theme;
         ctx.theme.accent = self.cfg.accent_preset.color();
         ctx.theme.glass_tint = self.cfg.glass_tint;
@@ -106,8 +107,12 @@ impl HrpcGlassApp {
         ctx.theme.apply_liquidity(self.cfg.glass_liquidity);
         ctx.theme.reduce_transparency = self.cfg.reduce_transparency;
         ctx.theme.reduce_motion = self.cfg.reduce_motion;
-        ctx.theme.control_height = form.control_height;
-        ctx.theme.spacing = form.spacing;
+        ctx.theme.increase_contrast = self.cfg.increase_contrast;
+        ctx.theme.control_height = display.control_height;
+        ctx.theme.spacing = display.spacing;
+        ctx.theme.body_size = display.body_size;
+        ctx.theme.caption_size = display.caption_size;
+        ctx.theme.title_size = display.title_size;
         ctx.theme.card_opacity = self.cfg.glass_card_opacity;
         ctx.quality = self.cfg.glass_quality.to_glass();
         ctx.clear_color = Color::TRANSPARENT;
@@ -208,7 +213,13 @@ impl HrpcGlassApp {
         }
     }
 
-    fn draw_unified_top_bar(&mut self, ctx: &mut Context, bar_rect: Rect, snap: &UiSnapshot) {
+    fn draw_unified_top_bar(
+        &mut self,
+        ctx: &mut Context,
+        bar_rect: Rect,
+        snap: &UiSnapshot,
+        display: &DisplayMetrics,
+    ) {
         let accent = ctx.theme.accent;
         let mut dark = self.cfg.dark_theme;
         let mut close_now = false;
@@ -282,6 +293,23 @@ impl HrpcGlassApp {
                             "Slot {} • {rss_mb:.1} MB",
                             e.active_slot.as_str().to_uppercase()
                         ));
+                    }
+
+                    if bar_rect.width() >= 960.0 {
+                        ui.separator();
+                        let scale_lbl = format!(
+                            "{:.0}% • {}",
+                            display.ui_scale * 100.0,
+                            display.density.label()
+                        );
+                        if ui.add(Button::new(&scale_lbl).clear()).clicked() {
+                            self.cfg.density_mode = match display.density {
+                                crate::config::EffectiveDensity::Compact => DensityMode::Balanced,
+                                crate::config::EffectiveDensity::Balanced => DensityMode::Spacious,
+                                crate::config::EffectiveDensity::Spacious => DensityMode::Compact,
+                            };
+                            self.config_dirty_since = Some(Instant::now());
+                        }
                     }
                 });
 
@@ -400,7 +428,13 @@ impl HrpcGlassApp {
         }
     }
 
-    fn handle_shortcuts(&mut self, ctx: &mut Context, tab_count: usize, form: EffectiveFormFactor) {
+    fn handle_shortcuts(
+        &mut self,
+        ctx: &mut Context,
+        tab_count: usize,
+        form: EffectiveFormFactor,
+        display: &DisplayMetrics,
+    ) {
         if tab_count == 0 {
             return;
         }
@@ -416,6 +450,23 @@ impl HrpcGlassApp {
             }
             if ctx.input.take_key(Key::Char('r')) {
                 self.client.refresh_now();
+            }
+            if ctx.input.take_key(Key::Char('=')) || ctx.input.take_key(Key::Char('+')) {
+                let next = (display.ui_scale + 0.05).clamp(0.75, 1.60);
+                self.cfg.ui_scale = next;
+                self.config_dirty_since = Some(Instant::now());
+                ctx.toast(Some(Icon::Info), format!("Display Scale: {:.0}%", next * 100.0));
+            }
+            if ctx.input.take_key(Key::Char('-')) {
+                let next = (display.ui_scale - 0.05).clamp(0.75, 1.60);
+                self.cfg.ui_scale = next;
+                self.config_dirty_since = Some(Instant::now());
+                ctx.toast(Some(Icon::Info), format!("Display Scale: {:.0}%", next * 100.0));
+            }
+            if ctx.input.take_key(Key::Char('0')) {
+                self.cfg.ui_scale = 0.0;
+                self.config_dirty_since = Some(Instant::now());
+                ctx.toast(Some(Icon::Info), "Display Scale: Auto");
             }
         }
         if ctx.input.take_key(Key::PageDown) {
@@ -470,8 +521,14 @@ impl App for HrpcGlassApp {
             ctx.screen.width(),
             self.gamescope_env,
         );
+        let display = resolve_display_metrics(
+            &self.cfg,
+            form.kind,
+            ctx.os_scale_factor,
+            ctx.monitor_physical_size,
+        );
         self.client.set_poll_interval_ms(form.poll_interval_ms);
-        self.sync_theme(ctx, form);
+        self.sync_theme(ctx, &display);
 
         let visible = self.registry.visible_indices(&snap);
         if let Some(tab_id) = self.initial_tab.take()
@@ -483,14 +540,14 @@ impl App for HrpcGlassApp {
             self.tab_idx = 0;
         }
 
-        self.handle_shortcuts(ctx, visible.len(), form);
+        self.handle_shortcuts(ctx, visible.len(), form, &display);
 
         let shell = ctx.screen.shrink(6.0);
         self.draw_background(ctx, shell, 20.0);
 
         let top_bar_h = 46.0;
         let top_bar = rect(shell.min.x + 12.0, shell.min.y + 10.0, shell.width() - 24.0, top_bar_h);
-        self.draw_unified_top_bar(ctx, top_bar, &snap);
+        self.draw_unified_top_bar(ctx, top_bar, &snap, &display);
 
         let page_rect = Rect {
             min: vec2(shell.min.x + 16.0, top_bar.max.y + 6.0),
@@ -513,6 +570,7 @@ impl App for HrpcGlassApp {
                 cfg: &mut self.cfg,
                 client: &self.client,
                 form,
+                display,
                 platform_caps,
                 config_dirty: &mut dirty,
             };

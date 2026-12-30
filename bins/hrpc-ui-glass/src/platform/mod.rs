@@ -13,7 +13,7 @@ use generic as imp;
 #[cfg(target_os = "windows")]
 use windows as imp;
 
-pub use imp::{pick_image_file, single_instance_or_focus, PlatformHost};
+pub use imp::{ensure_tray_running, pick_image_file, single_instance_or_focus, PlatformHost};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlatformCapabilities {

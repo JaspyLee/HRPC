@@ -6,97 +6,68 @@ use serde_json::json;
 #[derive(Default)]
 pub struct PeripheralsPanel;
 
-impl GlassPanel for PeripheralsPanel {
-    fn id(&self) -> &'static str {
-        "peripherals"
-    }
-
-    fn title(&self) -> &'static str {
-        "Peripherals"
-    }
-
-    fn icon(&self) -> Icon {
-        Icon::Bluetooth
-    }
-
-    fn is_available(&self, snap: &UiSnapshot) -> bool {
-        snap.has_module("peripherals") || snap.has_module("ds_bt_mic") || snap.has_module("av")
-    }
-
-    fn poll_methods(&self, snap: &UiSnapshot) -> Vec<&'static str> {
-        let mut v = Vec::new();
-        if snap.module_enabled("peripherals") {
-            v.push("peripherals.status");
+impl PeripheralsPanel {
+    fn render_controllers(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        if !ctx.snap.has_module("peripherals") {
+            return;
         }
-        if snap.module_enabled("ds_bt_mic") {
-            v.push("ds_bt_mic.status");
-        }
-        if snap.module_enabled("av") {
-            v.push("av.status");
-        }
-        v
-    }
+        ui.card(|ui| {
+            let p = ctx.snap.rpc("peripherals.status");
+            let total = p.and_then(|v| v.get("total").and_then(|x| x.as_u64())).unwrap_or(0);
+            let bt = p.and_then(|v| v.get("bt").and_then(|x| x.as_u64())).unwrap_or(0);
+            let usb = p.and_then(|v| v.get("usb").and_then(|x| x.as_u64())).unwrap_or(0);
 
-    fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        if ctx.snap.has_module("peripherals") {
-            ui.card(|ui| {
-                let p = ctx.snap.rpc("peripherals.status");
-                let total = p.and_then(|v| v.get("total").and_then(|x| x.as_u64())).unwrap_or(0);
-                let bt = p.and_then(|v| v.get("bt").and_then(|x| x.as_u64())).unwrap_or(0);
-                let usb = p.and_then(|v| v.get("usb").and_then(|x| x.as_u64())).unwrap_or(0);
+            ui.horizontal(|ui| {
+                ui.heading("Controllers");
+                ui.space(8.0);
+                badge_pill(
+                    ui,
+                    &format!("{total}/8 (BT {bt}, USB {usb})"),
+                    ui.ctx.theme.accent,
+                );
+            });
 
-                ui.horizontal(|ui| {
-                    ui.heading("Controllers");
-                    ui.space(8.0);
-                    badge_pill(
-                        ui,
-                        &format!("{total}/8 (BT {bt}, USB {usb})"),
-                        ui.ctx.theme.accent,
-                    );
-                });
-
-                if let Some(devs) = p.and_then(|v| v.get("devices").and_then(|x| x.as_array())) {
-                    if devs.is_empty() {
-                        ui.secondary("No controllers detected.");
-                    } else {
-                        for d in devs {
-                            let slot = d.get("slot").and_then(|x| x.as_u64()).unwrap_or(0);
-                            let name = d.get("name").and_then(|x| x.as_str()).unwrap_or("Controller");
-                            let kind = d.get("kind").and_then(|x| x.as_str()).unwrap_or("");
-                            let tr = d.get("transport").and_then(|x| x.as_str()).unwrap_or("");
-                            let vid = d.get("vid").and_then(|x| x.as_str()).unwrap_or("");
-                            let pid = d.get("pid").and_then(|x| x.as_str()).unwrap_or("");
-                            ui.label(&format!(
-                                "Slot {slot}: {name} [{kind}] ({tr}) {vid}:{pid}"
-                            ));
-                        }
+            if let Some(devs) = p.and_then(|v| v.get("devices").and_then(|x| x.as_array())) {
+                if devs.is_empty() {
+                    ui.secondary("No controllers detected.");
+                } else {
+                    for d in devs {
+                        let slot = d.get("slot").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let name = d.get("name").and_then(|x| x.as_str()).unwrap_or("Controller");
+                        let kind = d.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+                        let tr = d.get("transport").and_then(|x| x.as_str()).unwrap_or("");
+                        let vid = d.get("vid").and_then(|x| x.as_str()).unwrap_or("");
+                        let pid = d.get("pid").and_then(|x| x.as_str()).unwrap_or("");
+                        ui.label(&format!("Slot {slot}: {name} [{kind}] ({tr}) {vid}:{pid}"));
                     }
                 }
+            }
 
-                ui.horizontal(|ui| {
-                    if ui.button("Scan").clicked() {
-                        ctx.client.call_rpc("peripherals.refresh", json!({}), None, true);
-                    }
-                    if ui.prominent_button("Test Haptics").clicked() {
-                        ctx.client.call_rpc(
-                            "peripherals.test_haptics",
-                            json!({ "slot": 1 }),
-                            Some("Haptics pulse sent".into()),
-                            false,
-                        );
-                    }
-                    if ui.add(Button::new("Disconnect All").tinted(Color::RED)).clicked() {
-                        ctx.client.call_rpc(
-                            "peripherals.disconnect_all",
-                            json!({}),
-                            Some("Disconnected controllers".into()),
-                            true,
-                        );
-                    }
-                });
+            ui.horizontal(|ui| {
+                if ui.button("Scan").clicked() {
+                    ctx.client.call_rpc("peripherals.refresh", json!({}), None, true);
+                }
+                if ui.prominent_button("Test Haptics").clicked() {
+                    ctx.client.call_rpc(
+                        "peripherals.test_haptics",
+                        json!({ "slot": 1 }),
+                        Some("Haptics pulse sent".into()),
+                        false,
+                    );
+                }
+                if ui.add(Button::new("Disconnect All").tinted(Color::RED)).clicked() {
+                    ctx.client.call_rpc(
+                        "peripherals.disconnect_all",
+                        json!({}),
+                        Some("Disconnected controllers".into()),
+                        true,
+                    );
+                }
             });
-        }
+        });
+    }
 
+    fn render_audio_and_av(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         if ctx.snap.has_module("ds_bt_mic") {
             let enabled = ctx.snap.module_enabled("ds_bt_mic");
             let mic = ctx.snap.rpc("ds_bt_mic.status");
@@ -177,6 +148,57 @@ impl GlassPanel for PeripheralsPanel {
                     }
                 });
             });
+        }
+    }
+}
+
+impl GlassPanel for PeripheralsPanel {
+    fn id(&self) -> &'static str {
+        "peripherals"
+    }
+
+    fn title(&self) -> &'static str {
+        "Peripherals"
+    }
+
+    fn icon(&self) -> Icon {
+        Icon::Bluetooth
+    }
+
+    fn is_available(&self, snap: &UiSnapshot) -> bool {
+        snap.has_module("peripherals") || snap.has_module("ds_bt_mic") || snap.has_module("av")
+    }
+
+    fn poll_methods(&self, snap: &UiSnapshot) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if snap.module_enabled("peripherals") {
+            v.push("peripherals.status");
+        }
+        if snap.module_enabled("ds_bt_mic") {
+            v.push("ds_bt_mic.status");
+        }
+        if snap.module_enabled("av") {
+            v.push("av.status");
+        }
+        v
+    }
+
+    fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let has_ctrl = ctx.snap.has_module("peripherals");
+        let has_other = ctx.snap.has_module("ds_bt_mic") || ctx.snap.has_module("av");
+        let cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 440.0, 2);
+
+        if has_ctrl && has_other && cols >= 2 {
+            ui.grid(2, 10.0, |ui, col| {
+                if col == 0 {
+                    self.render_controllers(ui, ctx);
+                } else {
+                    self.render_audio_and_av(ui, ctx);
+                }
+            });
+        } else {
+            self.render_controllers(ui, ctx);
+            self.render_audio_and_av(ui, ctx);
         }
     }
 }

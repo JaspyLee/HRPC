@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
-use tray_icon::{Icon, MouseButton, TrayIconBuilder, TrayIconEvent};
+use std::time::{Duration, Instant};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 const BASE_URL: &str = "http://127.0.0.1:7472";
 const MODULE_ITEMS: &[(&str, &str)] = &[
@@ -200,7 +200,33 @@ fn spawn_toggle_module(id: String, enabled: bool) {
     });
 }
 
-fn open_native_glass_ui(tab: Option<&str>) {
+fn toggle_native_glass_ui(tab: Option<&str>) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, GetForegroundWindow, IsIconic, IsWindowVisible, PostMessageW,
+            SetForegroundWindow, ShowWindow, SW_RESTORE, WM_CLOSE,
+        };
+        let title: Vec<u16> = "HRPC Liquid Glass\0".encode_utf16().collect();
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(None, PCWSTR(title.as_ptr()))
+                && !hwnd.0.is_null()
+            {
+                let visible = IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool();
+                let foreground = GetForegroundWindow() == hwnd;
+                if tab.is_none() && visible && foreground {
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                } else {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                return;
+            }
+        }
+    }
+
     let bin_name = if cfg!(target_os = "windows") {
         "hrpc-ui-glass.exe"
     } else {
@@ -240,7 +266,7 @@ fn main() {
     };
 
     let menu = Menu::new();
-    let item_open = MenuItem::new("Open HRPC Liquid Glass UI", true, None);
+    let item_open = MenuItem::new("Open / Toggle HRPC Liquid Glass UI", true, None);
     let item_open_web = MenuItem::new("Open Web Dashboard (Browser)", true, None);
     let item_status = MenuItem::new("HRPC Edge: Connecting…", false, None);
     let item_peers = MenuItem::new("Fleet Peers: —", false, None);
@@ -373,6 +399,7 @@ fn main() {
     let menu_rx = MenuEvent::receiver();
     let tray_rx = TrayIconEvent::receiver();
     let mut tick = 0u32;
+    let mut last_tray_toggle = Instant::now() - Duration::from_secs(2);
 
     loop {
         #[cfg(target_os = "windows")]
@@ -388,18 +415,21 @@ fn main() {
         }
 
         while let Ok(ev) = tray_rx.try_recv() {
-            if let TrayIconEvent::DoubleClick {
+            if let TrayIconEvent::Click {
                 button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
                 ..
             } = ev
+                && last_tray_toggle.elapsed() > Duration::from_millis(260)
             {
-                open_native_glass_ui(None);
+                last_tray_toggle = Instant::now();
+                toggle_native_glass_ui(None);
             }
         }
 
         while let Ok(ev) = menu_rx.try_recv() {
             if ev.id == id_open {
-                open_native_glass_ui(None);
+                toggle_native_glass_ui(None);
             } else if ev.id == id_open_web {
                 let _ = hrpc_hal::open_url_in_browser(BASE_URL);
             } else if ev.id == id_silent {
@@ -417,7 +447,7 @@ fn main() {
             } else if ev.id == id_comfy_open {
                 let _ = hrpc_hal::open_url_in_browser("http://127.0.0.1:8188");
             } else if ev.id == id_ai_tab {
-                open_native_glass_ui(Some("ai"));
+                toggle_native_glass_ui(Some("ai"));
             } else if ev.id == id_ctrl_disconnect {
                 spawn_action("peripherals.disconnect_all", json!({}));
             } else if ev.id == id_hz {

@@ -285,6 +285,12 @@ pub struct Context {
     pub screen: Rect,
     /// Physical pixels per point, from the display scale.
     pub pixels_per_point: f32,
+    /// User-configurable UI zoom multiplier layered on top of OS DPI (`1.0` = native).
+    pub ui_scale: f32,
+    /// Raw OS display scale factor reported by the window host.
+    pub os_scale_factor: f32,
+    /// Physical pixel size of the monitor currently hosting the window.
+    pub monitor_physical_size: (u32, u32),
     /// Color behind everything.
     pub clear_color: Color,
     /// How far glass may be simplified to keep up with the display. Windows
@@ -385,6 +391,9 @@ impl Context {
             frame: 0,
             screen: Rect::default(),
             pixels_per_point: 1.0,
+            ui_scale: 1.0,
+            os_scale_factor: 1.0,
+            monitor_physical_size: (0, 0),
             clear_color: Color::gray(0.85),
             quality: crate::Quality::Auto,
             cursor: Cursor::Default,
