@@ -69,6 +69,17 @@ skip_verified_steam_cloud = true
 save_vault_dir = ""
 default_profile = "owner"
 
+[modules.library.save_sync]
+corruption_guard = true
+relay_spool_peer = "auto"        # Spool save deltas to always-on relay (e.g. mac-mini-m4) when X3D PC sleeps
+host_config_isolation = true     # Preserve portable Flow Z13 graphics settings separately
+exclude_shader_caches = true
+
+[modules.library.emulators]
+enabled = true
+sync_savestates = false
+prefer_folder_memcards = true
+
 [modules.jobs]
 enabled = true
 jobs_dir = ""

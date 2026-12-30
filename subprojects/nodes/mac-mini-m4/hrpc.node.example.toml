@@ -56,11 +56,17 @@ enabled = true
 # tombstone_ttl_days = 30
 
 [modules.library]
-enabled = false
-role = "client"                  # Never hosts the game library; optional client for macOS non-cloud saves
+enabled = false                  # Set true ONLY to enable the tiny saves-only async relay spool (never game files)
+role = "client"                  # Never hosts the game library
 library_host = false
 host_peer = "pc-9800x3d-5070"
 skip_verified_steam_cloud = true
+
+[modules.library.save_sync]
+corruption_guard = true
+save_relay_spool = true          # Encrypted MB-only save delta spool drained by X3D PC on wake
+host_config_isolation = true
+exclude_shader_caches = true
 
 [modules.energy]
 enabled = true

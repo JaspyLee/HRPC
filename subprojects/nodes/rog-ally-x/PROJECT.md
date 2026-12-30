@@ -21,7 +21,7 @@
 | `power` | Yes | `WallPowerTracker` (`battery` / `usb_c_pd` profiles, fuzzy thermal/fan inference when PPT absent) |
 | `tuning` | Yes | `amd_pstate`/EPP, TDP/PPT presets (`silent` / `balanced` / `performance`), `asus-nb-wmi` / `platform_profile` |
 | `peripherals` | Yes | Gamepad/DualSense roster + PipeWire/ALSA HID audio bridge (when enabled) |
-| `library` | Yes (`client` only) | Pulls selected games/modpacks via `HRPC-Delta` & syncs non-Steam-cloud saves across Windows ↔ Linux/Proton (`library_host = false`) |
+| `library` | Yes (`client` only) | Pulls selected games/modpacks via `HRPC-Delta` (skipping `hd_textures` overlay to save SSD space), syncs non-Steam-cloud PC & **per-emulator saves** across Windows ↔ Linux/SteamOS with relay-spool fallback when X3D PC sleeps, and isolates handheld graphics settings (`library_host = false`) |
 | `lora_mesh` | Optional | Portable field terminal for B&Q Station G3 via USB-C or BLE |
 | `ops` | Yes | Ludusavi/snapshot save sync across PC/handheld vaults, `systemd` control |
 | `hrpc-web` | Optional | Local control view (typically connects to `mac-mini-m4` dashboard) |

@@ -27,7 +27,7 @@
 | `power` | Yes | Internal high-efficiency AC supply model (grid or Bluetti-fed) |
 | `workloads` | Yes | `mlx_lm.server`, `llama-server` (Metal), or Ollama (`capability:openai_compat`) |
 | `assets` | Yes | Always-on vault mirror + smart classifier host |
-| `library` | Off (`client` only) | Never hosts the game library (`library_host = false`); can opt in as a `client` for macOS-native non-cloud saves if desired |
+| `library` | Optional (`save_relay_spool` / `client` only) | **Never hosts the game library** (`library_host = false`); can run the tiny encrypted **24/7 save-only relay spool** (`save_relay_spool = true`) so handheld/portable nodes push save deltas while `pc-9800x3d-5070` sleeps |
 | `energy` | Yes | **Primary coordinator** — polls Bluetti Elite 300 via Modbus TCP (with BLE GATT fallback) and broadcasts off-grid tiers |
 | `lora_mesh` | Yes | Optional USB/TCP/BLE gateway for B&Q Station G3 |
 | `ops` | Yes | `launchd` status, update feeds, cross-peer snapshots |

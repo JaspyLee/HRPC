@@ -26,7 +26,7 @@
 | `tuning` | Yes | Flow Z13 ASUS WMI / power profiles / fan curves / battery charge cap |
 | `workloads` | Yes | `LM-Runner` / `LocalAI` / `llama-server` (detached, advertises `openai_compat` when active) |
 | `assets` | Yes | 1:1 tombstone-synced outputs & models client paired with `pc-9800x3d-5070` |
-| `library` | Yes (`client` only) | Pulls selected folders/modpacks via `HRPC-Delta` & syncs discrete owner/friend save profiles from `pc-9800x3d-5070` (`library_host = false`) |
+| `library` | Yes (`client` only) | Pulls selected folders/modpacks via `HRPC-Delta`, syncs discrete PC & **per-emulator save profiles** (with relay-spool fallback when X3D PC sleeps), and isolates portable graphics settings (`library_host = false`) |
 | `jobs` | Yes | Dataset bundler & remote dispatcher (submits jobs to any peer advertising `jobs:backend:*`) |
 | `av` | Optional | Remote wake/control client for `pc-9800x3d-5070` / living-room LG C1 |
 | `lora_mesh` | Optional | USB-C/BLE field pairing with B&Q Station G3 |

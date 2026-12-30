@@ -70,6 +70,20 @@ skip_verified_steam_cloud = true
 save_vault_dir = ""
 default_profile = "owner"
 
+[modules.library.save_sync]
+corruption_guard = true
+relay_spool_peer = "auto"        # Spool save deltas to always-on relay (e.g. mac-mini-m4) when X3D PC sleeps
+host_config_isolation = true     # Preserve 1080p/handheld Linux graphics settings separately
+exclude_shader_caches = true
+
+[modules.library.emulators]
+enabled = true
+sync_savestates = false
+prefer_folder_memcards = true
+
+[modules.library.overlays]
+skip_tags = ["hd_textures"]      # Save handheld SSD space while keeping saves & MP parity
+
 [modules.ops]
 enabled = true
 allow_service_control = false

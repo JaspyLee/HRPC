@@ -82,4 +82,5 @@ Runners working on `hrpc-mod-lora-mesh`, `hrpc-mod-energy`, or `subprojects/hrpc
    - Invite tokens (`/invite/<token>`) MUST stay strictly sandboxed from private HRPC admin, hardware, energy, mesh RPCs, `owner` saves, and entries not marked `share_policy = "invite_allowed"`. `invite_portal.enabled` defaults to `false`.
    - Enforce canonical path verification and symlink-escape rejection on every catalog, chunk, save, and sneakernet read/write.
    - Always write an atomic pre-swap snapshot to `generations/` and check for concurrent conflicts before switching discrete save profiles.
+   - **Save corruption & compatibility guards**: Never overwrite a healthy remote save with a 0-byte/truncated local file (`corruption_guard = true`). Never sync GPU shader caches across dissimilar GPUs/drivers, keep per-host graphics configs isolated, keep emulator save states disabled by default (strictly tagged with `(emulator_id, emulator_version, core_hash)` when enabled), and ensure any `save_relay_spool` node stores encrypted save deltas only (never hosting game libraries).
    - Never commit game files, savegames, sneakernet payloads, or invite tokens to Git.

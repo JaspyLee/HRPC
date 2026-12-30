@@ -211,3 +211,19 @@ default_max_downloads = 5
 [modules.library.sneakernet]
 export_format = "mirror"
 include_offline_scripts = true
+
+[modules.library.save_sync]
+corruption_guard = true
+save_relay_spool = false
+relay_spool_peer = "auto"
+host_config_isolation = true
+exclude_shader_caches = true
+
+[modules.library.emulators]
+enabled = true
+sync_savestates = false
+prefer_folder_memcards = true
+adapters = ["pcsx2", "duckstation", "dolphin", "rpcs3", "ppsspp", "xenia", "switch", "flycast", "cemu", "citra", "retroarch"]
+
+[modules.library.overlays]
+skip_tags = []
