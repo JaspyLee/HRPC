@@ -69,6 +69,7 @@ require_quorum_agreement = true
 progress_guard = true
 first_boot_monitor = true
 quarantine_on_regression = true
+auto_redirect_new_saves = false  # Relay spool node only; does not redirect local game saves
 save_relay_spool = true          # Encrypted MB-only save delta spool drained by X3D PC on wake
 host_config_isolation = true
 exclude_shader_caches = true

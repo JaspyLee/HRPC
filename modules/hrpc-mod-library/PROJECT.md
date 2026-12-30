@@ -155,6 +155,34 @@ To prevent corruption, clock-skew mistakes, or fresh "New Game" saves from wipin
 
 ---
 
+## 2.8 Automatic Central Save Redirection (`SaveRedirector`)
+
+When the first-boot save sniffer detects a brand-new leaf save directory created by a game or emulator, `SaveRedirector` transparently centralizes the files while keeping every expected default OS/game path intact via symlinks or NTFS directory junctions.
+
+### Sniffer-Triggered Lifecycle
+1. **Detect & Baseline**: First-boot sniffer identifies the newly created leaf save folder and captures `FirstBootBaseline` (Section 2.7).
+2. **Wait for Clean Process Exit**: Never moves or replaces a directory while the game or emulator is still running or holding open file handles.
+3. **Protected Shared-Parent Guard**: Refuses to redirect shared OS/user roots (`%APPDATA%`, `%LOCALAPPDATA%`, `Documents`, `My Games`, `Saved Games`, `$XDG_DATA_HOME`, `~/Library/Application Support`); redirects **only the leaf title-specific save directory**.
+4. **Centralize + Redirect**:
+   - Moves the new leaf folder into `<central_save_root>/profiles/<active_profile>/<title_id>/`.
+   - If a veteran save **already exists** centrally under that profile, honors the `FirstBootBaseline` empty-directory rule — quarantines the fresh init files instead of overwriting!
+   - Creates a native OS redirect at the game's original default path pointing to the centralized target so games, launchers, emulators, and mods keep seeing their expected default path.
+   - Records a reversible manifest entry in `<central_save_root>/redirects.json` (`original_path`, `canonical_target`, `link_kind`, `title_id`, `created_at`).
+
+### Cross-Platform OS Redirect Mechanics
+| OS / Runtime | Default Redirect Mechanism (`redirect_mode = "auto"`) | Privilege & Sandbox Handling |
+| :--- | :--- | :--- |
+| **Windows** | **NTFS Directory Junction** (`IO_REPARSE_TAG_MOUNT_POINT`) | Works **unprivileged** — no UAC/admin or Developer Mode required. Optional `redirect_mode = "symlink"` uses `IO_REPARSE_TAG_SYMLINK`. |
+| **Linux / SteamOS / Proton** | POSIX `symlink(2)` | Verifies **Flatpak / Steam Pressure-Vessel (`STEAM_COMPAT_MOUNTS`)** sandbox visibility before linking; falls back automatically to `copy_only` with a warning if sandboxed. |
+| **macOS** | POSIX `symlink(2)` | Verifies **App Sandbox / TCC** access before linking; falls back automatically to `copy_only` for restricted `~/Library/Containers/` apps. |
+
+### Zero-Copy Profile Switching & Self-Heal
+- **Instant Profile Swap**: Switching `owner` ↔ `friend-<id>` writes a pre-swap safety snapshot, verifies the process is closed, and atomically retargets the junction/symlink in milliseconds (zero multi-GB file copies).
+- **Patch / Reinstall Self-Heal**: If a game update deletes the redirect and creates a fresh physical folder at the default path, `FirstBootBaseline` + `ProgressGuard` protects the centralized veteran save and prompts/offers clean re-attachment.
+- **Fully Reversible**: `saves.unredirect` cleanly removes the redirect and restores a standard physical directory at the default path with zero data loss.
+
+---
+
 ## 3. Fleet Inter-Network Transfer (`HRPC-Delta`)
 
 For machines running HRPC (`pc-9800x3d-5070` ↔ `pc-i7-8700-4060`, `rog-ally-x`, `rog-flow-z13`, `mac-mini-m4`):
@@ -212,6 +240,8 @@ Enables **anyone you invite** — on **Internet** or **Sneakernet** — to recre
 | `saves.vote` | Fleet | Exchange signed `SaveVote` header (lineage, entropy, occupied blocks, playtime) for quorum consensus |
 | `saves.resolve` | Host / Local | Resolve conflicted or quarantined saves (`restore_head`, `fork_profile`, or explicit `--confirm-progress-reset`) |
 | `saves.baseline` | Local / Host | Inspect, re-learn, or clear a title's learned `FirstBootBaseline` new-game signature |
+| `saves.redirects` | Local / Fleet | List and health-check all active central save redirects (`redirects.json`, link validity, sandbox status) |
+| `saves.unredirect` | Local | Reversibly remove a junction/symlink and restore a physical save directory at the default path |
 | `emulators.list` | Local / Fleet | Enumerate detected emulator adapters, versions, core hashes, and save-card modes |
 | `emulators.sync` | Client / Fleet | Sync per-emulator native saves (and version-tagged save states if opted in) |
 | `invites.create` | Host Admin | Issue scoped, expiring `HRPC-Drop v1` invite token |
@@ -265,6 +295,9 @@ first_boot_observe_secs = 120    # Window to capture fresh save-creation behavio
 max_entropy_drop_pct = 25.0      # Flag fixed-size containers whose non-zero/compressed payload shrinks >25%
 min_session_secs_for_reset = 180 # Block <3 min sessions from replacing high-playtime saves automatically
 quarantine_on_regression = true  # Move flagged saves to quarantine/ instead of deleting or overwriting
+auto_redirect_new_saves = true   # Centralize new leaf save dirs & link back at expected default path
+central_save_root = ""           # Central vault root (defaults to save_vault_dir when empty)
+redirect_mode = "auto"           # "auto" (NTFS junction on Win / symlink on Linux & macOS) | "symlink" | "copy_only"
 save_relay_spool = false         # Set true ONLY on always-on low-power relay peer (saves only, never game files)
 relay_spool_peer = "auto"        # Auto-discover peer advertising `library:save_relay_spool` when host sleeps
 host_config_isolation = true     # Keep graphics/display configs isolated in host_overrides/<node_id>/
@@ -295,6 +328,7 @@ skip_tags = []                   # e.g. ["hd_textures"] on handhelds to save SSD
   - Verifies 2-node active quorum agreement commits cleanly, while divergent `parent_revision_hash` votes preserve both copies under `conflicts/`.
   - Verifies first-time boot into an empty save directory records `FirstBootBaseline` and allows seeding revision 1 under 2-node quorum when target is empty.
   - Verifies a fresh/new-game save matching `FirstBootBaseline` is blocked (`MatchedFirstBootBaseline`) and quarantined when the target directory already holds an older save, even with a newer timestamp.
+  - Verifies `SaveRedirector` waits for clean process exit, refuses protected shared parent dirs (`%APPDATA%`, `Documents`, `My Games`, `$XDG_DATA_HOME`), creates redirects logged in `redirects.json`, falls back to `copy_only` for blocked sandboxes, and restores cleanly via `saves.unredirect`.
   - Verifies `ProgressGuard` flags fresh/new-game, empty-memcard, and >25% entropy-drop saves as `PotentialNewGameOverwrite` and moves them to `quarantine/` without wiping higher-progress saves.
   - Verifies save-state sync refuses mismatched `(emulator_id, emulator_version, core_hash)` tags.
   - Verifies per-host graphics overrides remain untouched during save/modpack sync and shader caches are excluded.
