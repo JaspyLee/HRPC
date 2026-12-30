@@ -10,6 +10,7 @@ Ultra-lightweight, modular, peer-to-peer Rust background service for **Linux, Wi
 
 - [PROJECT.md](PROJECT.md) — Full architecture specification, module contracts, wire protocol, dual-slot hot-swap lifecycle, and phased roadmap.
 - [AGENTS.md](AGENTS.md) — Multi-runner collaboration guide for Windows, Linux, ARM64/RPi, and macOS developers and AI agents.
+- [RUNNER_PROMPTS.md](RUNNER_PROMPTS.md) — Singular, paste-ready Antigravity onboarding prompts for each machine (+ headless Tailscale provisioning prompt for `hrpc-rpi-os`).
 - [hrpc.example.toml](hrpc.example.toml) — Annotated example node configuration.
 
 ## Device Sub-Projects

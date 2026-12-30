@@ -1,0 +1,250 @@
+//! Lightweight HRPC peer discovery (Tailscale + static peers) and transparent RPC routing.
+
+use hrpc_core::StaticPeerConfig;
+use hrpc_proto::{NodeManifest, PeerInfo, RpcRequest, RpcResponse, DEFAULT_EDGE_PORT};
+use parking_lot::RwLock;
+use serde_json::Value;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub type PeerTable = Arc<RwLock<Vec<PeerInfo>>>;
+
+pub fn new_peer_table() -> PeerTable {
+    Arc::new(RwLock::new(Vec::new()))
+}
+
+fn epoch_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Parses `tailscale status --json` output into candidate peer records.
+pub fn parse_tailscale_peers(raw_json: &str) -> Vec<PeerInfo> {
+    let Ok(val) = serde_json::from_str::<Value>(raw_json) else {
+        return Vec::new();
+    };
+    let Some(peers) = val.get("Peer").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for (_key, p) in peers {
+        let os = p
+            .get("OS")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let online = p.get("Online").and_then(|v| v.as_bool()).unwrap_or(false);
+        let name = p
+            .get("HostName")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                p.get("DNSName")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.split('.').next().unwrap_or(s))
+            })
+            .unwrap_or("peer")
+            .to_string();
+        let Some(ip) = p
+            .get("TailscaleIPs")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.iter().find_map(|x| x.as_str()))
+        else {
+            continue;
+        };
+
+        out.push(PeerInfo {
+            name,
+            address: ip.to_string(),
+            os,
+            online,
+            source: "tailscale".to_string(),
+            node_id: None,
+            port: DEFAULT_EDGE_PORT,
+            rtt_ms: None,
+            capabilities: Vec::new(),
+            last_seen_epoch_s: if online { Some(epoch_now()) } else { None },
+        });
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+fn discover_tailscale_candidates() -> Vec<PeerInfo> {
+    let mut cmd = Command::new("tailscale");
+    cmd.args(["status", "--json"]);
+    hrpc_hal::hide_console_command(&mut cmd);
+    let Ok(output) = cmd.output() else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let Ok(raw) = String::from_utf8(output.stdout) else {
+        return Vec::new();
+    };
+    parse_tailscale_peers(&raw)
+}
+
+pub fn spawn_discovery_loop(
+    peers: PeerTable,
+    enable_tailscale: bool,
+    static_peers: Vec<StaticPeerConfig>,
+) {
+    tokio::spawn(async move {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(1200))
+            .build()
+            .ok();
+
+        loop {
+            let mut candidates = if enable_tailscale {
+                tokio::task::spawn_blocking(discover_tailscale_candidates)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+
+            for sp in &static_peers {
+                if !candidates
+                    .iter()
+                    .any(|p| p.address == sp.address && p.port == sp.port)
+                {
+                    candidates.push(PeerInfo {
+                        name: sp.name.clone(),
+                        address: sp.address.clone(),
+                        os: "unknown".into(),
+                        online: false,
+                        source: "static".into(),
+                        node_id: None,
+                        port: sp.port,
+                        rtt_ms: None,
+                        capabilities: Vec::new(),
+                        last_seen_epoch_s: None,
+                    });
+                }
+            }
+
+            if let Some(ref c) = client {
+                for peer in &mut candidates {
+                    if peer.source == "tailscale" && !peer.online {
+                        continue;
+                    }
+                    let url = format!("http://{}:{}/hrpc/v1/manifest", peer.address, peer.port);
+                    let t0 = Instant::now();
+                    if let Ok(resp) = c.get(&url).send().await
+                        && resp.status().is_success()
+                        && let Ok(manifest) = resp.json::<NodeManifest>().await
+                    {
+                        peer.online = true;
+                        peer.rtt_ms = Some(t0.elapsed().as_millis() as u64);
+                        peer.node_id = Some(manifest.node_id);
+                        peer.os = manifest.os;
+                        peer.last_seen_epoch_s = Some(epoch_now());
+                        peer.capabilities = manifest
+                            .modules
+                            .into_iter()
+                            .filter(|m| m.enabled)
+                            .flat_map(|m| m.capabilities)
+                            .collect();
+                    }
+                }
+            }
+
+            *peers.write() = candidates;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
+}
+
+pub fn select_peer(peers: &[PeerInfo], target: &str) -> Option<PeerInfo> {
+    if let Some(cap) = target.strip_prefix("capability:") {
+        return peers
+            .iter()
+            .find(|p| p.online && p.capabilities.iter().any(|c| c == cap))
+            .cloned();
+    }
+    peers
+        .iter()
+        .find(|p| {
+            p.online
+                && (p.name.eq_ignore_ascii_case(target)
+                    || p.node_id.as_deref() == Some(target)
+                    || p.address == target)
+        })
+        .cloned()
+}
+
+pub async fn forward_rpc(peers: &PeerTable, target: &str, method: &str, params: Value) -> RpcResponse {
+    let peer = {
+        let guard = peers.read();
+        select_peer(&guard, target)
+    };
+    let Some(peer) = peer else {
+        return RpcResponse::err(format!("target peer '{target}' is not online with HRPC"));
+    };
+
+    let url = format!("http://{}:{}/hrpc/v1/call", peer.address, peer.port);
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return RpcResponse::err(format!("http client: {e}")),
+    };
+    let req = RpcRequest {
+        target: "local".to_string(),
+        method: method.to_string(),
+        params,
+    };
+    match client.post(&url).json(&req).send().await {
+        Ok(resp) => match resp.json::<RpcResponse>().await {
+            Ok(mut body) => {
+                if body.handled_by.is_none() {
+                    body.handled_by = Some(peer.name);
+                }
+                body
+            }
+            Err(e) => RpcResponse::err(format!("invalid peer response: {e}")),
+        },
+        Err(e) => RpcResponse::err(format!("peer call failed: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tailscale_json_and_matches_capability() {
+        let sample = r#"{
+            "Peer": {
+                "a": {
+                    "HostName": "edge-mac",
+                    "OS": "macOS",
+                    "Online": true,
+                    "TailscaleIPs": ["100.64.0.10"]
+                },
+                "b": {
+                    "HostName": "handheld",
+                    "OS": "linux",
+                    "Online": false,
+                    "TailscaleIPs": ["100.64.0.11"]
+                }
+            }
+        }"#;
+        let mut peers = parse_tailscale_peers(sample);
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[0].name, "edge-mac");
+        peers[0].capabilities.push("openai_compat".into());
+        assert_eq!(
+            select_peer(&peers, "capability:openai_compat").unwrap().name,
+            "edge-mac"
+        );
+        assert!(select_peer(&peers, "handheld").is_none());
+    }
+}

@@ -1,0 +1,296 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! Ultra-light headless HRPC background service daemon (`slot-a` or `slot-b`).
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use clap::Parser;
+use hrpc_core::{load_or_create_node_id, HrpcConfig, ModuleManager};
+use hrpc_mesh::PeerTable;
+use hrpc_mod_ai::AiModule;
+use hrpc_mod_power::{PowerModule, PowerModuleConfig};
+use hrpc_proto::{
+    HardwareSummary, ModuleToggleRequest, NodeManifest, PeerInfo, RpcRequest, RpcResponse, SlotId,
+    SlotRole, PROTOCOL_VERSION,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Parser, Debug)]
+#[command(name = "hrpcd", about = "HRPC modular headless daemon")]
+struct Args {
+    #[arg(long, default_value = "a")]
+    slot: String,
+    #[arg(long, default_value = "active")]
+    role: String,
+    #[arg(long, default_value_t = 7473)]
+    port: u16,
+    #[arg(long)]
+    check: bool,
+}
+
+struct DaemonState {
+    node_id: String,
+    hostname: String,
+    slot: SlotId,
+    role_tags: Vec<String>,
+    hardware: HardwareSummary,
+    modules: Arc<ModuleManager>,
+    ai_mod: Arc<AiModule>,
+    peers: PeerTable,
+    started_at: Instant,
+}
+
+impl DaemonState {
+    fn manifest(&self) -> NodeManifest {
+        NodeManifest {
+            protocol_version: PROTOCOL_VERSION,
+            node_id: self.node_id.clone(),
+            hostname: self.hostname.clone(),
+            os: hrpc_hal::os_name().to_string(),
+            arch: hrpc_hal::arch_name().to_string(),
+            slot: self.slot,
+            role: self.modules.role(),
+            daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+            pid: std::process::id(),
+            rss_bytes: hrpc_hal::process_rss_bytes(),
+            uptime_secs: self.started_at.elapsed().as_secs(),
+            tags: self.role_tags.clone(),
+            hardware: self.hardware.clone(),
+            modules: self.modules.list_statuses(),
+        }
+    }
+}
+
+async fn serve_index() -> Html<&'static str> {
+    Html(hrpc_web::INDEX_HTML)
+}
+
+async fn get_manifest(State(st): State<Arc<DaemonState>>) -> Json<NodeManifest> {
+    Json(st.manifest())
+}
+
+async fn get_peers(State(st): State<Arc<DaemonState>>) -> Json<Vec<PeerInfo>> {
+    Json(st.peers.read().clone())
+}
+
+async fn get_modules(State(st): State<Arc<DaemonState>>) -> Json<Value> {
+    Json(serde_json::to_value(st.modules.list_statuses()).unwrap_or(Value::Null))
+}
+
+async fn post_toggle_module(
+    State(st): State<Arc<DaemonState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ModuleToggleRequest>,
+) -> Json<Value> {
+    let mgr = Arc::clone(&st.modules);
+    let res = tokio::task::spawn_blocking(move || {
+        if let Some(ref action) = req.action {
+            match action.to_ascii_lowercase().as_str() {
+                "restart" => mgr.restart(&id),
+                "enable" | "start" => mgr.enable(&id),
+                "disable" | "stop" => mgr.disable(&id),
+                _ => Err(format!("unknown action '{action}'")),
+            }
+        } else if let Some(en) = req.enabled {
+            if en { mgr.enable(&id) } else { mgr.disable(&id) }
+        } else {
+            Err("provide 'enabled' or 'action'".into())
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("join error: {e}")));
+
+    match res {
+        Ok(status) => Json(serde_json::to_value(status).unwrap_or(Value::Null)),
+        Err(e) => Json(json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn post_call(
+    State(st): State<Arc<DaemonState>>,
+    Json(req): Json<RpcRequest>,
+) -> Json<RpcResponse> {
+    let target = req.target.trim().to_string();
+    if !target.is_empty() && !target.eq_ignore_ascii_case("local") && target != st.hostname && target != st.node_id {
+        let resp = hrpc_mesh::forward_rpc(&st.peers, &target, &req.method, req.params).await;
+        return Json(resp);
+    }
+
+    let mgr = Arc::clone(&st.modules);
+    let method = req.method;
+    let params = req.params;
+    let hostname = st.hostname.clone();
+    let mut resp = tokio::task::spawn_blocking(move || mgr.dispatch_rpc(&method, params))
+        .await
+        .unwrap_or_else(|e| RpcResponse::err(format!("worker join error: {e}")));
+    resp.handled_by = Some(hostname);
+    Json(resp)
+}
+
+#[derive(Deserialize)]
+struct PreviewQuery {
+    path: String,
+}
+
+async fn get_ai_preview(
+    State(st): State<Arc<DaemonState>>,
+    Query(q): Query<PreviewQuery>,
+) -> Response {
+    let Ok(file_path) = st.ai_mod.resolve_preview_file(&q.path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(bytes) = tokio::fs::read(&file_path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let ext = file_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "webp" => "image/webp",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => "image/png",
+    };
+    ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+}
+
+async fn internal_health(State(st): State<Arc<DaemonState>>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "slot": st.slot.as_str(),
+        "role": st.modules.role().as_str(),
+        "pid": std::process::id(),
+        "rss_bytes": hrpc_hal::process_rss_bytes(),
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+async fn internal_assume_active(State(st): State<Arc<DaemonState>>) -> (StatusCode, Json<Value>) {
+    let mgr = Arc::clone(&st.modules);
+    let res = tokio::task::spawn_blocking(move || mgr.assume_active())
+        .await
+        .unwrap_or_else(|e| Err(format!("join error: {e}")));
+    match res {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "role": "active" }))),
+        Err(e) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "role": "active", "warnings": e })),
+        ),
+    }
+}
+
+async fn internal_yield_exclusive(State(st): State<Arc<DaemonState>>) -> (StatusCode, Json<Value>) {
+    let mgr = Arc::clone(&st.modules);
+    let res = tokio::task::spawn_blocking(move || mgr.yield_exclusive())
+        .await
+        .unwrap_or_else(|e| Err(format!("join error: {e}")));
+    match res {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "role": "standby" }))),
+        Err(e) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "role": "standby", "warnings": e })),
+        ),
+    }
+}
+
+async fn internal_shutdown(State(st): State<Arc<DaemonState>>) -> Json<Value> {
+    let mgr = Arc::clone(&st.modules);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = tokio::task::spawn_blocking(move || mgr.stop_all()).await;
+        std::process::exit(0);
+    });
+    Json(json!({ "ok": true }))
+}
+
+#[tokio::main]
+async fn main() {
+    let args = Args::parse();
+    let slot = SlotId::parse(&args.slot).unwrap_or(SlotId::A);
+    let role = SlotRole::parse(&args.role).unwrap_or(SlotRole::Active);
+
+    let cfg = HrpcConfig::load();
+    let node_id = load_or_create_node_id();
+    let modules = Arc::new(ModuleManager::new(role));
+
+    // Register cross-platform Wall Power Estimator module.
+    let power_mod = PowerModule::new(PowerModuleConfig::default());
+    modules.register(power_mod.clone(), true);
+
+    // Register platform hardware modules (7 hot-pluggable modules on Windows X3D; clean stub on Linux/macOS).
+    let hardware = hrpc_mod_x3d_hw::register_x3d_modules(&modules, power_mod);
+
+    // Register cross-platform AI / ComfyUI & CivitAI module.
+    let ai_mod = AiModule::new(tokio::runtime::Handle::current());
+    modules.register(ai_mod.clone(), true);
+
+    if args.check {
+        let m = NodeManifest {
+            protocol_version: PROTOCOL_VERSION,
+            node_id,
+            hostname: cfg.node_name,
+            os: hrpc_hal::os_name().to_string(),
+            arch: hrpc_hal::arch_name().to_string(),
+            slot,
+            role,
+            daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+            pid: std::process::id(),
+            rss_bytes: hrpc_hal::process_rss_bytes(),
+            uptime_secs: 0,
+            tags: cfg.tags,
+            hardware,
+            modules: modules.list_statuses(),
+        };
+        println!("{}", serde_json::to_string_pretty(&m).unwrap());
+        return;
+    }
+
+    let mgr_start = Arc::clone(&modules);
+    let _ = tokio::task::spawn_blocking(move || mgr_start.start_all()).await;
+
+    let peers = hrpc_mesh::new_peer_table();
+    hrpc_mesh::spawn_discovery_loop(
+        Arc::clone(&peers),
+        cfg.tailscale_discovery,
+        cfg.static_peers.clone(),
+    );
+
+    let state = Arc::new(DaemonState {
+        node_id,
+        hostname: cfg.node_name,
+        slot,
+        role_tags: cfg.tags,
+        hardware,
+        modules,
+        ai_mod,
+        peers,
+        started_at: Instant::now(),
+    });
+
+    let app = Router::new()
+        .route("/", get(serve_index))
+        .route("/hrpc/v1/manifest", get(get_manifest))
+        .route("/hrpc/v1/peers", get(get_peers))
+        .route("/hrpc/v1/modules", get(get_modules))
+        .route("/hrpc/v1/modules/{id}/toggle", post(post_toggle_module))
+        .route("/hrpc/v1/call", post(post_call))
+        .route("/hrpc/v1/ai/preview", get(get_ai_preview))
+        .route("/internal/health", get(internal_health))
+        .route("/internal/assume_active", post(internal_assume_active))
+        .route("/internal/yield_exclusive", post(internal_yield_exclusive))
+        .route("/internal/shutdown", post(internal_shutdown))
+        .with_state(state);
+
+    let bind = format!("127.0.0.1:{}", args.port);
+    let listener = tokio::net::TcpListener::bind(&bind)
+        .await
+        .expect("bind hrpcd loopback port");
+    let _ = axum::serve(listener, app).await;
+}

@@ -1,0 +1,539 @@
+//! Clean CivitAI API v1 search, URL resolver (com/red/green), and streaming model downloader.
+
+use crate::models;
+use futures_util::StreamExt;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncWriteExt;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CivitaiFile {
+    pub id: u64,
+    pub name: String,
+    pub size_kb: f64,
+    pub download_url: String,
+    pub fp: Option<String>,
+    pub format: Option<String>,
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CivitaiVersion {
+    pub id: u64,
+    pub name: String,
+    pub base_model: String,
+    pub published_at: String,
+    pub files: Vec<CivitaiFile>,
+    pub preview_url: Option<String>,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CivitaiCard {
+    pub id: u64,
+    pub name: String,
+    pub model_type: String,
+    pub creator: String,
+    pub nsfw: bool,
+    pub downloads: u64,
+    pub rating: f64,
+    pub tags: Vec<String>,
+    pub installed: bool,
+    pub thumb_url: Option<String>,
+    pub versions: Vec<CivitaiVersion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadJob {
+    pub id: String,
+    pub filename: String,
+    pub dest_folder: String,
+    pub model_id: Option<u64>,
+    pub version_id: Option<u64>,
+    pub status: String,
+    pub bytes_downloaded: u64,
+    pub total_bytes: u64,
+    pub error: Option<String>,
+    pub started_at: u64,
+}
+
+pub type DownloadMap = Arc<Mutex<BTreeMap<String, DownloadJob>>>;
+
+pub fn new_download_map() -> DownloadMap {
+    Arc::new(Mutex::new(BTreeMap::new()))
+}
+
+fn epoch_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Parses a CivitAI URL (`civitai.com`, `civitai.red`, `civitai.green`) or numeric ID into `(model_id, optional version_id)`.
+pub fn parse_civitai_input(input: &str) -> Result<(u64, Option<u64>), String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("empty model URL or ID".into());
+    }
+    if let Ok(id) = trimmed.parse::<u64>() {
+        return Ok((id, None));
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.contains("civitai.com")
+        && !lower.contains("civitai.red")
+        && !lower.contains("civitai.green")
+    {
+        return Err("URL must be a civitai.com / civitai.red / civitai.green link or numeric ID".into());
+    }
+
+    let model_id = trimmed
+        .split("/models/")
+        .nth(1)
+        .and_then(|rest| {
+            rest.split(|c: char| !c.is_ascii_digit())
+                .find(|s| !s.is_empty())
+        })
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| "could not find /models/<id> in CivitAI URL".to_string())?;
+
+    let version_id = trimmed
+        .split("modelVersionId=")
+        .nth(1)
+        .and_then(|rest| {
+            rest.split(|c: char| !c.is_ascii_digit())
+                .find(|s| !s.is_empty())
+        })
+        .and_then(|s| s.parse::<u64>().ok());
+
+    Ok((model_id, version_id))
+}
+
+fn parse_model_card(
+    item: &Value,
+    installed_models: &HashSet<u64>,
+    installed_versions: &HashSet<u64>,
+) -> Option<CivitaiCard> {
+    let id = item.get("id")?.as_u64()?;
+    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Model").to_string();
+    let model_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let creator = item
+        .pointer("/creator/username")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let nsfw = item.get("nsfw").and_then(|v| v.as_bool()).unwrap_or(false);
+    let downloads = item
+        .pointer("/stats/downloadCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let rating = item
+        .pointer("/stats/rating")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let tags = item
+        .get("tags")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut versions = Vec::new();
+    let mut thumb_url = None;
+    if let Some(vers) = item.get("modelVersions").and_then(|v| v.as_array()) {
+        for v in vers {
+            let vid = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+            let vname = v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let base_model = v
+                .get("baseModel")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let published_at = v
+                .get("publishedAt")
+                .or_else(|| v.get("createdAt"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let preview_url = v
+                .get("images")
+                .and_then(|x| x.as_array())
+                .and_then(|imgs| {
+                    imgs.iter()
+                        .find_map(|im| im.get("url").and_then(|u| u.as_str()).map(|s| s.to_string()))
+                });
+            if thumb_url.is_none() {
+                thumb_url = preview_url.clone();
+            }
+            let files = v
+                .get("files")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|f| {
+                            Some(CivitaiFile {
+                                id: f.get("id")?.as_u64()?,
+                                name: f.get("name")?.as_str()?.to_string(),
+                                size_kb: f.get("sizeKB").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                download_url: f
+                                    .get("downloadUrl")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                fp: f
+                                    .pointer("/metadata/fp")
+                                    .and_then(|x| x.as_str())
+                                    .map(|s| s.to_string()),
+                                format: f
+                                    .pointer("/metadata/format")
+                                    .and_then(|x| x.as_str())
+                                    .map(|s| s.to_string()),
+                                primary: f.get("primary").and_then(|x| x.as_bool()).unwrap_or(false),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            versions.push(CivitaiVersion {
+                id: vid,
+                name: vname,
+                base_model,
+                published_at,
+                files,
+                preview_url,
+                installed: installed_versions.contains(&vid),
+            });
+        }
+    }
+
+    Some(CivitaiCard {
+        id,
+        name,
+        model_type,
+        creator,
+        nsfw,
+        downloads,
+        rating,
+        tags,
+        installed: installed_models.contains(&id),
+        thumb_url,
+        versions,
+    })
+}
+
+fn http_client(api_key: &str) -> Result<reqwest::Client, String> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if !api_key.trim().is_empty()
+        && let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", api_key.trim()))
+    {
+        headers.insert(reqwest::header::AUTHORIZATION, val);
+    }
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .timeout(Duration::from_secs(20))
+        .user_agent("HRPC/0.1")
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+pub async fn search_models(
+    api_key: &str,
+    models_dir: &str,
+    q: Option<&str>,
+    model_type: Option<&str>,
+    base_model: Option<&str>,
+    sort: Option<&str>,
+    period: Option<&str>,
+    nsfw: bool,
+    page: u32,
+    limit: u32,
+) -> Result<Value, String> {
+    let client = http_client(api_key)?;
+    let mut url = reqwest::Url::parse("https://civitai.com/api/v1/models")
+        .map_err(|e| e.to_string())?;
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("limit", &limit.clamp(1, 50).to_string());
+        qp.append_pair("nsfw", if nsfw { "true" } else { "false" });
+        if let Some(query) = q.filter(|s| !s.trim().is_empty()) {
+            qp.append_pair("query", query.trim());
+        } else {
+            qp.append_pair("page", &page.max(1).to_string());
+        }
+        if let Some(mt) = model_type.filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("All")) {
+            qp.append_pair("types", mt.trim());
+        }
+        if let Some(bm) = base_model.filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("All")) {
+            qp.append_pair("baseModels", bm.trim());
+        }
+        if let Some(s) = sort.filter(|s| !s.trim().is_empty()) {
+            qp.append_pair("sort", s.trim());
+        }
+        if let Some(p) = period.filter(|s| !s.trim().is_empty()) {
+            qp.append_pair("period", p.trim());
+        }
+    }
+
+    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("CivitAI HTTP {}", resp.status().as_u16()));
+    }
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let (inst_m, inst_v) = models::installed_civitai_ids(models_dir);
+    let items: Vec<CivitaiCard> = body
+        .get("items")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|it| parse_model_card(it, &inst_m, &inst_v))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(json!({
+        "items": items,
+        "metadata": body.get("metadata").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+pub async fn resolve_model(
+    api_key: &str,
+    models_dir: &str,
+    input: &str,
+) -> Result<CivitaiCard, String> {
+    let (model_id, _ver_id) = parse_civitai_input(input)?;
+    let client = http_client(api_key)?;
+    let url = format!("https://civitai.com/api/v1/models/{model_id}");
+    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("CivitAI HTTP {}", resp.status().as_u16()));
+    }
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let (inst_m, inst_v) = models::installed_civitai_ids(models_dir);
+    parse_model_card(&body, &inst_m, &inst_v)
+        .ok_or_else(|| "failed to parse CivitAI model response".into())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DownloadParams {
+    pub download_url: String,
+    pub filename: String,
+    pub dest_folder: String,
+    #[serde(default)]
+    pub model_id: Option<u64>,
+    #[serde(default)]
+    pub version_id: Option<u64>,
+    #[serde(default)]
+    pub model_name: Option<String>,
+    #[serde(default)]
+    pub base_model: Option<String>,
+    #[serde(default)]
+    pub preview_url: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub nsfw: bool,
+}
+
+pub fn spawn_download(
+    api_key: String,
+    models_dir: String,
+    downloads: DownloadMap,
+    params: DownloadParams,
+) -> Result<DownloadJob, String> {
+    if models_dir.is_empty() {
+        return Err("ai_config.models_dir is not configured".into());
+    }
+    if params.filename.contains('/') || params.filename.contains('\\') || params.filename.contains("..") {
+        return Err("invalid filename".into());
+    }
+    if params.dest_folder.contains("..") || params.dest_folder.contains(':') || params.dest_folder.contains('\0') {
+        return Err("invalid destination folder".into());
+    }
+    let id = format!("dl_{}_{}", epoch_s(), downloads.lock().len() + 1);
+    let job = DownloadJob {
+        id: id.clone(),
+        filename: params.filename.clone(),
+        dest_folder: params.dest_folder.clone(),
+        model_id: params.model_id,
+        version_id: params.version_id,
+        status: "starting".into(),
+        bytes_downloaded: 0,
+        total_bytes: 0,
+        error: None,
+        started_at: epoch_s(),
+    };
+    downloads.lock().insert(id.clone(), job.clone());
+
+    let downloads_bg = Arc::clone(&downloads);
+    tokio::spawn(async move {
+        let dest_dir = Path::new(&models_dir).join(params.dest_folder.trim_matches(&['/', '\\'][..]));
+        if let Err(e) = tokio::fs::create_dir_all(&dest_dir).await {
+            if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                j.status = "error".into();
+                j.error = Some(format!("mkdir: {e}"));
+            }
+            return;
+        }
+        let part_path = dest_dir.join(format!("{}.part", params.filename));
+        let final_path = dest_dir.join(&params.filename);
+
+        let client = match http_client(&api_key) {
+            Ok(c) => c,
+            Err(e) => {
+                if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                    j.status = "error".into();
+                    j.error = Some(e);
+                }
+                return;
+            }
+        };
+
+        let resp = match client.get(&params.download_url).send().await {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                    j.status = "error".into();
+                    j.error = Some(format!("HTTP {}", r.status().as_u16()));
+                }
+                return;
+            }
+            Err(e) => {
+                if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                    j.status = "error".into();
+                    j.error = Some(e.to_string());
+                }
+                return;
+            }
+        };
+
+        let total = resp.content_length().unwrap_or(0);
+        if let Some(j) = downloads_bg.lock().get_mut(&id) {
+            j.status = "downloading".into();
+            j.total_bytes = total;
+        }
+
+        let mut file = match tokio::fs::File::create(&part_path).await {
+            Ok(f) => f,
+            Err(e) => {
+                if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                    j.status = "error".into();
+                    j.error = Some(format!("create file: {e}"));
+                }
+                return;
+            }
+        };
+
+        let mut stream = resp.bytes_stream();
+        let mut received = 0u64;
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(bytes) => {
+                    if let Err(e) = file.write_all(&bytes).await {
+                        if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                            j.status = "error".into();
+                            j.error = Some(format!("write: {e}"));
+                        }
+                        return;
+                    }
+                    received += bytes.len() as u64;
+                    if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                        j.bytes_downloaded = received;
+                    }
+                }
+                Err(e) => {
+                    if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                        j.status = "error".into();
+                        j.error = Some(e.to_string());
+                    }
+                    return;
+                }
+            }
+        }
+        let _ = file.flush().await;
+        drop(file);
+
+        if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
+            if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                j.status = "error".into();
+                j.error = Some(format!("rename: {e}"));
+            }
+            return;
+        }
+
+        // Write .cm-info.json sidecar so local model catalog & Smart Sorter recognize it immediately.
+        let stem = Path::new(&params.filename)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&params.filename);
+        let sidecar_path = dest_dir.join(format!("{stem}.cm-info.json"));
+        let sidecar = json!({
+            "ModelId": params.model_id,
+            "VersionId": params.version_id,
+            "ModelName": params.model_name.unwrap_or_else(|| stem.to_string()),
+            "BaseModel": params.base_model.unwrap_or_default(),
+            "Tags": params.tags,
+            "Nsfw": params.nsfw,
+        });
+        let _ = tokio::fs::write(&sidecar_path, serde_json::to_string_pretty(&sidecar).unwrap_or_default()).await;
+
+        // Best-effort preview thumbnail download.
+        if let Some(purl) = params.preview_url
+            && let Ok(pr) = client.get(&purl).send().await
+            && pr.status().is_success()
+            && let Ok(pbytes) = pr.bytes().await
+        {
+            let ext = if purl.to_ascii_lowercase().contains(".webp") {
+                "webp"
+            } else if purl.to_ascii_lowercase().contains(".jpg") || purl.to_ascii_lowercase().contains(".jpeg") {
+                "jpg"
+            } else {
+                "png"
+            };
+            let _ = tokio::fs::write(dest_dir.join(format!("{stem}.preview.{ext}")), pbytes).await;
+        }
+
+        if let Some(j) = downloads_bg.lock().get_mut(&id) {
+            j.status = "complete".into();
+            j.bytes_downloaded = received;
+            if j.total_bytes == 0 {
+                j.total_bytes = received;
+            }
+        }
+    });
+
+    Ok(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_civitai_urls_across_domains() {
+        assert_eq!(parse_civitai_input("123456").unwrap(), (123456, None));
+        assert_eq!(
+            parse_civitai_input("https://civitai.com/models/98765/cool-lora?modelVersionId=4455").unwrap(),
+            (98765, Some(4455))
+        );
+        assert_eq!(
+            parse_civitai_input("https://civitai.red/models/22222/test").unwrap(),
+            (22222, None)
+        );
+        assert_eq!(
+            parse_civitai_input("https://civitai.green/models/33333").unwrap(),
+            (33333, None)
+        );
+        assert!(parse_civitai_input("https://example.com/models/123").is_err());
+    }
+}

@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>HRPC — Liquid Glass Control</title>
+<style>
+:root{
+  --bg0:#060913;--bg1:#0d1426;--glass:rgba(255,255,255,.065);--glass-hi:rgba(255,255,255,.11);
+  --border:rgba(255,255,255,.14);--txt:#eef2ff;--muted:rgba(218,228,255,.62);
+  --cyan:#38bdf8;--violet:#a78bfa;--emerald:#34d399;--amber:#fbbf24;--rose:#fb7185;
+  --r:18px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+  color:var(--txt);background:
+    radial-gradient(900px 600px at 12% -10%, rgba(56,189,248,.22), transparent 60%),
+    radial-gradient(800px 600px at 88% 8%, rgba(167,139,250,.20), transparent 58%),
+    radial-gradient(700px 500px at 50% 105%, rgba(52,211,153,.14), transparent 60%),
+    linear-gradient(160deg,var(--bg0),var(--bg1));
+  min-height:100vh;padding:14px;line-height:1.4;
+}
+.shell{max-width:1280px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.glass{
+  background:var(--glass);backdrop-filter:blur(22px) saturate(150%);-webkit-backdrop-filter:blur(22px) saturate(150%);
+  border:1px solid var(--border);border-radius:var(--r);
+  box-shadow:0 12px 36px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.14);
+}
+header{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
+  padding:12px 16px;position:sticky;top:10px;z-index:20;
+}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.4px}
+.logo{
+  width:32px;height:32px;border-radius:10px;
+  background:linear-gradient(135deg,#38bdf8,#8b5cf6);
+  display:grid;place-items:center;font-size:13px;font-weight:800;color:#fff;
+  box-shadow:0 4px 16px rgba(56,189,248,.35);
+}
+.pills{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px}
+.pill{
+  padding:5px 10px;border-radius:999px;background:rgba(255,255,255,.07);
+  border:1px solid rgba(255,255,255,.12);color:var(--txt);white-space:nowrap;
+}
+.pill.ok{border-color:rgba(52,211,153,.45);color:#a7f3d0}
+.pill.warn{border-color:rgba(251,191,36,.45);color:#fde68a}
+.pill.err{border-color:rgba(251,113,133,.45);color:#fecdd3}
+nav{display:flex;flex-wrap:wrap;gap:6px;padding:6px;border-radius:16px}
+nav button{
+  flex:1 1 115px;padding:9px 12px;border:none;border-radius:12px;cursor:pointer;
+  background:transparent;color:var(--muted);font-weight:600;font-size:13px;transition:.16s;
+}
+nav button:hover{color:var(--txt);background:rgba(255,255,255,.06)}
+nav button.active{
+  color:#fff;background:linear-gradient(135deg,rgba(56,189,248,.30),rgba(167,139,250,.28));
+  border:1px solid rgba(255,255,255,.22);box-shadow:inset 0 1px 0 rgba(255,255,255,.22);
+}
+.tab{display:none;flex-direction:column;gap:14px}
+.tab.active{display:flex}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(265px,1fr));gap:12px}
+.grid-models{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.card{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.card h3{font-size:14px;font-weight:650;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sub{font-size:12px;color:var(--muted)}
+.big{font-size:28px;font-weight:750;letter-spacing:-.5px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.col{display:flex;flex-direction:column;gap:6px}
+.btn{
+  padding:7px 12px;border-radius:11px;border:1px solid rgba(255,255,255,.16);cursor:pointer;
+  background:rgba(255,255,255,.08);color:var(--txt);font-weight:600;font-size:12.5px;transition:.14s;
+}
+.btn:hover{background:rgba(255,255,255,.15)}
+.btn.primary{background:linear-gradient(135deg,rgba(56,189,248,.38),rgba(139,92,246,.36));border-color:rgba(125,211,252,.5)}
+.btn.good{background:rgba(52,211,153,.20);border-color:rgba(52,211,153,.45);color:#a7f3d0}
+.btn.danger{background:rgba(251,113,133,.18);border-color:rgba(251,113,133,.45);color:#fecdd3}
+input,select{
+  padding:7px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.16);
+  background:rgba(8,12,24,.7);color:var(--txt);font-size:13px;outline:none;
+}
+input[type=range]{padding:0;accent-color:var(--cyan);width:100%}
+label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-size:12.5px}
+.kv span:nth-child(odd){color:var(--muted)}
+.badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;text-transform:uppercase;letter-spacing:.4px}
+.badge.active{background:rgba(52,211,153,.2);color:#6ee7b7;border:1px solid rgba(52,211,153,.4)}
+.badge.standby{background:rgba(56,189,248,.18);color:#7dd3fc;border:1px solid rgba(56,189,248,.38)}
+.badge.stopped{background:rgba(148,163,184,.16);color:#cbd5e1;border:1px solid rgba(148,163,184,.28)}
+.badge.degraded{background:rgba(251,113,133,.2);color:#fda4af;border:1px solid rgba(251,113,133,.4)}
+.mcard{overflow:hidden;border-radius:14px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.11);display:flex;flex-direction:column}
+.mcard img{width:100%;height:190px;object-fit:cover;background:rgba(0,0,0,.35)}
+.mcard .mb{padding:9px 10px;display:flex;flex-direction:column;gap:5px;font-size:12px}
+.mcard .mt{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+pre.log{
+  background:rgba(2,5,12,.72);border:1px solid rgba(255,255,255,.1);border-radius:12px;
+  padding:10px;max-height:280px;overflow:auto;font-size:11.5px;color:#cbd5e1;white-space:pre-wrap;
+}
+#toast{
+  position:fixed;bottom:16px;right:16px;padding:10px 14px;border-radius:12px;font-size:12.5px;
+  background:rgba(12,18,36,.92);border:1px solid rgba(56,189,248,.45);display:none;z-index:50;
+  box-shadow:0 10px 30px rgba(0,0,0,.45);
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="glass">
+    <div class="brand">
+      <div class="logo">HR</div>
+      <div>
+        <div>HRPC Control</div>
+        <div class="sub" id="hdr-sub">Connecting…</div>
+      </div>
+    </div>
+    <div class="pills">
+      <span class="pill ok" id="pill-slot">Slot —</span>
+      <span class="pill" id="pill-rss">RSS — MB</span>
+      <span class="pill" id="pill-peers">Peers —</span>
+      <button class="btn primary" onclick="edgeAction('/edge/v1/swap','Swapping slots…')">Hot-Swap A↔B</button>
+    </div>
+  </header>
+
+  <nav class="glass" id="tabs">
+    <button class="active" data-tab="control">Control & Power</button>
+    <button data-tab="modules">Modules</button>
+    <button data-tab="surfaces">RYUO & Aura</button>
+    <button data-tab="periph">Peripherals & AV</button>
+    <button data-tab="ai">AI & CivitAI</button>
+    <button data-tab="fleet">Fleet & Slots</button>
+  </nav>
+
+  <!-- 1. CONTROL & POWER -->
+  <section class="tab active" id="tab-control">
+    <div class="glass card">
+      <h3>Performance Profile <span class="sub" id="tune-backend"></span></h3>
+      <div class="row">
+        <button class="btn" id="mode-silent" onclick="setMode('silent')">Silent (65W Eco)</button>
+        <button class="btn" id="mode-balanced" onclick="setMode('balanced')">Balanced (120W)</button>
+        <button class="btn" id="mode-turbo" onclick="setMode('turbo')">Turbo (162W +200)</button>
+        <button class="btn" onclick="rpc('tuning.restore_fans',{}).then(()=>toast('Factory fans restored'))">Restore Fans</button>
+      </div>
+    </div>
+    <div class="grid">
+      <div class="glass card">
+        <h3>CPU <span class="sub" id="cpu-name"></span></h3>
+        <div class="big" id="cpu-temp">— °C</div>
+        <div class="kv">
+          <span>Package PPT</span><span id="cpu-ppt">—</span>
+          <span>Clock</span><span id="cpu-clk">—</span>
+          <span>Load</span><span id="cpu-util">—</span>
+        </div>
+      </div>
+      <div class="glass card">
+        <h3>GPU <span class="sub" id="gpu-name"></span></h3>
+        <div class="big" id="gpu-temp">— °C</div>
+        <div class="kv">
+          <span>Power</span><span id="gpu-pwr">—</span>
+          <span>VRAM</span><span id="gpu-vram">—</span>
+          <span>Clock / Util</span><span id="gpu-clk">—</span>
+        </div>
+        <label>Power Limit (<span id="gpu-lim-lbl">280</span> W)
+          <input type="range" id="gpu-lim" min="200" max="320" step="5" value="280" oninput="document.getElementById('gpu-lim-lbl').textContent=this.value" onchange="rpc('tuning.set_gpu_limit',{watts:+this.value}).then(()=>toast('GPU limit updated'))" />
+        </label>
+      </div>
+      <div class="glass card">
+        <h3>Wall Power Estimator <span class="badge active" id="wp-conf">—</span></h3>
+        <div class="big" id="wp-wall">— W</div>
+        <div class="kv">
+          <span>Uncertainty Band</span><span id="wp-band">—</span>
+          <span>PSU / E2E Eff.</span><span id="wp-eff">—</span>
+          <span>Session / Daily</span><span id="wp-kwh">—</span>
+          <span>Losses (VRM / PSU / Wall)</span><span id="wp-loss">—</span>
+        </div>
+        <div class="row">
+          <select id="wp-supply" onchange="cfgPower()">
+            <option value="AtxPsu80PlusGold">ATX 80+ Gold</option>
+            <option value="AtxPsu80PlusPlatinum">ATX 80+ Platinum</option>
+            <option value="UsbCPd">USB-C PD</option>
+            <option value="BarrelAdapter">Barrel Adapter</option>
+            <option value="Battery">Battery (DC)</option>
+          </select>
+          <select id="wp-path" onchange="cfgPower()">
+            <option value="DirectOutlet">Direct Outlet</option>
+            <option value="SurgeProtector">Surge Strip</option>
+            <option value="LineInteractiveUps">UPS Backup</option>
+          </select>
+        </div>
+      </div>
+      <div class="glass card">
+        <h3>Motherboard Fans</h3>
+        <div class="kv">
+          <span>CPU Fan</span><span id="fan-cpu">—</span>
+          <span>Chassis Fan</span><span id="fan-cha">—</span>
+          <span>AIO Pump</span><span id="fan-aio">—</span>
+          <span>VRM Fan</span><span id="fan-vrm">—</span>
+        </div>
+        <label>All-Core Curve Optimizer (<span id="co-lbl">-15</span>)
+          <input type="range" id="co-val" min="-50" max="30" value="-15" oninput="document.getElementById('co-lbl').textContent=this.value" onchange="rpc('tuning.set_co',{all_core:+this.value}).then(()=>toast('CO applied'))" />
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. HOT-PLUGGABLE MODULES -->
+  <section class="tab" id="tab-modules">
+    <div class="row">
+      <button class="btn" onclick="loadModules()">Refresh Modules</button>
+      <span class="sub">Toggle any module live without restarting HRPC or dropping active workloads.</span>
+    </div>
+    <div class="grid" id="modules-grid"></div>
+  </section>
+
+  <!-- 3. SURFACES -->
+  <section class="tab" id="tab-surfaces">
+    <div class="grid">
+      <div class="glass card">
+        <h3>ROG RYUO III 22×16 Matrix <span class="badge" id="mat-det">—</span></h3>
+        <div class="row">
+          <label class="row" style="flex-direction:row"><input type="checkbox" id="mat-en" onchange="saveMatrix()" /> Enabled</label>
+          <label class="row" style="flex-direction:row"><input type="checkbox" id="mat-fade" onchange="saveMatrix()" /> Edge Fade</label>
+        </div>
+        <label>Mode <select id="mat-mode" onchange="saveMatrix()"></select></label>
+        <label>Brightness (<span id="mat-b-lbl">80</span>%) <input type="range" id="mat-b" min="0" max="100" oninput="matBLbl()" onchange="saveMatrix()" /></label>
+        <label>Speed (<span id="mat-s-lbl">50</span>%) <input type="range" id="mat-s" min="0" max="100" oninput="matSLbl()" onchange="saveMatrix()" /></label>
+        <label>Rotation (<span id="mat-r-lbl">327</span>°) <input type="range" id="mat-r" min="0" max="359" oninput="matRLbl()" onchange="saveMatrix()" /></label>
+        <div class="row">
+          <input id="mat-text" placeholder="Custom scrolling text" style="flex:1" />
+          <button class="btn" onclick="saveMatrix()">Apply</button>
+          <button class="btn primary" onclick="rpc('surfaces.matrix_test',{}).then(()=>toast('Matrix test sent')).catch(e=>toast(e))">Test</button>
+        </div>
+      </div>
+      <div class="glass card">
+        <h3>Aura Addressable RGB <span class="badge" id="aura-det">—</span></h3>
+        <label>Mode <select id="aura-mode" onchange="saveAura()"></select></label>
+        <label>RYUO Sync Style
+          <select id="aura-style" onchange="saveAura()">
+            <option value="Harmony">Match + Complement</option>
+            <option value="SpatialRing">Spatial Match</option>
+            <option value="Complementary">Complementary</option>
+          </select>
+        </label>
+        <label>Brightness (<span id="aura-b-lbl">100</span>%) <input type="range" id="aura-b" min="0" max="100" oninput="document.getElementById('aura-b-lbl').textContent=this.value" onchange="saveAura()" /></label>
+        <label>Saturation (<span id="aura-s-lbl">80</span>%) <input type="range" id="aura-s" min="0" max="100" oninput="document.getElementById('aura-s-lbl').textContent=this.value" onchange="saveAura()" /></label>
+        <label class="row" style="flex-direction:row"><input type="checkbox" id="aura-hyper" onchange="saveAura()" /> Hyper Saturation</label>
+        <button class="btn primary" onclick="rpc('surfaces.aura_test',{}).then(()=>toast('Aura applied')).catch(e=>toast(e))">Apply Test</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. PERIPHERALS & AV -->
+  <section class="tab" id="tab-periph">
+    <div class="grid">
+      <div class="glass card">
+        <h3>Controllers <span class="sub" id="ctrl-cnt">0</span></h3>
+        <div id="ctrl-list" class="col sub">No controllers scanned yet.</div>
+        <div class="row">
+          <button class="btn" onclick="loadPeriph()">Scan</button>
+          <button class="btn" onclick="rpc('peripherals.test_haptics',{slot:1}).then(()=>toast('Haptics pulse sent')).catch(e=>toast(e))">Test Haptics</button>
+          <button class="btn danger" onclick="rpc('peripherals.disconnect_all',{}).then(()=>loadPeriph())">Disconnect All</button>
+        </div>
+      </div>
+      <div class="glass card">
+        <h3>DualSense BT Mic Bridge</h3>
+        <div class="kv">
+          <span>Module</span><span id="mic-state">—</span>
+          <span>Opus</span><span id="mic-opus">—</span>
+          <span>Packets/s</span><span id="mic-pps">—</span>
+          <span>Output</span><span id="mic-out">—</span>
+        </div>
+        <div class="row">
+          <button class="btn good" onclick="toggleModule('ds_bt_mic',true)">Enable</button>
+          <button class="btn" onclick="toggleModule('ds_bt_mic',false)">Disable</button>
+          <button class="btn" onclick="rpc('ds_bt_mic.probe',{}).then(r=>toast(r.report||'Probed')).catch(e=>toast(e))">Probe</button>
+        </div>
+      </div>
+      <div class="glass card">
+        <h3>Display & LG C1 OLED</h3>
+        <div class="kv">
+          <span>Resolution / Hz</span><span id="av-disp">—</span>
+          <span>TV Wake</span><span id="av-tv">—</span>
+        </div>
+        <div class="row">
+          <button class="btn primary" onclick="rpc('av.toggle_hz',{}).then(r=>{toast('Hz -> '+r.target_hz);loadAv();})">Toggle 60 / Max Hz</button>
+          <button class="btn good" onclick="rpc('av.wake_tv',{}).then(r=>toast(r.message)).catch(e=>toast(e))">Wake LG C1</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. AI, COMFYUI & CIVITAI -->
+  <section class="tab" id="tab-ai">
+    <div class="glass card">
+      <h3>ComfyUI Runner <span class="badge" id="comfy-badge">—</span></h3>
+      <div class="row">
+        <button class="btn good" onclick="aiOp('ai.comfy_launch')">Launch ComfyUI</button>
+        <button class="btn danger" onclick="aiOp('ai.comfy_stop')">Stop</button>
+        <button class="btn" onclick="aiOp('ai.comfy_interrupt')">Interrupt</button>
+        <button class="btn primary" onclick="aiOp('ai.comfy_free')">Free VRAM</button>
+        <button class="btn" onclick="loadAi()">Refresh</button>
+        <button class="btn" onclick="loadComfyLogs()">Tail Logs</button>
+      </div>
+      <div class="sub" id="ai-meta">—</div>
+      <div class="row">
+        <input id="comfy-slot-path" placeholder="Path to existing ComfyUI or Stability Matrix Data dir…" style="flex:1;min-width:220px" />
+        <button class="btn" onclick="slotInComfy()">Slot Existing ComfyUI</button>
+      </div>
+      <div class="sub" id="comfy-nodes"></div>
+      <pre class="log" id="comfy-log" style="display:none"></pre>
+    </div>
+
+    <div class="glass card">
+      <h3>Local Models & Smart Sorter</h3>
+      <div class="row">
+        <input id="mdl-q" placeholder="Search local models…" style="flex:1;min-width:160px" />
+        <select id="mdl-cat"><option value="All">All Categories</option><option value="Lora">Lora</option><option value="StableDiffusion">StableDiffusion</option><option value="VAE">VAE</option><option value="Embeddings">Embeddings</option><option value="ESRGAN">ESRGAN</option></select>
+        <select id="mdl-sort"><option value="newest">Newest</option><option value="name">Name</option><option value="size">Size</option></select>
+        <button class="btn primary" onclick="loadModels()">Search</button>
+        <button class="btn" onclick="smartAudit()">Smart Sort Preview</button>
+      </div>
+      <div id="smart-out" class="sub"></div>
+      <div class="grid-models" id="models-grid"></div>
+    </div>
+
+    <div class="glass card">
+      <h3>CivitAI Browser & Downloader</h3>
+      <div class="row">
+        <input id="civ-q" placeholder="Search term or paste civitai.com / .red / .green URL…" style="flex:1;min-width:200px" />
+        <select id="civ-type"><option value="All">All Types</option><option value="LORA">LORA</option><option value="Checkpoint">Checkpoint</option><option value="TextualInversion">Embedding</option><option value="VAE">VAE</option></select>
+        <select id="civ-sort"><option value="Highest Rated">Highest Rated</option><option value="Most Downloaded">Most Downloaded</option><option value="Newest">Newest</option></select>
+        <label class="row" style="flex-direction:row"><input type="checkbox" id="civ-nsfw" /> NSFW</label>
+        <button class="btn primary" onclick="searchCivitai()">Search / Resolve</button>
+      </div>
+      <div id="dl-list" class="sub"></div>
+      <div class="grid-models" id="civ-grid"></div>
+    </div>
+  </section>
+
+  <!-- 6. FLEET, SLOTS & SYSTEM -->
+  <section class="tab" id="tab-fleet">
+    <div class="grid">
+      <div class="glass card">
+        <h3>Dual-Slot A/B Daemon</h3>
+        <div id="slots-info" class="col sub">—</div>
+        <div class="row">
+          <button class="btn primary" onclick="edgeAction('/edge/v1/swap','Swapping slots…')">Hot-Swap A↔B</button>
+          <button class="btn" onclick="edgeAction('/edge/v1/rollback','Rolling back…')">Rollback</button>
+        </div>
+      </div>
+      <div class="glass card">
+        <h3>Fleet Peers (Tailscale / Static)</h3>
+        <div id="peers-list" class="col sub">—</div>
+      </div>
+      <div class="glass card">
+        <h3>ASUS Services & Updates</h3>
+        <div class="row">
+          <button class="btn danger" onclick="rpc('ops.toggle_asus_services',{action:'stop'}).then(r=>toast('Stopped '+r.affected))">Stop ASUS Services</button>
+          <button class="btn good" onclick="rpc('ops.toggle_asus_services',{action:'start'}).then(r=>toast('Started '+r.affected))">Start ASUS Services</button>
+          <button class="btn" onclick="rpc('ops.check_updates',{}).then(()=>toast('Checking updates…'))">Check BIOS/Drivers</button>
+        </div>
+        <div id="ops-info" class="sub">—</div>
+      </div>
+    </div>
+    <div class="glass card">
+      <h3>Hardware Logs <button class="btn" onclick="loadLogs()">Refresh</button></h3>
+      <pre class="log" id="hw-log"></pre>
+    </div>
+  </section>
+</div>
+<div id="toast"></div>
+<script>
+const $ = id => document.getElementById(id);
+let toastTimer;
+function toast(msg){
+  const t = $('toast'); t.textContent = String(msg); t.style.display = 'block';
+  clearTimeout(toastTimer); toastTimer = setTimeout(()=>t.style.display='none', 2800);
+}
+async function rpc(method, params={}, target='local'){
+  const r = await fetch('/hrpc/v1/call',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target,method,params})});
+  const j = await r.json();
+  if(!j.ok) throw j.error || 'RPC error';
+  return j.result;
+}
+async function edgeAction(url, msg){
+  toast(msg);
+  try{
+    const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const j = await r.json();
+    toast(j.message || (j.ok ? 'Done' : 'Failed'));
+    setTimeout(refreshAll, 900);
+  }catch(e){ toast(e); }
+}
+async function toggleModule(id, enabled){
+  try{
+    const r = await fetch('/hrpc/v1/modules/'+encodeURIComponent(id)+'/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled})});
+    const j = await r.json();
+    toast(id+' → '+(j.state||'updated'));
+    loadModules();
+  }catch(e){ toast(e); }
+}
+async function restartModule(id){
+  try{
+    await fetch('/hrpc/v1/modules/'+encodeURIComponent(id)+'/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'restart'})});
+    toast(id+' restarted'); loadModules();
+  }catch(e){ toast(e); }
+}
+function setMode(m){ rpc('tuning.set_mode',{mode:m}).then(r=>{toast('Mode: '+r.label); refreshControl();}).catch(toast); }
+function cfgPower(){
+  rpc('power.configure',{supply:$('wp-supply').value,wall_path:$('wp-path').value}).then(()=>refreshControl()).catch(toast);
+}
+function matBLbl(){ $('mat-b-lbl').textContent=$('mat-b').value; }
+function matSLbl(){ $('mat-s-lbl').textContent=$('mat-s').value; }
+function matRLbl(){ $('mat-r-lbl').textContent=$('mat-r').value; }
+function saveMatrix(){
+  rpc('surfaces.set_matrix',{enabled:$('mat-en').checked,edge_fade:$('mat-fade').checked,mode:$('mat-mode').value,brightness_pct:+$('mat-b').value,speed_pct:+$('mat-s').value,rotation_deg:+$('mat-r').value,custom_text:$('mat-text').value}).then(()=>toast('Matrix saved')).catch(toast);
+}
+function saveAura(){
+  rpc('surfaces.set_aura',{mode:$('aura-mode').value,ryuo_style:$('aura-style').value,brightness_pct:+$('aura-b').value,saturation_pct:+$('aura-s').value,hyper_saturation:$('aura-hyper').checked}).then(()=>toast('Aura saved')).catch(toast);
+}
+async function refreshHeader(){
+  try{
+    const [m, e, p] = await Promise.all([
+      fetch('/hrpc/v1/manifest').then(r=>r.json()),
+      fetch('/edge/v1/status').then(r=>r.json()).catch(()=>null),
+      fetch('/hrpc/v1/peers').then(r=>r.json()).catch(()=>[])
+    ]);
+    $('hdr-sub').textContent = `${m.hostname} • ${m.os}/${m.arch} ${m.hardware?.is_admin?'• Admin':''}`;
+    if(e){
+      $('pill-slot').textContent = `Slot ${e.active_slot.toUpperCase()} (${e.standby_mode})`;
+      $('pill-rss').textContent = `Total ${(e.total_rss_bytes/1048576).toFixed(1)} MB`;
+      $('slots-info').innerHTML = e.slots.map(s=>`<div class="kv"><span>Slot ${s.slot.toUpperCase()} (${s.role})</span><span>${s.healthy?'Healthy':'Down'} • ${(s.rss_bytes/1048576).toFixed(1)} MB • PID ${s.pid||'-'}</span></div>`).join('') + (e.last_deploy?`<div class="sub">Last deploy: ${e.last_deploy}</div>`:'');
+    }else{
+      $('pill-slot').textContent = `Slot ${m.slot.toUpperCase()}`;
+      $('pill-rss').textContent = `${(m.rss_bytes/1048576).toFixed(1)} MB`;
+    }
+    const online = (p||[]).filter(x=>x.online).length;
+    $('pill-peers').textContent = `Peers ${online}/${(p||[]).length}`;
+    $('peers-list').innerHTML = (p||[]).length ? p.map(x=>`<div class="kv"><span>${x.name} (${x.os})</span><span>${x.online?'● Online':'○ Offline'} ${x.rtt_ms?x.rtt_ms+'ms':''}</span></div>`).join('') : 'No peers discovered yet.';
+  }catch{}
+}
+async function refreshControl(){
+  try{
+    const [t, p, tu] = await Promise.all([
+      rpc('telemetry.snapshot').catch(()=>null),
+      rpc('power.status').catch(()=>null),
+      rpc('tuning.status').catch(()=>null),
+    ]);
+    if(t){
+      ['silent','balanced','turbo'].forEach(k=>$('mode-'+k).classList.toggle('primary', t.active_mode===k));
+      $('cpu-temp').textContent = t.cpu.temp_c!=null ? `${t.cpu.temp_c.toFixed(1)} °C` : '— °C';
+      $('cpu-ppt').textContent = t.cpu.ppt_w!=null ? `${t.cpu.ppt_w.toFixed(1)} W` : '—';
+      $('cpu-clk').textContent = t.cpu.clock_mhz!=null ? `${t.cpu.clock_mhz} MHz` : '—';
+      $('cpu-util').textContent = t.cpu.util_pct!=null ? `${t.cpu.util_pct.toFixed(0)} %` : '—';
+      if(t.gpu){
+        $('gpu-name').textContent = t.gpu.name||'';
+        $('gpu-temp').textContent = t.gpu.temp_c!=null ? `${t.gpu.temp_c} °C` : '—';
+        $('gpu-pwr').textContent = t.gpu.power_w!=null ? `${t.gpu.power_w.toFixed(1)} W` : '—';
+        $('gpu-vram').textContent = `${t.gpu.vram_used_mb||0} / ${t.gpu.vram_total_mb||0} MB`;
+        $('gpu-clk').textContent = `${t.gpu.clock_mhz||0} MHz / ${t.gpu.util_pct||0}%`;
+      }
+      $('fan-cpu').textContent = t.mobo.cpu_fan_rpm!=null ? `${t.mobo.cpu_fan_rpm} RPM` : '—';
+      $('fan-cha').textContent = t.mobo.chassis_fan_rpm!=null ? `${t.mobo.chassis_fan_rpm} RPM` : '—';
+      $('fan-aio').textContent = t.mobo.aio_pump_rpm!=null ? `${t.mobo.aio_pump_rpm} RPM` : '—';
+      $('fan-vrm').textContent = t.mobo.vrm_fan_rpm!=null ? `${t.mobo.vrm_fan_rpm} RPM` : '—';
+    }
+    if(tu){
+      $('tune-backend').textContent = tu.ryzen_backend||'';
+      if(tu.profile){
+        $('gpu-lim').value = tu.profile.gpu_power_watts||280; $('gpu-lim-lbl').textContent = $('gpu-lim').value;
+        $('co-val').value = tu.profile.co_all_core||0; $('co-lbl').textContent = $('co-val').value;
+      }
+    }
+    if(p?.estimate){
+      const e = p.estimate;
+      $('wp-wall').textContent = `${e.wall_w.toFixed(1)} W`;
+      $('wp-conf').textContent = e.confidence;
+      $('wp-band').textContent = `${e.wall_low_w.toFixed(0)}..${e.wall_high_w.toFixed(0)} W`;
+      $('wp-eff').textContent = `PSU ${e.psu_efficiency_pct.toFixed(1)}% / E2E ${e.end_to_end_efficiency_pct.toFixed(1)}%`;
+      $('wp-kwh').textContent = `${e.session_wh.toFixed(1)} Wh / ${e.daily_kwh.toFixed(2)} kWh ($${e.projected_daily_cost_usd.toFixed(2)}/d)`;
+      $('wp-loss').textContent = `${e.breakdown.vrm_loss_w.toFixed(1)} / ${e.breakdown.psu_loss_w.toFixed(1)} / ${e.breakdown.outlet_and_cord_loss_w.toFixed(1)} W`;
+    }
+    if(p?.config){ $('wp-supply').value = p.config.supply; $('wp-path').value = p.config.wall_path; }
+  }catch{}
+}
+async function loadModules(){
+  const list = await fetch('/hrpc/v1/modules').then(r=>r.json()).catch(()=>[]);
+  $('modules-grid').innerHTML = list.map(m=>`
+    <div class="glass card">
+      <h3>${m.name} <span class="badge ${m.state}">${m.state}</span></h3>
+      <div class="sub">${m.category} • id: <code>${m.id}</code> ${m.exclusive_hardware?'• Exclusive HW':''}</div>
+      <div class="sub">${m.description}</div>
+      ${m.last_error?`<div class="sub" style="color:var(--rose)">${m.last_error}</div>`:''}
+      <div class="row">
+        ${m.enabled?`<button class="btn danger" onclick="toggleModule('${m.id}',false)">Disable</button>`:`<button class="btn good" onclick="toggleModule('${m.id}',true)">Enable</button>`}
+        <button class="btn" onclick="restartModule('${m.id}')">Restart</button>
+      </div>
+    </div>`).join('');
+}
+async function loadSurfaces(){
+  try{
+    const s = await rpc('surfaces.status');
+    $('mat-det').textContent = s.matrix_detected?'Connected':'Not Found';
+    $('aura-det').textContent = s.aura_detected?'Connected':'Not Found';
+    $('mat-mode').innerHTML = s.available_matrix_modes.map(m=>`<option value="${m}">${m}</option>`).join('');
+    $('aura-mode').innerHTML = s.available_aura_modes.map(m=>`<option value="${m}">${m}</option>`).join('');
+    $('mat-en').checked = s.matrix.enabled; $('mat-fade').checked = s.matrix.edge_fade;
+    $('mat-mode').value = s.matrix.mode; $('mat-b').value = s.matrix.brightness_pct; matBLbl();
+    $('mat-s').value = s.matrix.speed_pct; matSLbl(); $('mat-r').value = s.matrix.rotation_deg; matRLbl();
+    $('mat-text').value = s.matrix.custom_text||'';
+    $('aura-mode').value = s.aura.mode; $('aura-style').value = s.aura.ryuo_style;
+    $('aura-b').value = s.aura.brightness_pct; $('aura-b-lbl').textContent = s.aura.brightness_pct;
+    $('aura-s').value = s.aura.saturation_pct; $('aura-s-lbl').textContent = s.aura.saturation_pct;
+    $('aura-hyper').checked = s.aura.hyper_saturation;
+  }catch(e){ toast('Surfaces: '+e); }
+}
+async function loadPeriph(){
+  try{
+    const r = await rpc('peripherals.status');
+    $('ctrl-cnt').textContent = `${r.total} (BT ${r.bt}, USB ${r.usb})`;
+    $('ctrl-list').innerHTML = r.devices.length ? r.devices.map(d=>`<div class="kv"><span>#${d.slot} ${d.name} (${d.transport})</span><span>${d.battery_pct!=null?d.battery_pct+'%':'—'}</span></div>`).join('') : 'None connected.';
+  }catch{}
+  try{
+    const m = await rpc('ds_bt_mic.status');
+    $('mic-state').textContent = m.running?'Running':'Stopped';
+    $('mic-opus').textContent = m.opus_loaded?'Loaded':'Missing';
+    $('mic-pps').textContent = m.packets_per_sec;
+    $('mic-out').textContent = m.output_device||'Default';
+  }catch{ $('mic-state').textContent = 'Disabled'; }
+  loadAv();
+}
+async function loadAv(){
+  try{
+    const a = await rpc('av.status');
+    $('av-disp').textContent = a.display ? `${a.display.width}x${a.display.height} @ ${a.display.current_hz}/${a.display.max_hz} Hz` : '—';
+    $('av-tv').textContent = a.tv_wake_enabled ? a.tv_status : 'Disabled';
+  }catch{}
+}
+async function slotInComfy(){
+  const path = $('comfy-slot-path').value.trim();
+  if(!path){ toast('Enter a ComfyUI or Data folder path'); return; }
+  try{ const r = await rpc('ai.comfy_slot_in',{path,import_launch_args:true}); toast('Slotted '+r.custom_nodes.length+' custom node(s)'); loadAi(); loadModels(); }catch(e){ toast(e); }
+}
+async function aiOp(method){ try{ const r = await rpc(method,{}); toast(r.message||'OK'); loadAi(); }catch(e){ toast(e); } }
+async function loadAi(){
+  try{
+    const s = await rpc('ai.status');
+    $('comfy-badge').textContent = s.comfy_running?'Online':'Stopped';
+    $('comfy-badge').className = 'badge '+(s.comfy_running?'active':'stopped');
+    let extra = `Models: ${s.models_dir||'unset'} • Downloads: ${s.active_downloads}`;
+    const dev = s.comfy_stats?.devices?.[0];
+    if(dev) extra += ` • VRAM ${((dev.vram_total-dev.vram_free)/1073741824).toFixed(1)}/${(dev.vram_total/1073741824).toFixed(1)} GB`;
+    $('ai-meta').textContent = extra;
+    const cs = s.comfy_slot||{};
+    if(cs.root_dir){
+      $('comfy-slot-path').placeholder = cs.root_dir;
+      const cn = (cs.custom_nodes||[]).map(n=>n.name).join(', ') || 'none';
+      const args = (cs.launch_args||[]).join(' ') || 'default';
+      $('comfy-nodes').textContent = `Slotted nodes (${cs.custom_nodes_count||0}): ${cn} • Args: ${args}`;
+    }else{
+      $('comfy-nodes').textContent = 'No ComfyUI folder slotted yet.';
+    }
+    const dl = await rpc('ai.downloads');
+    $('dl-list').innerHTML = (dl.downloads||[]).map(j=>`${j.filename}: ${j.status} (${(j.bytes_downloaded/1048576).toFixed(1)}/${(j.total_bytes/1048576).toFixed(1)} MB) ${j.error||''}`).join('<br>');
+  }catch(e){ $('ai-meta').textContent = 'AI module: '+e; }
+}
+async function loadComfyLogs(){
+  try{ const r = await rpc('ai.comfy_logs',{max_lines:100}); const el=$('comfy-log'); el.style.display='block'; el.textContent=(r.lines||[]).join('\n'); el.scrollTop=el.scrollHeight; }catch(e){ toast(e); }
+}
+async function loadModels(){
+  try{
+    const r = await rpc('ai.models_list',{q:$('mdl-q').value,category:$('mdl-cat').value,sort:$('mdl-sort').value,desc:true,limit:60});
+    $('models-grid').innerHTML = (r.items||[]).map(it=>`
+      <div class="mcard">
+        ${it.preview_url?`<img loading="lazy" src="${it.preview_url}" alt="">`:`<div style="height:120px;display:grid;place-items:center;color:var(--muted)">No Preview</div>`}
+        <div class="mb">
+          <div class="mt" title="${it.display_name}">${it.display_name}</div>
+          <div class="sub">${it.category} • ${it.arch} • ${(it.size_bytes/1048576).toFixed(0)} MB</div>
+        </div>
+      </div>`).join('') || '<div class="sub">No matching local models.</div>';
+  }catch(e){ toast(e); }
+}
+async function smartAudit(){
+  try{
+    const r = await rpc('ai.models_smart_audit',{});
+    $('smart-out').innerHTML = r.count ? `${r.count} model(s) can be refiled. <button class="btn good" onclick="rpc('ai.models_smart_apply',{}).then(x=>{toast('Moved '+x.applied);loadModels();$('smart-out').textContent='';})">Apply Smart Sort</button>` : 'All models are already cleanly sorted.';
+  }catch(e){ toast(e); }
+}
+async function searchCivitai(){
+  const q = $('civ-q').value.trim();
+  try{
+    let items = [];
+    if(q.includes('civitai.') || /^\d+$/.test(q)){
+      const r = await rpc('ai.civitai_resolve',{input:q});
+      if(r.model) items = [r.model];
+    }else{
+      const r = await rpc('ai.civitai_search',{q,model_type:$('civ-type').value,sort:$('civ-sort').value,nsfw:$('civ-nsfw').checked,limit:12});
+      items = r.items||[];
+    }
+    $('civ-grid').innerHTML = items.map(it=>{
+      const v = it.versions?.[0];
+      const f = v?.files?.[0];
+      const dest = it.model_type==='Checkpoint'?'StableDiffusion':'Lora';
+      const dlBtn = f ? `<button class="btn primary" onclick='dlModel(${JSON.stringify({download_url:f.download_url,filename:f.name,dest_folder:dest,model_id:it.id,version_id:v.id,model_name:it.name,base_model:v.base_model,preview_url:v.preview_url,tags:it.tags.slice(0,8),nsfw:it.nsfw})})'>Download (${(f.size_kb/1024).toFixed(0)} MB)</button>` : '';
+      return `<div class="mcard">${it.thumb_url?`<img loading="lazy" src="${it.thumb_url}" alt="">`:''}<div class="mb"><div class="mt">${it.name}</div><div class="sub">${it.model_type} • ${v?.base_model||''} ${it.installed?'• Installed':''}</div>${dlBtn}</div></div>`;
+    }).join('') || '<div class="sub">No results.</div>';
+  }catch(e){ toast('CivitAI: '+e); }
+}
+async function dlModel(params){
+  try{ await rpc('ai.civitai_download',params); toast('Download started: '+params.filename); setTimeout(loadAi,800); }catch(e){ toast(e); }
+}
+async function loadLogs(){
+  try{ const r = await rpc('ops.logs',{}); $('hw-log').textContent = (r.lines||[]).join('\n'); $('hw-log').scrollTop=$('hw-log').scrollHeight; }catch{}
+  try{ const u = await rpc('ops.updates',{}); $('ops-info').textContent = u.loading?'Checking…':`Model: ${u.model_short||'—'} • BIOS ${u.bios_current||'—'} • ${u.new_count||0} new update(s)`; }catch{}
+}
+document.querySelectorAll('#tabs button').forEach(btn=>{
+  btn.onclick = ()=>{
+    document.querySelectorAll('#tabs button').forEach(b=>b.classList.remove('active'));
+    document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+    btn.classList.add('active');
+    $('tab-'+btn.dataset.tab).classList.add('active');
+    if(btn.dataset.tab==='modules') loadModules();
+    if(btn.dataset.tab==='surfaces') loadSurfaces();
+    if(btn.dataset.tab==='periph') loadPeriph();
+    if(btn.dataset.tab==='ai'){ loadAi(); loadModels(); }
+    if(btn.dataset.tab==='fleet') loadLogs();
+  };
+});
+function refreshAll(){ refreshHeader(); refreshControl(); }
+if(location.hash==='#ai'){ document.querySelector('[data-tab="ai"]').click(); }
+refreshAll();
+setInterval(refreshAll, 2500);
+</script>
+</body>
+</html>

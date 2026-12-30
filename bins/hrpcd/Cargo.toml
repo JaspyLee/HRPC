@@ -1,0 +1,20 @@
+[package]
+name = "hrpcd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpc-proto.workspace = true
+hrpc-hal.workspace = true
+hrpc-core.workspace = true
+hrpc-mesh.workspace = true
+hrpc-web.workspace = true
+hrpc-mod-power.workspace = true
+hrpc-mod-x3d-hw.workspace = true
+hrpc-mod-ai.workspace = true
+tokio.workspace = true
+axum.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true

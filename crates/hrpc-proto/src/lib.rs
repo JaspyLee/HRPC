@@ -1,0 +1,325 @@
+//! Pure, zero-IO protocol types shared across `hrpc-edge`, `hrpcd`, `hrpc-tray`, `hrpcctl`, and peers.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const DEFAULT_EDGE_PORT: u16 = 7472;
+pub const DEFAULT_SLOT_A_PORT: u16 = 7473;
+pub const DEFAULT_SLOT_B_PORT: u16 = 7474;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SlotId {
+    A,
+    B,
+}
+
+impl SlotId {
+    pub fn other(self) -> Self {
+        match self {
+            SlotId::A => SlotId::B,
+            SlotId::B => SlotId::A,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SlotId::A => "a",
+            SlotId::B => "b",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "a" => Some(SlotId::A),
+            "b" => Some(SlotId::B),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SlotRole {
+    Active,
+    Standby,
+}
+
+impl SlotRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SlotRole::Active => "active",
+            SlotRole::Standby => "standby",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "active" => Some(SlotRole::Active),
+            "standby" => Some(SlotRole::Standby),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModuleState {
+    Active,
+    Standby,
+    Stopped,
+    Degraded,
+}
+
+impl ModuleState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModuleState::Active => "active",
+            ModuleState::Standby => "standby",
+            ModuleState::Stopped => "stopped",
+            ModuleState::Degraded => "degraded",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleDescriptor {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub version: String,
+    pub description: String,
+    #[serde(default)]
+    pub exclusive_hardware: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleStatus {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub version: String,
+    pub description: String,
+    pub enabled: bool,
+    pub state: ModuleState,
+    pub exclusive_hardware: bool,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HardwareSummary {
+    #[serde(default)]
+    pub cpu: String,
+    #[serde(default)]
+    pub board: String,
+    #[serde(default)]
+    pub bios: String,
+    #[serde(default)]
+    pub gpus: Vec<String>,
+    #[serde(default)]
+    pub is_admin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeManifest {
+    pub protocol_version: u32,
+    pub node_id: String,
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub slot: SlotId,
+    pub role: SlotRole,
+    pub daemon_version: String,
+    pub pid: u32,
+    pub rss_bytes: u64,
+    pub uptime_secs: u64,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub hardware: HardwareSummary,
+    #[serde(default)]
+    pub modules: Vec<ModuleStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RpcRequest {
+    #[serde(default = "default_target")]
+    pub target: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+fn default_target() -> String {
+    "local".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RpcResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub handled_by: Option<String>,
+    #[serde(default)]
+    pub result: Value,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl RpcResponse {
+    pub fn ok(result: Value) -> Self {
+        Self {
+            ok: true,
+            handled_by: None,
+            result,
+            error: None,
+        }
+    }
+
+    pub fn ok_from(node: impl Into<String>, result: Value) -> Self {
+        Self {
+            ok: true,
+            handled_by: Some(node.into()),
+            result,
+            error: None,
+        }
+    }
+
+    pub fn err(msg: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            handled_by: None,
+            result: Value::Null,
+            error: Some(msg.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerInfo {
+    pub name: String,
+    pub address: String,
+    pub os: String,
+    pub online: bool,
+    pub source: String,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub rtt_ms: Option<u64>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub last_seen_epoch_s: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlotRuntimeInfo {
+    pub slot: SlotId,
+    pub role: SlotRole,
+    pub port: u16,
+    pub pid: Option<u32>,
+    pub running: bool,
+    pub healthy: bool,
+    pub rss_bytes: u64,
+    pub binary_path: String,
+    pub binary_hash: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EdgeStatus {
+    pub protocol_version: u32,
+    pub edge_version: String,
+    pub edge_pid: u32,
+    pub edge_rss_bytes: u64,
+    pub total_rss_bytes: u64,
+    pub listen_addr: String,
+    pub active_slot: SlotId,
+    pub standby_mode: String,
+    pub uptime_secs: u64,
+    pub slots: Vec<SlotRuntimeInfo>,
+    #[serde(default)]
+    pub last_deploy: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeployRequest {
+    pub binary_path: String,
+    #[serde(default = "default_true")]
+    pub sync_both: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeployResponse {
+    pub ok: bool,
+    pub active_slot: SlotId,
+    pub synced_both: bool,
+    pub deployed_hash: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleToggleRequest {
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_round_trip() {
+        assert_eq!(SlotId::A.other(), SlotId::B);
+        assert_eq!(SlotId::B.other(), SlotId::A);
+        assert_eq!(SlotId::parse("A"), Some(SlotId::A));
+        assert_eq!(SlotId::parse("b"), Some(SlotId::B));
+        assert_eq!(SlotId::parse("x"), None);
+    }
+
+    #[test]
+    fn rpc_frame_json_round_trip() {
+        let req = RpcRequest {
+            target: "capability:wall_estimate".into(),
+            method: "power.status".into(),
+            params: serde_json::json!({ "verbose": true }),
+        };
+        let s = serde_json::to_string(&req).unwrap();
+        let back: RpcRequest = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.target, req.target);
+        assert_eq!(back.method, req.method);
+        assert_eq!(back.params["verbose"], true);
+    }
+
+    #[test]
+    fn edge_status_serde() {
+        let st = EdgeStatus {
+            protocol_version: PROTOCOL_VERSION,
+            edge_version: "0.1.0".into(),
+            edge_pid: 123,
+            edge_rss_bytes: 4_000_000,
+            total_rss_bytes: 20_000_000,
+            listen_addr: "0.0.0.0:7472".into(),
+            active_slot: SlotId::A,
+            standby_mode: "warm".into(),
+            uptime_secs: 42,
+            slots: vec![],
+            last_deploy: None,
+        };
+        let json = serde_json::to_string(&st).unwrap();
+        let back: EdgeStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.active_slot, SlotId::A);
+        assert_eq!(back.total_rss_bytes, 20_000_000);
+    }
+}
