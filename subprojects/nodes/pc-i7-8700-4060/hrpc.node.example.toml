@@ -74,6 +74,7 @@ corruption_guard = true
 min_sync_peers = 2
 require_quorum_agreement = true
 progress_guard = true
+first_boot_monitor = true
 quarantine_on_regression = true
 relay_spool_peer = "auto"
 host_config_isolation = true     # Preserve RTX 4060 graphics/display settings separately

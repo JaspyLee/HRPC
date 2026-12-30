@@ -113,7 +113,7 @@ Declarative per-emulator adapters normalize save layouts across **Windows**, **L
 
 ## 2.7 Quorum Consensus & New-Game / Progress-Regression Safety Engine
 
-To prevent corruption, clock-skew mistakes, or fresh "New Game" saves from wiping higher-progress saves, **automatic save promotion enforces both active multi-node quorum and a 3-layer progress guard**.
+To prevent corruption, clock-skew mistakes, or fresh "New Game" saves from wiping higher-progress saves, **automatic save promotion enforces both active multi-node quorum and a 4-layer progress guard**.
 
 ### Minimum Active Quorum (`min_sync_peers = 2`, `require_quorum_agreement = true`)
 - **Active Peer Rule**: Automatic save promotion/overwrite executes **only when at least 2 HRPC machines are powered on, actively syncing, and agree on the newest save** via signed `SaveVote` headers.
@@ -125,13 +125,23 @@ To prevent corruption, clock-skew mistakes, or fresh "New Game" saves from wipin
 - **Disagreement / Divergent Branches**: If ≥ 2 active peers disagree (divergent `parent_revision_hash`, conflicting offline edits, or clock skew), automatic overwrite halts and preserves **both** copies under `conflicts/<timestamp>_<node_id>/` for manual resolution.
 - **Relay Spool Quorum**: When `pc-9800x3d-5070` is asleep, `portable_node + mac-mini-m4` (2 active peers) may agree to **stage** an encrypted save delta into `save_relay_spool`. Authoritative promotion inside `pc-9800x3d-5070`'s vault still waits until `pc-9800x3d-5070` wakes and forms a live `≥ 2`-peer quorum with another active node.
 
-### 3-Layer New-Game & Progress-Regression Guard (`ProgressGuard`)
-1. **Causal Lineage Check**: A candidate save with a missing, blank, or stale `parent_revision_hash` relative to the known fleet head is immediately flagged **`PotentialNewGameOverwrite`** and blocked from auto-overwrite.
-2. **Universal Structural & Entropy Heuristics**: Blocks auto-overwrite when:
+### 4-Layer New-Game & Progress-Regression Guard (`ProgressGuard`)
+1. **First-Boot New-Game Signature Monitor (`FirstBootBaseline`)**:
+   - **Zero-Overhead Activation**: Activates automatically when a game or emulator boots for the **first time** (into a fresh/unbaselined save directory) and goes completely dormant once the title's baseline signature is learned.
+   - **Observation (`baselines/<title_id>.json`, synced as tiny fleet metadata)**: Watches initial save creation for `first_boot_observe_secs` (default **`120 s`** or until initial menu/save writes settle) and records:
+     - Created relative file paths and filename patterns.
+     - Exact file sizes and `BLAKE3` hashes (catches deterministic blank templates/memcards byte-for-byte).
+     - Fuzzy init signature (tolerant of embedded timestamps/UUIDs): file count, byte-size bounds, non-zero/compressed entropy, volatile header offset mask, and occupied memcard blocks / initial SQLite row counts.
+   - **Strict Empty-Directory Acceptance Rule**:
+     - Candidate matches `FirstBootBaseline` **AND** target vault/profile directory **already contains an older save** (`target_empty == false`): **BLOCK (`MatchedFirstBootBaseline`)** and move the fresh save to `quarantine/` — **never** replace the older save, even if its timestamp is newer.
+     - Candidate matches `FirstBootBaseline` **AND** target directory **is already empty** (`target_empty == true`): **ALLOW** it to seed revision 1 cleanly once the `≥ 2`-node active quorum agrees.
+     - Once gameplay progresses past the baseline signature with valid `parent_revision_hash` lineage, normal 2-node quorum sync proceeds automatically.
+2. **Causal Lineage Check**: A candidate save with a missing, blank, or stale `parent_revision_hash` relative to the known fleet head is immediately flagged **`PotentialNewGameOverwrite`** and blocked from auto-overwrite.
+3. **Universal Structural & Entropy Heuristics**: Blocks auto-overwrite when:
    - Save file or slot count drops unexpectedly compared to the current head.
    - Non-zero / compressed payload entropy shrinks by more than **`max_entropy_drop_pct`** (default **`25%`** — catches freshly initialized, zeroed, or starter saves inside fixed-size container files).
    - A short local play session (`< min_session_secs_for_reset`, default **`180 s`**) attempts to replace a save carrying substantially higher cumulative playtime.
-3. **Pluggable `ProgressInspector` Trait**: Format-aware inspectors extract concrete progress metrics where supported:
+4. **Pluggable `ProgressInspector` Trait**: Format-aware inspectors extract concrete progress metrics where supported:
    - Emulator memory cards (`.mcd`, `.ps2`, `.gci`, VMU): occupied block count & non-empty directory entries.
    - SQLite save databases: table row counts / schema checksum.
    - JSON / ZIP save bundles: entry counts, unlocked keys, optional per-title playtime/chapter extractors.
@@ -201,6 +211,7 @@ Enables **anyone you invite** — on **Internet** or **Sneakernet** — to recre
 | `saves.quorum_status` | Local / Fleet | Show active syncing peers, `SaveVote` agreement state, or `DeferredWaitingForQuorum` reason |
 | `saves.vote` | Fleet | Exchange signed `SaveVote` header (lineage, entropy, occupied blocks, playtime) for quorum consensus |
 | `saves.resolve` | Host / Local | Resolve conflicted or quarantined saves (`restore_head`, `fork_profile`, or explicit `--confirm-progress-reset`) |
+| `saves.baseline` | Local / Host | Inspect, re-learn, or clear a title's learned `FirstBootBaseline` new-game signature |
 | `emulators.list` | Local / Fleet | Enumerate detected emulator adapters, versions, core hashes, and save-card modes |
 | `emulators.sync` | Client / Fleet | Sync per-emulator native saves (and version-tagged save states if opted in) |
 | `invites.create` | Host Admin | Issue scoped, expiring `HRPC-Drop v1` invite token |
@@ -249,6 +260,8 @@ corruption_guard = true          # Refuse to overwrite healthy saves with 0-byte
 min_sync_peers = 2               # Require >= 2 powered-on, actively syncing peers before auto-promotion
 require_quorum_agreement = true  # Peers must agree on lineage & newest revision (never mtime alone)
 progress_guard = true            # Detect & block fresh/new-game saves from wiping higher-progress saves
+first_boot_monitor = true        # Learn each title's new-game save signature on first boot (empty target only)
+first_boot_observe_secs = 120    # Window to capture fresh save-creation behavior before going dormant
 max_entropy_drop_pct = 25.0      # Flag fixed-size containers whose non-zero/compressed payload shrinks >25%
 min_session_secs_for_reset = 180 # Block <3 min sessions from replacing high-playtime saves automatically
 quarantine_on_regression = true  # Move flagged saves to quarantine/ instead of deleting or overwriting
@@ -280,6 +293,8 @@ skip_tags = []                   # e.g. ["hd_textures"] on handhelds to save SSD
   - Verifies `corruption_guard` rejects 0-byte and truncated `.mcd`/`.ps2`/`.gci` saves without clobbering healthy remote snapshots.
   - Verifies single-node sync defers cleanly (`DeferredWaitingForQuorum`) when `< 2` active peers are reachable.
   - Verifies 2-node active quorum agreement commits cleanly, while divergent `parent_revision_hash` votes preserve both copies under `conflicts/`.
+  - Verifies first-time boot into an empty save directory records `FirstBootBaseline` and allows seeding revision 1 under 2-node quorum when target is empty.
+  - Verifies a fresh/new-game save matching `FirstBootBaseline` is blocked (`MatchedFirstBootBaseline`) and quarantined when the target directory already holds an older save, even with a newer timestamp.
   - Verifies `ProgressGuard` flags fresh/new-game, empty-memcard, and >25% entropy-drop saves as `PotentialNewGameOverwrite` and moves them to `quarantine/` without wiping higher-progress saves.
   - Verifies save-state sync refuses mismatched `(emulator_id, emulator_version, core_hash)` tags.
   - Verifies per-host graphics overrides remain untouched during save/modpack sync and shader caches are excluded.

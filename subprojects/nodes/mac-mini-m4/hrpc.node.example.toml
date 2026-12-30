@@ -67,6 +67,7 @@ corruption_guard = true
 min_sync_peers = 2
 require_quorum_agreement = true
 progress_guard = true
+first_boot_monitor = true
 quarantine_on_regression = true
 save_relay_spool = true          # Encrypted MB-only save delta spool drained by X3D PC on wake
 host_config_isolation = true
