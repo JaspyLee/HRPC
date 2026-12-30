@@ -214,6 +214,12 @@ include_offline_scripts = true
 
 [modules.library.save_sync]
 corruption_guard = true
+min_sync_peers = 2
+require_quorum_agreement = true
+progress_guard = true
+max_entropy_drop_pct = 25.0
+min_session_secs_for_reset = 180
+quarantine_on_regression = true
 save_relay_spool = false
 relay_spool_peer = "auto"
 host_config_isolation = true

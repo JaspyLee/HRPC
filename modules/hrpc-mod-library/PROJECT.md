@@ -111,6 +111,40 @@ Declarative per-emulator adapters normalize save layouts across **Windows**, **L
 
 ---
 
+## 2.7 Quorum Consensus & New-Game / Progress-Regression Safety Engine
+
+To prevent corruption, clock-skew mistakes, or fresh "New Game" saves from wiping higher-progress saves, **automatic save promotion enforces both active multi-node quorum and a 3-layer progress guard**.
+
+### Minimum Active Quorum (`min_sync_peers = 2`, `require_quorum_agreement = true`)
+- **Active Peer Rule**: Automatic save promotion/overwrite executes **only when at least 2 HRPC machines are powered on, actively syncing, and agree on the newest save** via signed `SaveVote` headers.
+- **`SaveVote` Payload** (never relies on raw wall-clock `mtime` alone):
+  - Identity: `(profile_id, title_id, emulator_id)`
+  - Causal lineage: `parent_revision_hash` + monotonic `revision_seq` + `content_blake3`
+  - Progress telemetry: `file_count`, `total_bytes`, `non_zero_entropy_bytes`, `occupied_blocks` (for memcards/VMUs), `cumulative_playtime_secs`, and sanity-checked `mtime_utc`
+- **Single-Node Behavior (`< 2` active peers)**: Automatic sync defers cleanly with status **`DeferredWaitingForQuorum`**, snapshots the local save into `generations/`, and never overwrites any remote vault state.
+- **Disagreement / Divergent Branches**: If ≥ 2 active peers disagree (divergent `parent_revision_hash`, conflicting offline edits, or clock skew), automatic overwrite halts and preserves **both** copies under `conflicts/<timestamp>_<node_id>/` for manual resolution.
+- **Relay Spool Quorum**: When `pc-9800x3d-5070` is asleep, `portable_node + mac-mini-m4` (2 active peers) may agree to **stage** an encrypted save delta into `save_relay_spool`. Authoritative promotion inside `pc-9800x3d-5070`'s vault still waits until `pc-9800x3d-5070` wakes and forms a live `≥ 2`-peer quorum with another active node.
+
+### 3-Layer New-Game & Progress-Regression Guard (`ProgressGuard`)
+1. **Causal Lineage Check**: A candidate save with a missing, blank, or stale `parent_revision_hash` relative to the known fleet head is immediately flagged **`PotentialNewGameOverwrite`** and blocked from auto-overwrite.
+2. **Universal Structural & Entropy Heuristics**: Blocks auto-overwrite when:
+   - Save file or slot count drops unexpectedly compared to the current head.
+   - Non-zero / compressed payload entropy shrinks by more than **`max_entropy_drop_pct`** (default **`25%`** — catches freshly initialized, zeroed, or starter saves inside fixed-size container files).
+   - A short local play session (`< min_session_secs_for_reset`, default **`180 s`**) attempts to replace a save carrying substantially higher cumulative playtime.
+3. **Pluggable `ProgressInspector` Trait**: Format-aware inspectors extract concrete progress metrics where supported:
+   - Emulator memory cards (`.mcd`, `.ps2`, `.gci`, VMU): occupied block count & non-empty directory entries.
+   - SQLite save databases: table row counts / schema checksum.
+   - JSON / ZIP save bundles: entry counts, unlocked keys, optional per-title playtime/chapter extractors.
+
+### Non-Destructive Quarantine & Resolution
+- Flagged fresh/new-game or lower-progress saves are **never deleted** — they are moved cleanly into `quarantine/<profile>/<title>/<timestamp>/`.
+- The operator resolves in `hrpc-web` or via `hrpcctl saves resolve` by choosing one of:
+  1. **Restore higher-progress fleet save locally** *(recommended default)*.
+  2. **Fork** the new-game save into a fresh discrete profile (e.g., `owner-run2` or `friend-<id>`).
+  3. **Force-replace** explicitly with `--confirm-progress-reset` *(never automated)*.
+
+---
+
 ## 3. Fleet Inter-Network Transfer (`HRPC-Delta`)
 
 For machines running HRPC (`pc-9800x3d-5070` ↔ `pc-i7-8700-4060`, `rog-ally-x`, `rog-flow-z13`, `mac-mini-m4`):
@@ -164,6 +198,9 @@ Enables **anyone you invite** — on **Internet** or **Sneakernet** — to recre
 | `saves.switch_profile` | Local / Fleet | Pre-swap snapshot + conflict check + atomic switch to target profile |
 | `saves.sync` | Fleet / Scoped | Push/pull non-Steam-cloud save snapshot for one isolated profile (with relay-spool fallback) |
 | `saves.audit` | Local / Host | Run corruption guard checks (0-byte, truncation, magic headers, revision drift) |
+| `saves.quorum_status` | Local / Fleet | Show active syncing peers, `SaveVote` agreement state, or `DeferredWaitingForQuorum` reason |
+| `saves.vote` | Fleet | Exchange signed `SaveVote` header (lineage, entropy, occupied blocks, playtime) for quorum consensus |
+| `saves.resolve` | Host / Local | Resolve conflicted or quarantined saves (`restore_head`, `fork_profile`, or explicit `--confirm-progress-reset`) |
 | `emulators.list` | Local / Fleet | Enumerate detected emulator adapters, versions, core hashes, and save-card modes |
 | `emulators.sync` | Client / Fleet | Sync per-emulator native saves (and version-tagged save states if opted in) |
 | `invites.create` | Host Admin | Issue scoped, expiring `HRPC-Drop v1` invite token |
@@ -209,6 +246,12 @@ include_offline_scripts = true
 
 [modules.library.save_sync]
 corruption_guard = true          # Refuse to overwrite healthy saves with 0-byte/truncated files
+min_sync_peers = 2               # Require >= 2 powered-on, actively syncing peers before auto-promotion
+require_quorum_agreement = true  # Peers must agree on lineage & newest revision (never mtime alone)
+progress_guard = true            # Detect & block fresh/new-game saves from wiping higher-progress saves
+max_entropy_drop_pct = 25.0      # Flag fixed-size containers whose non-zero/compressed payload shrinks >25%
+min_session_secs_for_reset = 180 # Block <3 min sessions from replacing high-playtime saves automatically
+quarantine_on_regression = true  # Move flagged saves to quarantine/ instead of deleting or overwriting
 save_relay_spool = false         # Set true ONLY on always-on low-power relay peer (saves only, never game files)
 relay_spool_peer = "auto"        # Auto-discover peer advertising `library:save_relay_spool` when host sleeps
 host_config_isolation = true     # Keep graphics/display configs isolated in host_overrides/<node_id>/
@@ -235,6 +278,9 @@ skip_tags = []                   # e.g. ["hd_textures"] on handhelds to save SSD
   - Verifies `skip_verified_steam_cloud = true` skips Steam Cloud titles.
   - Verifies atomic pre-swap save backup + conflict refusal on diverging concurrent saves.
   - Verifies `corruption_guard` rejects 0-byte and truncated `.mcd`/`.ps2`/`.gci` saves without clobbering healthy remote snapshots.
+  - Verifies single-node sync defers cleanly (`DeferredWaitingForQuorum`) when `< 2` active peers are reachable.
+  - Verifies 2-node active quorum agreement commits cleanly, while divergent `parent_revision_hash` votes preserve both copies under `conflicts/`.
+  - Verifies `ProgressGuard` flags fresh/new-game, empty-memcard, and >25% entropy-drop saves as `PotentialNewGameOverwrite` and moves them to `quarantine/` without wiping higher-progress saves.
   - Verifies save-state sync refuses mismatched `(emulator_id, emulator_version, core_hash)` tags.
   - Verifies per-host graphics overrides remain untouched during save/modpack sync and shader caches are excluded.
   - Verifies asynchronous `save_relay_spool` queues encrypted save deltas while host is offline and drains cleanly on host wake.

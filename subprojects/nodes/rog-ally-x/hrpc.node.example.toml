@@ -72,6 +72,10 @@ default_profile = "owner"
 
 [modules.library.save_sync]
 corruption_guard = true
+min_sync_peers = 2
+require_quorum_agreement = true
+progress_guard = true
+quarantine_on_regression = true
 relay_spool_peer = "auto"        # Spool save deltas to always-on relay (e.g. mac-mini-m4) when X3D PC sleeps
 host_config_isolation = true     # Preserve 1080p/handheld Linux graphics settings separately
 exclude_shader_caches = true

@@ -32,7 +32,7 @@
 | `av` | Yes | LG C1 OLED Wake-on-LAN / HDMI-CEC / webOS input switching |
 | `workloads` | Yes | ComfyUI / Stability Matrix (detached launch + `/free` VRAM release hook) |
 | `assets` | Yes | Primary RW/trash outputs & models vaults, CivitAI registry, mesh-routed LLM smart classifier |
-| `library` | **Yes (`host`, EXCLUSIVE)** | **Only machine in the fleet hosting the classified game/folder library** (`library_host = true`), authoritative discrete PC & **per-emulator save profiles** (owner + friends, skipping verified Steam Cloud), corruption guard, per-host graphics config isolation, full tagged overlays (`hd_textures`), `HRPC-Drop v1` invite WebUI + Netplay version-lock card, and sneakernet exporter |
+| `library` | **Yes (`host`, EXCLUSIVE)** | **Only machine in the fleet hosting the classified game/folder library** (`library_host = true`), authoritative discrete PC & **per-emulator save profiles** (owner + friends, skipping verified Steam Cloud), **≥ 2 active-peer quorum consensus & New-Game `ProgressGuard`**, corruption guard, per-host graphics config isolation, full tagged overlays (`hd_textures`), `HRPC-Drop v1` invite WebUI + Netplay version-lock card, and sneakernet exporter |
 | `jobs` | Yes | LoRA training & eval backend (`sd-scripts`, `musubi-tuner`, `ai-toolkit`) with ComfyUI pre-emption |
 | `lora_mesh` | Optional | Can host a USB-attached B&Q Station G3 if needed (normally delegated to `mac-mini-m4` / `hrpc-rpi-os`) |
 | `energy` | Subscriber | Consumes Bluetti Elite 300 tier events from the policy coordinator (`mac-mini-m4` / `hrpc-rpi-os`) |
