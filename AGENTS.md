@@ -77,3 +77,9 @@ Runners working on `hrpc-mod-lora-mesh`, `hrpc-mod-energy`, or `subprojects/hrpc
    - Tier 4 AC shutoff requires prior graceful-suspend confirmation (or explicit timeout override) from dependent desktop peers so vaults and filesystems never experience abrupt power loss.
    - **Anti-brick `self_powered_rail` interlock**: A coordinator node MUST NEVER switch off the DC/AC rail powering itself (enforce `self_powered_rail = true` whenever the host shares a Bluetti 12V DC bus).
    - **12V DC distribution safety**: Any tap off the Bluetti Elite 300 **12V/30A XT90** rail (e.g., to Fiber ONT, C4000XG `12V 4A DC5521`, Station G3, or RPi buck converter) MUST use **per-branch inline fuses** sized to the wire/load and verified barrel polarity (**center-positive** for C4000XG) before energizing.
+3. **Invite, Library & Save-Sync Isolation (`hrpc-mod-library`)**:
+   - `library_host` defaults to **`false`** (`role = "client"`). Only explicitly designated host nodes (in the reference fleet, **only `pc-9800x3d-5070`**) may expose library catalogs or issue invite links.
+   - Invite tokens (`/invite/<token>`) MUST stay strictly sandboxed from private HRPC admin, hardware, energy, mesh RPCs, `owner` saves, and entries not marked `share_policy = "invite_allowed"`. `invite_portal.enabled` defaults to `false`.
+   - Enforce canonical path verification and symlink-escape rejection on every catalog, chunk, save, and sneakernet read/write.
+   - Always write an atomic pre-swap snapshot to `generations/` and check for concurrent conflicts before switching discrete save profiles.
+   - Never commit game files, savegames, sneakernet payloads, or invite tokens to Git.

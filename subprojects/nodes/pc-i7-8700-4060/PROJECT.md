@@ -23,6 +23,7 @@
 | `tuning` | Yes | NVML power cap + OS power plans (`silent` / `balanced` / `turbo`) |
 | `workloads` | Optional | Lightweight secondary inference (`llama-server`, ComfyUI 8 GB), game server, or helper worker |
 | `assets` | Yes | Secondary backup mirror for selected vaults (read-mostly or sync target) |
+| `library` | Yes (`client` only) | Pulls classified folders/modpacks via `HRPC-Delta` & switches isolated owner/friend save profiles from `pc-9800x3d-5070` (`library_host = false`) |
 | `ops` | Yes | Save snapshot sync (`ludusavi` / native), Wake-on-LAN wake/sleep target |
 | `surfaces` / `peripherals` / `av` / `lora_mesh` / `energy` | No | Keep daemon ultra-minimal (`< 15 MB` active RSS) |
 

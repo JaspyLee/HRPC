@@ -3,7 +3,7 @@
 
 [node]
 name = "pc-9800x3d-5070"
-tags = ["desktop", "windows", "gpu", "high-vram", "lora-trainer", "vault-primary"]
+tags = ["desktop", "windows", "gpu", "high-vram", "lora-trainer", "vault-primary", "library-host"]
 
 [mesh]
 listen = "0.0.0.0:7472"
@@ -96,6 +96,33 @@ enabled = true
 enabled = true
 llm_endpoint = "mesh" # Auto-routes to any online peer advertising `openai_compat` (e.g. mac-mini-m4 / rog-flow-z13)
 sidecar_suffixes = [".cm-info.json", ".civitai.info", ".metadata.json", ".json", ".sha256", ".preview.png", ".preview.jpg", ".preview.webp"]
+
+[modules.library]
+enabled = true
+role = "host"                    # EXCLUSIVE game library host in this fleet
+library_host = true
+chunk_size_kb = 4096
+skip_verified_steam_cloud = true
+save_vault_dir = ""              # e.g. "C:\\path\\to\\hrpc-saves"
+default_profile = "owner"
+# [[modules.library.catalog_roots]]
+# id = "example-mp-pack"
+# category = "multiplayer_pack"  # "standalone" | "multiplayer_pack" | "mods" | "emulators" | "tools"
+# path = "C:\\path\\to\\library\\example-mp-pack"
+# share_policy = "private_fleet_only" # "private_fleet_only" | "invite_allowed" | "hidden"
+# parity_exclude = ["saves/**", "logs/**", "*.local.ini"]
+
+[modules.library.invite_portal]
+enabled = false                  # Opt-in only: isolated /invite/<token> WebUI for friends without HRPC
+route_prefix = "/invite"
+max_concurrent_streams = 4
+allow_friend_save_upload = false
+default_ttl_hours = 24
+default_max_downloads = 5
+
+[modules.library.sneakernet]
+export_format = "mirror"
+include_offline_scripts = true
 
 [modules.jobs]
 enabled = true

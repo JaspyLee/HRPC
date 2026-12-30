@@ -188,3 +188,26 @@ reprobe_interval_secs = 1800
 wan_min_soc_pct = 10.0
 allow_auto_power_cycle = false
 allow_auto_shed = false
+
+[modules.library]
+enabled = false
+# Role: "client" (default everywhere) | "host" (explicitly designated catalog/save host ONLY)
+role = "client"
+library_host = false
+host_peer = ""
+chunk_size_kb = 4096
+skip_verified_steam_cloud = true
+save_vault_dir = ""
+default_profile = "owner"
+
+[modules.library.invite_portal]
+enabled = false
+route_prefix = "/invite"
+max_concurrent_streams = 4
+allow_friend_save_upload = false
+default_ttl_hours = 24
+default_max_downloads = 5
+
+[modules.library.sneakernet]
+export_format = "mirror"
+include_offline_scripts = true

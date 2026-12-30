@@ -14,7 +14,7 @@
 | **Peripherals** | DualSense / DualSense Edge Bluetooth controllers (with BT Opus mic bridge) |
 | **OS & Target** | Windows 11 (`x86_64-pc-windows-msvc`) |
 | **Power Supply** | ATX 80+ Gold PSU (optionally fed via surge strip, UPS, or Bluetti Elite 300 AC) |
-| **Primary Fleet Roles** | `compute-gpu`, `lora-trainer`, `image-gen`, `vault-primary`, `desktop-surfaces`, `av-host` |
+| **Primary Fleet Roles** | `compute-gpu`, `lora-trainer`, `image-gen`, `vault-primary`, **`library-host` (exclusive)**, `save-authority`, `desktop-surfaces`, `av-host` |
 
 ## 2. Prior Work Consolidated Here
 - `g-helper-X3D` (AMD SMU/PawnIO/Ryzen Master tuning, B650E-I 8-point fans, NVML, Aura RGB, RYUO III matrix, `gta_hud` UDP bridge, `wall_power`, `ds_bt_mic`, LG C1 WoL/CEC/webOS, ASUS service manager)
@@ -32,6 +32,7 @@
 | `av` | Yes | LG C1 OLED Wake-on-LAN / HDMI-CEC / webOS input switching |
 | `workloads` | Yes | ComfyUI / Stability Matrix (detached launch + `/free` VRAM release hook) |
 | `assets` | Yes | Primary RW/trash outputs & models vaults, CivitAI registry, mesh-routed LLM smart classifier |
+| `library` | **Yes (`host`, EXCLUSIVE)** | **Only machine in the fleet hosting the classified game/folder library** (`library_host = true`), authoritative discrete save profiles (owner + friends, skipping verified Steam Cloud), `HRPC-Drop v1` invite WebUI server, and sneakernet exporter |
 | `jobs` | Yes | LoRA training & eval backend (`sd-scripts`, `musubi-tuner`, `ai-toolkit`) with ComfyUI pre-emption |
 | `lora_mesh` | Optional | Can host a USB-attached B&Q Station G3 if needed (normally delegated to `mac-mini-m4` / `hrpc-rpi-os`) |
 | `energy` | Subscriber | Consumes Bluetti Elite 300 tier events from the policy coordinator (`mac-mini-m4` / `hrpc-rpi-os`) |

@@ -46,6 +46,7 @@ Every prior project is distilled into a reusable, generic HRPC module with plugg
 | `sm-tray-glass` (`src/{civitai,sorter}.rs`) & `stability_matrix_files/__init__.py` | 1:1 tombstone-synced `/sm-images` & `/sm-models`, Recycle Bin deletes, CivitAI browser, LLM smart subfolder sorter | `hrpc-mod-assets` | Generic `SyncedVault` (manifest + tombstone 1:1 peer sync, safe trash deletion, configurable RO/RW ACLs, sidecar-aware atomic moves) + pluggable `RemoteRegistry` adapters (CivitAI, HuggingFace, generic HTTP) + `SmartClassifier` (rule/metadata scorer + optional OpenAI-compatible LLM endpoint on *any* peer). |
 | `sm-tray-glass` (`src/trainer.rs`) | Cross-machine LoRA dataset bundle receiver, `sd-scripts`/`musubi`/`ai-toolkit` runner, auto-eval & filing | `hrpc-mod-jobs` | Generic peer-to-peer `JobRunner`: accepts signed/archived job bundles from any peer, enforces resource pre-emption (e.g., pausing a workload to free GPU VRAM), streams logs/progress, runs optional evaluation hooks, and publishes output artifacts back to the requesting peer or vault. |
 | `g-helper-X3D` (`services.rs`, `updates.rs`) & Ludusavi save-backup workflow | ASUS service/task toggle, BIOS/driver update check, game-save vaulting | `hrpc-mod-ops` | Generic `OsServiceController` (`systemd` / Windows SCM + Task Scheduler / `launchd`), pluggable `UpdateFeed`, and optional `SnapshotSync` (periodic/on-demand save or config snapshots synced across peers). |
+| Non-Steam-cloud save vaulting + multiplayer folder sync | Classified game/modpack library, owner/friend saves, internet & USB sneakernet sync | `hrpc-mod-library` | Host-scoped `FolderCatalog` (`library_host = false` by default; **only `pc-9800x3d-5070` hosts**), discrete `owner`/`friend-*`/`coop-*` save profiles (skipping verified Steam Cloud), `HRPC-Delta` fleet transfers, and isolated `HRPC-Drop v1` invite WebUI (Browser File System Access API, streaming `.tar`/`.zip`, sneakernet USB bundle, `MP-XXXX-XXXX` parity hash). |
 | B&Q Station G3 (LoRa / Meshtastic / MeshCore) | Off-grid RF mesh base station & 40-pin RPi GPIO modular platform | `hrpc-mod-lora-mesh` | Generic `RadioMeshProvider` (USB Serial, TCP, BLE, local Linux `meshtasticd`/SPI) + first-class `bq_station_g3` provider (RF/SNR/GPS/I2C telemetry, OLED mirror, RF safety interlocks) + compact CBOR micro-RPC bridge (< 200 B). |
 | Bluetti Elite 300 + Solar PV | 3 kWh LiFePO4 off-grid power station, 1.2 kW solar & 12V/30A DC rail | `hrpc-mod-energy` | Generic `EnergyStorageProvider` (Modbus TCP primary, BLE GATT off-grid fallback, NUT/EcoFlow/Victron extensible) + `bluetti_elite_300` provider + 4-tier off-grid AI policy + **12V DC WAN/Fiber backup routing** (ONT + C4000XG) with `WanHealthMonitor` liveness probing. |
 | `sm-tray-glass` (`web/index.html`) & `g-helper-X3D` (`vendor/rust-glass`) | Tailscale Liquid Glass web UI & native DX12 Liquid Glass UI | `hrpc-web` + optional `hrpc-ui-glass` | Embedded static Liquid Glass web SPA served directly by `hrpcd` (auto-renders cards dynamically from peer `NodeManifest`s — works on desktop, iPad, iPhone). Optional standalone native `rust-glass` desktop client speaks the exact same HRPC API without bloating the daemon. |
@@ -84,7 +85,8 @@ hrpc/
 │   ├── hrpc-mod-jobs/              # Cross-peer compute/training/eval job runner
 │   ├── hrpc-mod-ops/               # OS service manager, update feeds, snapshot/save sync
 │   ├── hrpc-mod-lora-mesh/         # Generic LoRa/sub-GHz mesh & micro-RPC (B&Q Station G3 provider)
-│   └── hrpc-mod-energy/            # Generic battery/solar telemetry & off-grid policy (Bluetti Elite 300 provider)
+│   ├── hrpc-mod-energy/            # Generic battery/solar telemetry & off-grid policy (Bluetti Elite 300 provider)
+│   └── hrpc-mod-library/           # Host-scoped folder/game catalog, discrete save profiles, HRPC-Delta & HRPC-Drop v1
 ├── bins/
 │   ├── hrpc-edge/                  # Ultra-tiny (<5 MB) immutable edge proxy, OS service root, & A/B slot supervisor
 │   ├── hrpcd/                      # The ultra-light headless background service daemon (runs in slot-a and/or slot-b)
@@ -291,6 +293,10 @@ pub trait HrpcModule: Send + Sync {
 12. **`energy` (`hrpc-mod-energy`)** — see [modules/hrpc-mod-energy/PROJECT.md](file:///P:/hrpc/modules/hrpc-mod-energy/PROJECT.md):
     - Vendor-agnostic `EnergyStorageProvider` with dual zero-cloud local transports (Modbus TCP primary + BLE GATT automatic off-grid fallback).
     - First-class **Bluetti Elite 300** provider (`3,014.4 Wh` LiFePO4, `1,200W` PV, `2,400W` AC, `≤10 ms` UPS, `12V/30A` XT90 DC rail) driving a closed-loop 4-tier off-grid AI & networking policy engine with **12V DC Fiber ONT + C4000XG outage internet backup** (`WanHealthMonitor` + optional per-channel `DcLoadRouter`), hysteresis, and guarded output switching (`allow_output_switching = false` by default).
+13. **`library` (`hrpc-mod-library`)** — see [modules/hrpc-mod-library/PROJECT.md](file:///P:/hrpc/modules/hrpc-mod-library/PROJECT.md):
+    - Explicitly host-scoped classified folder/game catalog (`role = "client"`, `library_host = false` by default; **hosted exclusively on `pc-9800x3d-5070`**).
+    - Discrete multi-user save profiles (`owner`, `friend-<id>`, `coop-<group>`) with automatic pre-swap snapshot generations, conflict checks, cross-OS Windows/Linux-Proton/macOS path templates, and `skip_verified_steam_cloud = true`.
+    - Supports both fleet **`HRPC-Delta`** (4 MiB `BLAKE3` chunks over `hrpc-mesh`) and zero-client **`HRPC-Drop v1`** via a strictly isolated invite-only WebUI (`/invite/<token>`) for **Internet** (File System Access API / streaming `.tar`/`.zip` / scripts) and **Sneakernet** (USB drive export + hybrid internet top-up) with deterministic `MP-XXXX-XXXX` multiplayer parity fingerprints.
 
 ---
 
@@ -355,6 +361,7 @@ Device-specific and hardware-interop blueprints live outside core crates so ever
 | [hrpc-rpi-os](file:///P:/hrpc/subprojects/hrpc-rpi-os/PROJECT.md) | Custom OS | Linux + Rust (`aarch64-musl`) | Ultralite headless read-only OS for RPi Zero 2 W (Station G3 drop-in) & RPi 4/5 edge hub |
 | [hrpc-mod-lora-mesh](file:///P:/hrpc/modules/hrpc-mod-lora-mesh/PROJECT.md) | Interop module | Cross-platform | Generic LoRa mesh & `< 200 B` micro-RPC bridge with **B&Q Station G3** provider |
 | [hrpc-mod-energy](file:///P:/hrpc/modules/hrpc-mod-energy/PROJECT.md) | Interop module | Cross-platform | Generic battery/solar telemetry & 4-tier off-grid AI policy with **Bluetti Elite 300** provider |
+| [hrpc-mod-library](file:///P:/hrpc/modules/hrpc-mod-library/PROJECT.md) | Interop module | Cross-platform | Host-scoped folder/game catalog (X3D PC only), discrete save profiles, `HRPC-Delta` & `HRPC-Drop v1` invite/sneakernet sync |
 
 ---
 
@@ -375,9 +382,9 @@ Device-specific and hardware-interop blueprints live outside core crates so ever
 - Build minimal `hrpc-web` fleet dashboard dynamically rendering nodes, telemetry, wall power, and module status.
 - **Exit criterion**: Fleet-wide live telemetry + wall wattage aggregation visible from any browser/iPad/phone over Tailscale.
 
-### Phase 3 — Workloads, Synced Asset Vaults & Cross-Peer Job Bridge
-- Port & genericize `hrpc-mod-workloads`, `hrpc-mod-assets` (tombstone 1:1 sync, sidecar moves, generic smart classifier + pluggable registries), and `hrpc-mod-jobs` (from `sm-tray-glass` + `stability_matrix_files`).
-- **Exit criterion**: Any peer can supervise local workloads, sync media/model vaults 1:1 with safe trash deletes, classify via peer-routed LLM, and dispatch compute/training bundles to a GPU peer.
+### Phase 3 — Workloads, Synced Asset Vaults, Library/Save Sync & Cross-Peer Job Bridge
+- Port & genericize `hrpc-mod-workloads`, `hrpc-mod-assets` (tombstone 1:1 sync, sidecar moves, generic smart classifier + pluggable registries), `hrpc-mod-library` (host-scoped catalog, discrete non-Steam-cloud save profiles, `HRPC-Delta`, isolated `HRPC-Drop v1` invite WebUI & sneakernet bundles), and `hrpc-mod-jobs` (from `sm-tray-glass` + `stability_matrix_files`).
+- **Exit criterion**: Any peer can supervise local workloads, sync media/model vaults 1:1 with safe trash deletes, classify via peer-routed LLM, sync discrete save profiles across Windows/Linux-Proton, share an invited `MP-XXXX-XXXX`-verified folder over Internet or Sneakernet, and dispatch compute/training bundles to a GPU peer.
 
 ### Phase 4 — Hardware Tuning, Surfaces, Peripherals & AV Control
 - Port & genericize `hrpc-mod-tuning` (profiles/fans/CPU/GPU), `hrpc-mod-surfaces` (RGB + rotated pixel matrices + generic HUD bus), `hrpc-mod-peripherals` (controller roster + cross-platform HID Opus audio bridge), `hrpc-mod-av` (WoL/CEC/webOS/displays), and `hrpc-mod-ops` (OS services/updates/snapshots).

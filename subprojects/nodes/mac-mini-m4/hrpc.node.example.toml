@@ -55,6 +55,13 @@ enabled = true
 # delete_mode = "trash"
 # tombstone_ttl_days = 30
 
+[modules.library]
+enabled = false
+role = "client"                  # Never hosts the game library; optional client for macOS non-cloud saves
+library_host = false
+host_peer = "pc-9800x3d-5070"
+skip_verified_steam_cloud = true
+
 [modules.energy]
 enabled = true
 provider = "bluetti_elite_300"

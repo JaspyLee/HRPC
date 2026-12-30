@@ -60,6 +60,15 @@ enabled = true
 # delete_mode = "trash"
 # tombstone_ttl_days = 30
 
+[modules.library]
+enabled = true
+role = "client"                  # Client only; library is hosted exclusively on pc-9800x3d-5070
+library_host = false
+host_peer = "pc-9800x3d-5070"
+skip_verified_steam_cloud = true
+save_vault_dir = ""
+default_profile = "owner"
+
 [modules.jobs]
 enabled = true
 jobs_dir = ""
