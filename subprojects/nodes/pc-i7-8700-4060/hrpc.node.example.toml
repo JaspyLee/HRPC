@@ -1,0 +1,66 @@
+# HRPC Node Config Example — pc-i7-8700-4060 (Windows 11 / Linux x86_64)
+# Copy to OS config path as `hrpc.toml`.
+
+[node]
+name = "pc-i7-8700-4060"
+tags = ["desktop", "gpu", "secondary-worker", "vault-mirror", "wol-target"]
+
+[mesh]
+listen = "0.0.0.0:7472"
+trust_mode = "both"
+
+[mesh.discovery]
+tailscale = true
+mdns = true
+
+[slots]
+slot_a_port = 7473
+slot_b_port = 7474
+standby_mode = "warm"
+rollback_window_secs = 10
+auto_sync_standby = true
+allow_local_deploy = true
+allow_remote_deploy = false
+
+[web]
+enabled = false
+
+[modules.telemetry]
+enabled = true
+idle_interval_ms = 5000
+active_interval_ms = 1000
+
+[modules.power]
+enabled = true
+supply_mode = "atx_80plus_gold"
+psu_rated_w = 650.0
+wall_path = "surge_protector"
+allow_fuzzy_inference = true
+
+[modules.tuning]
+enabled = true
+default_profile = "balanced"
+disabled_drivers = []
+
+[modules.workloads]
+enabled = false
+# Optional secondary inference / game server workloads
+# [[modules.workloads.services]]
+# id = "llama-aux"
+# command = ["llama-server", "--port", "8081"]
+# health_url = "http://127.0.0.1:8081/health"
+# capabilities = ["openai_compat"]
+
+[modules.assets]
+enabled = true
+# [[modules.assets.vaults]]
+# id = "outputs-mirror"
+# path = "C:\\path\\to\\mirror\\outputs"
+# access = "read_write"
+# delete_mode = "trash"
+# tombstone_ttl_days = 30
+
+[modules.ops]
+enabled = true
+allow_service_control = false
+snapshot_tool = "ludusavi"

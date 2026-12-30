@@ -1,0 +1,71 @@
+# HRPC Node Config Example — hrpc-rpi-os (RPi Zero 2 W / RPi 4 / RPi 5)
+# Target: aarch64-unknown-linux-musl (headless, power-loss-proof read-only rootfs + /data)
+
+[node]
+name = "rpi-station-g3"
+tags = ["rpi", "headless", "off-grid", "lora-gateway", "arm64"]
+
+[mesh]
+listen = "0.0.0.0:7472"
+trust_mode = "both"
+
+[mesh.discovery]
+tailscale = true
+mdns = true
+
+[slots]
+slot_a_port = 7473
+slot_b_port = 7474
+# Use "cold" on 512 MB RPi Zero 2 W to maximize headroom; "warm" is fine on RPi 4/5 (2-8 GB)
+standby_mode = "cold"
+rollback_window_secs = 10
+auto_sync_standby = true
+allow_local_deploy = true
+allow_remote_deploy = false
+
+[web]
+enabled = false # Keep disabled on Zero 2 W; set true on RPi 4/5 edge hub if desired
+
+[modules.telemetry]
+enabled = true
+idle_interval_ms = 15000
+active_interval_ms = 2000
+
+[modules.power]
+enabled = true
+supply_mode = "usb_c_pd"
+psu_rated_w = 27.0
+wall_path = "direct_outlet"
+allow_fuzzy_inference = true
+
+[modules.lora_mesh]
+enabled = true
+provider = "bq_station_g3"
+protocol = "meshtastic"
+# Embedded Drop-In Mode (RPi Zero 2 W on Station G3 40-pin GPIO): "local_daemon"
+# Attached USB Mode (RPi 4/5 with stock ESP32-S3): "serial"
+transport = "local_daemon"
+endpoint = "127.0.0.1:4403"
+micro_rpc_enabled = true
+beacon_interval_secs = 900
+max_channel_util_pct = 20.0
+antenna_confirmed = false # Set true ONLY after verifying SMA antenna is attached
+oled_status_mirror = false
+
+[modules.energy]
+enabled = true
+provider = "bluetti_elite_300"
+# "auto" tries Modbus TCP first, then falls back seamlessly to BLE GATT when Wi-Fi is off
+transport = "auto"
+host = ""                 # Optional LAN IP of Bluetti Elite 300 (e.g. "192.168.x.x")
+port = 502
+ble_address = ""          # Optional BLE MAC for off-grid polling
+poll_interval_secs = 30
+allow_output_switching = false
+# Fails over automatically to coordinator role when primary hub (e.g. Mac Mini M4) sleeps
+policy_coordinator = false
+
+[modules.ops]
+enabled = true
+allow_service_control = true
+snapshot_tool = ""

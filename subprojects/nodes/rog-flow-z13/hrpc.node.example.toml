@@ -1,0 +1,80 @@
+# HRPC Node Config Example — rog-flow-z13 (Windows 11)
+# Copy to %APPDATA%\hrpc\hrpc.toml
+
+[node]
+name = "rog-flow-z13"
+tags = ["windows", "portable", "ai-director", "job-dispatcher", "battery"]
+
+[mesh]
+listen = "0.0.0.0:7472"
+trust_mode = "both"
+
+[mesh.discovery]
+tailscale = true
+mdns = true
+
+[slots]
+slot_a_port = 7473
+slot_b_port = 7474
+standby_mode = "warm"
+rollback_window_secs = 10
+auto_sync_standby = true
+allow_local_deploy = true
+allow_remote_deploy = false
+
+[web]
+enabled = true
+public_url = ""
+
+[modules.telemetry]
+enabled = true
+idle_interval_ms = 8000
+active_interval_ms = 1000
+
+[modules.power]
+enabled = true
+supply_mode = "usb_c_pd"
+psu_rated_w = 130.0
+wall_path = "direct_outlet"
+allow_fuzzy_inference = true
+
+[modules.tuning]
+enabled = true
+default_profile = "balanced"
+disabled_drivers = []
+
+[modules.workloads]
+enabled = true
+# [[modules.workloads.services]]
+# id = "local-ai"
+# command = ["llama-server", "--port", "8080"]
+# health_url = "http://127.0.0.1:8080/health"
+# capabilities = ["openai_compat"]
+
+[modules.assets]
+enabled = true
+# [[modules.assets.vaults]]
+# id = "outputs"
+# path = "C:\\path\\to\\LocalAI\\outputs"
+# access = "read_write"
+# delete_mode = "trash"
+# tombstone_ttl_days = 30
+
+[modules.jobs]
+enabled = true
+jobs_dir = ""
+preempt_workloads = []
+
+[modules.av]
+enabled = false
+
+[modules.lora_mesh]
+enabled = false
+
+[modules.energy]
+enabled = false
+
+[modules.ops]
+enabled = true
+allow_service_control = false
+snapshot_tool = "ludusavi"

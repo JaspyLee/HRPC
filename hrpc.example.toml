@@ -138,3 +138,39 @@ enabled = false
 allow_service_control = false
 # Optional snapshot/save sync hook (e.g. wrapping ludusavi or native vault snapshots)
 snapshot_tool = ""
+
+[modules.lora_mesh]
+enabled = false
+# Generic radio mesh provider: "bq_station_g3" | "meshtastic" | "meshcore" | "mock"
+provider = "bq_station_g3"
+protocol = "meshtastic"
+# Transport: "serial" | "tcp" | "ble" | "local_daemon"
+transport = "serial"
+endpoint = ""
+micro_rpc_enabled = false
+beacon_interval_secs = 900
+max_channel_util_pct = 25.0
+# RF Safety: must be explicitly set true only after confirming SMA antenna is attached
+antenna_confirmed = false
+oled_status_mirror = false
+
+[modules.energy]
+enabled = false
+# Generic energy storage provider: "bluetti_elite_300" | "modbus_tcp" | "ble" | "nut" | "mock"
+provider = "bluetti_elite_300"
+# Transport: "modbus_tcp" | "ble" | "auto" (Modbus TCP primary -> BLE GATT fallback)
+transport = "auto"
+host = ""
+port = 502
+ble_address = ""
+poll_interval_secs = 10
+# Safety default: never switch AC/DC output rails remotely unless explicitly opted in
+allow_output_switching = false
+policy_coordinator = false
+
+[modules.energy.policy]
+tier1_min_soc_pct = 80.0
+tier2_min_soc_pct = 40.0
+tier3_min_soc_pct = 15.0
+hysteresis_pct = 5.0
+dwell_secs = 120

@@ -1,0 +1,114 @@
+# HRPC Node Config Example — pc-9800x3d-5070 (Windows 11)
+# Copy to %APPDATA%\hrpc\hrpc.toml and fill in local paths/addresses.
+
+[node]
+name = "pc-9800x3d-5070"
+tags = ["desktop", "windows", "gpu", "high-vram", "lora-trainer", "vault-primary"]
+
+[mesh]
+listen = "0.0.0.0:7472"
+trust_mode = "both"
+
+[mesh.discovery]
+tailscale = true
+mdns = true
+
+[slots]
+slot_a_port = 7473
+slot_b_port = 7474
+standby_mode = "warm"
+rollback_window_secs = 10
+auto_sync_standby = true
+allow_local_deploy = true
+allow_remote_deploy = false
+
+[web]
+enabled = true
+public_url = "" # e.g. "https://<node>.<your-tailnet>.ts.net:8443/"
+
+[modules.telemetry]
+enabled = true
+idle_interval_ms = 5000
+active_interval_ms = 1000
+
+[modules.power]
+enabled = true
+supply_mode = "atx_80plus_gold"
+psu_rated_w = 850.0
+wall_path = "surge_protector"
+allow_fuzzy_inference = true
+
+[modules.tuning]
+enabled = true
+default_profile = "balanced"
+disabled_drivers = []
+
+[modules.surfaces]
+enabled = true
+hud_udp_port = 27645
+# [[modules.surfaces.matrices]]
+# id = "case-matrix"
+# driver = "asus_ryuo_22x16"
+# rotation_deg = 225.0
+# edge_fade_px = 1.5
+
+[modules.peripherals]
+enabled = true
+controller_roster = true
+hid_audio_bridge = true
+hid_audio_sink = "" # Leave empty for OS default or specify virtual render endpoint
+
+[modules.av]
+enabled = true
+# [[modules.av.devices]]
+# id = "living-room-tv"
+# kind = "lg_webos"
+# host = "192.168.x.x"
+# mac = "AA:BB:CC:DD:EE:FF"
+
+[modules.workloads]
+enabled = true
+# [[modules.workloads.services]]
+# id = "comfyui"
+# command = ["python", "main.py", "--listen", "127.0.0.1", "--port", "8188"]
+# cwd = "C:\\path\\to\\ComfyUI"
+# health_url = "http://127.0.0.1:8188/system_stats"
+# free_resources_url = "http://127.0.0.1:8188/free"
+# capabilities = ["image_gen"]
+
+[modules.assets]
+enabled = true
+# [[modules.assets.vaults]]
+# id = "outputs"
+# path = "C:\\path\\to\\outputs"
+# access = "read_write"
+# delete_mode = "trash"
+# tombstone_ttl_days = 30
+#
+# [[modules.assets.vaults]]
+# id = "models"
+# path = "C:\\path\\to\\models"
+# access = "read_only"
+# delete_mode = "trash"
+# tombstone_ttl_days = 30
+
+[modules.assets.classifier]
+enabled = true
+llm_endpoint = "mesh" # Auto-routes to any online peer advertising `openai_compat` (e.g. mac-mini-m4 / rog-flow-z13)
+sidecar_suffixes = [".cm-info.json", ".civitai.info", ".metadata.json", ".json", ".sha256", ".preview.png", ".preview.jpg", ".preview.webp"]
+
+[modules.jobs]
+enabled = true
+jobs_dir = "" # e.g. "C:\\path\\to\\TrainingJobs"
+preempt_workloads = ["comfyui"]
+
+[modules.energy]
+enabled = false # Subscribes to peer coordinator policy events via mesh
+
+[modules.lora_mesh]
+enabled = false
+
+[modules.ops]
+enabled = true
+allow_service_control = false
+snapshot_tool = "ludusavi"

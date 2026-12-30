@@ -1,0 +1,67 @@
+# HRPC Node Config Example — rog-ally-x (Linux Handheld / x86_64)
+# Copy to ~/.config/hrpc/hrpc.toml
+
+[node]
+name = "rog-ally-x"
+tags = ["handheld", "linux", "battery", "save-sync", "field-terminal"]
+
+[mesh]
+listen = "0.0.0.0:7472"
+trust_mode = "both"
+
+[mesh.discovery]
+tailscale = true
+mdns = true
+
+[slots]
+slot_a_port = 7473
+slot_b_port = 7474
+standby_mode = "warm"
+rollback_window_secs = 10
+auto_sync_standby = true
+allow_local_deploy = true
+allow_remote_deploy = false
+
+[web]
+enabled = false
+
+[modules.telemetry]
+enabled = true
+# Relax idle polling to minimize handheld battery drain
+idle_interval_ms = 10000
+active_interval_ms = 1500
+
+[modules.power]
+enabled = true
+supply_mode = "usb_c_pd"
+psu_rated_w = 100.0
+wall_path = "direct_outlet"
+allow_fuzzy_inference = true
+
+[modules.tuning]
+enabled = true
+default_profile = "balanced"
+disabled_drivers = []
+
+[modules.peripherals]
+enabled = true
+controller_roster = true
+hid_audio_bridge = false
+hid_audio_sink = ""
+
+[modules.lora_mesh]
+enabled = false # Enable when paired with Station G3 over USB-C / BLE in the field
+provider = "bq_station_g3"
+protocol = "meshtastic"
+transport = "ble"
+endpoint = ""
+micro_rpc_enabled = false
+antenna_confirmed = false
+
+[modules.energy]
+enabled = false
+
+[modules.ops]
+enabled = true
+allow_service_control = false
+snapshot_tool = "ludusavi"

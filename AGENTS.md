@@ -31,6 +31,7 @@ Each runner contributes natively on its OS while keeping cross-platform builds g
 | :--- | :--- | :--- |
 | **Windows runner** (e.g., Desktop / Laptop) | `crates/hrpc-hal-windows/`, Win32 service/tray, optional Windows drivers (NVML, AMD SMU/PawnIO, ASUS WMI, WASAPI, Win32 HID) | `cargo test --workspace` on `x86_64-pc-windows-msvc`, native Windows hardware/service smoke tests |
 | **Linux runner** (e.g., Handheld / Desktop / Server) | `crates/hrpc-hal-linux/`, `systemd` units, `udev` rules, `hwmon`/RAPL/DRM, PipeWire/ALSA, `hidraw` | `cargo test --workspace` on `x86_64-unknown-linux-gnu` (and `aarch64` if applicable), systemd & unprivileged permission tests |
+| **Linux ARM64 / RPi runner** (e.g., RPi Zero 2 W / 4 / 5) | `subprojects/hrpc-rpi-os/`, static `musl` packaging, SquashFS/overlayfs A/B rootfs, SPI/I2C/GPIO/BLE `udev` rules, Station G3 drop-in mode | Cross-compile check for `aarch64-unknown-linux-musl`, static link verification, `< 18 MB` idle RSS & cold-boot watchdog tests |
 | **macOS runner** (e.g., Apple Silicon Laptop / Mac Mini) | `crates/hrpc-hal-macos/`, `launchd` plists, IOKit/SMC/IOReport, `pmset`, CoreAudio, `IOHIDManager`, menu bar companion | `cargo test --workspace` on `aarch64-apple-darwin`, launchd & TCC permission behavior tests |
 | **Any runner** (Portable crates) | `crates/hrpc-proto/`, `crates/hrpc-core/`, `crates/hrpc-mesh/`, `crates/hrpc-hal/`, `crates/hrpc-hal-mock/`, `crates/hrpc-web/`, portable logic in `modules/*` | Must compile & pass `cargo test` using `hrpc-hal-mock` with zero OS-specific `#[cfg]` leakage |
 
@@ -59,3 +60,18 @@ Each runner contributes natively on its OS while keeping cross-platform builds g
    - This stages into the inactive slot, runs health/contract probes while the active slot keeps serving workloads, atomically promotes with automatic rollback on failure, and then brings both slots up to the new verified build.
 5. **Handoff Ledger (Optional for multi-agent sessions)**:
    - When coordinating multiple AI runners asynchronously on the same milestone, maintain a concise `HANDOFF.md` (or GitHub Issues/PRs) listing: **Active Branch**, **Protocol Version**, **Completed**, **Needs Other OS Runner**, and **Next**.
+
+---
+
+## 4. Hardware Safety Guardrails
+
+Runners working on `hrpc-mod-lora-mesh`, `hrpc-mod-energy`, or `subprojects/hrpc-rpi-os` MUST preserve these hard safety invariants:
+
+1. **RF Transmission Safety (B&Q Station G3 / high-power PA)**:
+   - Active TX defaults to gated (`antenna_confirmed = false`). Never transmit without a properly matched external SMA antenna attached — keying the Station G3 35 dBm PA unloaded can permanently damage the RF stage.
+   - Surface supply-voltage advisories clearly: DC5521 barrel input is **9V–19V DC** (≥ 25W; **never exceed 19V**), USB-C PD is **15V DC**.
+   - Keep `PolicyCommand` LoRa micro-RPC frames strictly authenticated (Ed25519/HMAC) and rate-limited against channel utilization caps.
+2. **Power-Station Switching Safety (Bluetti Elite 300 / `hrpc-mod-energy`)**:
+   - `allow_output_switching` defaults to **`false`**. Remote AC/DC rail shutoff must be explicitly opted into by the operator.
+   - All automated tier transitions MUST enforce **hysteresis** (default `+5% SoC`) and **dwell timers** (default `120 s`) so passing clouds or brief spikes never thrash PCs or inverters.
+   - Tier 4 AC shutoff requires prior graceful-suspend confirmation (or explicit timeout override) from dependent desktop peers so vaults and filesystems never experience abrupt power loss.

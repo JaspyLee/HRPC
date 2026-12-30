@@ -46,6 +46,8 @@ Every prior project is distilled into a reusable, generic HRPC module with plugg
 | `sm-tray-glass` (`src/{civitai,sorter}.rs`) & `stability_matrix_files/__init__.py` | 1:1 tombstone-synced `/sm-images` & `/sm-models`, Recycle Bin deletes, CivitAI browser, LLM smart subfolder sorter | `hrpc-mod-assets` | Generic `SyncedVault` (manifest + tombstone 1:1 peer sync, safe trash deletion, configurable RO/RW ACLs, sidecar-aware atomic moves) + pluggable `RemoteRegistry` adapters (CivitAI, HuggingFace, generic HTTP) + `SmartClassifier` (rule/metadata scorer + optional OpenAI-compatible LLM endpoint on *any* peer). |
 | `sm-tray-glass` (`src/trainer.rs`) | Cross-machine LoRA dataset bundle receiver, `sd-scripts`/`musubi`/`ai-toolkit` runner, auto-eval & filing | `hrpc-mod-jobs` | Generic peer-to-peer `JobRunner`: accepts signed/archived job bundles from any peer, enforces resource pre-emption (e.g., pausing a workload to free GPU VRAM), streams logs/progress, runs optional evaluation hooks, and publishes output artifacts back to the requesting peer or vault. |
 | `g-helper-X3D` (`services.rs`, `updates.rs`) & Ludusavi save-backup workflow | ASUS service/task toggle, BIOS/driver update check, game-save vaulting | `hrpc-mod-ops` | Generic `OsServiceController` (`systemd` / Windows SCM + Task Scheduler / `launchd`), pluggable `UpdateFeed`, and optional `SnapshotSync` (periodic/on-demand save or config snapshots synced across peers). |
+| B&Q Station G3 (LoRa / Meshtastic / MeshCore) | Off-grid RF mesh base station & 40-pin RPi GPIO modular platform | `hrpc-mod-lora-mesh` | Generic `RadioMeshProvider` (USB Serial, TCP, BLE, local Linux `meshtasticd`/SPI) + first-class `bq_station_g3` provider (RF/SNR/GPS/I2C telemetry, OLED mirror, RF safety interlocks) + compact CBOR micro-RPC bridge (< 200 B). |
+| Bluetti Elite 300 + Solar PV | 3 kWh LiFePO4 off-grid power station & 1.2 kW solar input | `hrpc-mod-energy` | Generic `EnergyStorageProvider` (Modbus TCP primary, BLE GATT off-grid fallback, NUT/EcoFlow/Victron extensible) + first-class `bluetti_elite_300` provider + closed-loop 4-tier off-grid AI & networking policy engine. |
 | `sm-tray-glass` (`web/index.html`) & `g-helper-X3D` (`vendor/rust-glass`) | Tailscale Liquid Glass web UI & native DX12 Liquid Glass UI | `hrpc-web` + optional `hrpc-ui-glass` | Embedded static Liquid Glass web SPA served directly by `hrpcd` (auto-renders cards dynamically from peer `NodeManifest`s — works on desktop, iPad, iPhone). Optional standalone native `rust-glass` desktop client speaks the exact same HRPC API without bloating the daemon. |
 
 ---
@@ -80,12 +82,22 @@ hrpc/
 │   ├── hrpc-mod-workloads/         # Managed process/service supervisor (ComfyUI, LLMs, custom runners)
 │   ├── hrpc-mod-assets/            # Tombstone-synced vaults, remote registries, smart metadata/LLM classifier
 │   ├── hrpc-mod-jobs/              # Cross-peer compute/training/eval job runner
-│   └── hrpc-mod-ops/               # OS service manager, update feeds, snapshot/save sync
+│   ├── hrpc-mod-ops/               # OS service manager, update feeds, snapshot/save sync
+│   ├── hrpc-mod-lora-mesh/         # Generic LoRa/sub-GHz mesh & micro-RPC (B&Q Station G3 provider)
+│   └── hrpc-mod-energy/            # Generic battery/solar telemetry & off-grid policy (Bluetti Elite 300 provider)
 ├── bins/
 │   ├── hrpc-edge/                  # Ultra-tiny (<5 MB) immutable edge proxy, OS service root, & A/B slot supervisor
 │   ├── hrpcd/                      # The ultra-light headless background service daemon (runs in slot-a and/or slot-b)
 │   ├── hrpcctl/                    # Tiny CLI client (inspect fleet, call RPCs, tail logs, service install, A/B deploy)
 │   └── hrpc-tray/                  # Optional lightweight OS tray / macOS menu bar companion (talks to local hrpc-edge)
+├── subprojects/
+│   ├── hrpc-rpi-os/                # Custom ultralite headless Linux + Rust hybrid OS for RPi (Zero 2 W / 4 / 5)
+│   └── nodes/                      # Per-device deployment blueprints & example node configs
+│       ├── pc-9800x3d-5070/        # Primary Windows 11 AI/GPU desktop & surfaces node
+│       ├── pc-i7-8700-4060/        # Secondary GPU / WoL worker & backup vault mirror
+│       ├── mac-mini-m4/            # 24/7 low-power macOS hub, MLX LLM & energy coordinator
+│       ├── rog-ally-x/             # Portable Linux handheld & native Linux HAL runner
+│       └── rog-flow-z13/           # Portable Windows AI Director & job dispatcher
 └── packaging/
     ├── linux/                      # systemd unit templates (user & system), udev rules, .deb/.rpm/Arch specs
     ├── windows/                    # Windows Service / Task Scheduler install scripts, MSI/winget manifest
@@ -273,6 +285,12 @@ pub trait HrpcModule: Send + Sync {
     - Unified OS service/scheduled-task toggle & inspection (`systemd`, Windows SCM/Task Scheduler, `launchd`).
     - Pluggable software/driver update feed checker.
     - Optional snapshot/save-file sync hook (can wrap tools like `ludusavi` or native incremental file snapshots across HRPC vaults).
+11. **`lora_mesh` (`hrpc-mod-lora-mesh`)** — see [modules/hrpc-mod-lora-mesh/PROJECT.md](file:///P:/hrpc/modules/hrpc-mod-lora-mesh/PROJECT.md):
+    - Vendor-agnostic `RadioMeshProvider` supporting USB Serial, TCP/Wi-Fi, BLE, and local Linux `meshtasticd`/SPI (`Meshtastic` / `MeshCore`).
+    - First-class **B&Q Station G3** provider covering both Attached Mode (ESP32-S3 `BQESP32V1M`) and Embedded Drop-In Mode (RPi Zero 2 W on 40-pin GPIO socket), RF/SNR/GPS/I2C telemetry, OLED mirror, RF safety interlocks, and signed `< 200 B` CBOR micro-RPC bridge for WAN-down operation.
+12. **`energy` (`hrpc-mod-energy`)** — see [modules/hrpc-mod-energy/PROJECT.md](file:///P:/hrpc/modules/hrpc-mod-energy/PROJECT.md):
+    - Vendor-agnostic `EnergyStorageProvider` with dual zero-cloud local transports (Modbus TCP primary + BLE GATT automatic off-grid fallback).
+    - First-class **Bluetti Elite 300** provider (`3,014.4 Wh` LiFePO4, `1,200W` PV, `2,400W` AC, `≤10 ms` UPS) driving a closed-loop 4-tier off-grid AI & networking policy engine with hysteresis and guarded output switching (`allow_output_switching = false` by default).
 
 ---
 
@@ -323,6 +341,23 @@ HRPC is explicitly structured so multiple runners (human developers or AI agents
 
 ---
 
+## 8.5 Sub-Projects & Fleet Blueprints
+
+Device-specific and hardware-interop blueprints live outside core crates so every core trait stays generic:
+
+| Sub-Project | Kind | OS / Target | Summary |
+| :--- | :--- | :--- | :--- |
+| [pc-9800x3d-5070](file:///P:/hrpc/subprojects/nodes/pc-9800x3d-5070/PROJECT.md) | Device node | Windows 11 (`x86_64`) | Primary GPU/AI workstation, LoRA trainer, synced vault, RYUO III/Aura/LG C1/DualSense host |
+| [pc-i7-8700-4060](file:///P:/hrpc/subprojects/nodes/pc-i7-8700-4060/PROJECT.md) | Device node | Windows 11 / Linux (`x86_64`) | Secondary GPU worker, WoL burst node, backup vault mirror |
+| [mac-mini-m4](file:///P:/hrpc/subprojects/nodes/mac-mini-m4/PROJECT.md) | Device node | macOS (`aarch64`) | 24/7 ultra-efficient hub, MLX LLM/classifier, Bluetti coordinator, Station G3 gateway, web UI host |
+| [rog-ally-x](file:///P:/hrpc/subprojects/nodes/rog-ally-x/PROJECT.md) | Device node | Linux (`x86_64`) | Portable handheld, native Linux HAL runner, save-sync peer, field terminal |
+| [rog-flow-z13](file:///P:/hrpc/subprojects/nodes/rog-flow-z13/PROJECT.md) | Device node | Windows 11 (`x86_64`) | Portable AI Director (`LocalAI`/`LM-Runner`), LoRA dataset bundler & remote job dispatcher |
+| [hrpc-rpi-os](file:///P:/hrpc/subprojects/hrpc-rpi-os/PROJECT.md) | Custom OS | Linux + Rust (`aarch64-musl`) | Ultralite headless read-only OS for RPi Zero 2 W (Station G3 drop-in) & RPi 4/5 edge hub |
+| [hrpc-mod-lora-mesh](file:///P:/hrpc/modules/hrpc-mod-lora-mesh/PROJECT.md) | Interop module | Cross-platform | Generic LoRa mesh & `< 200 B` micro-RPC bridge with **B&Q Station G3** provider |
+| [hrpc-mod-energy](file:///P:/hrpc/modules/hrpc-mod-energy/PROJECT.md) | Interop module | Cross-platform | Generic battery/solar telemetry & 4-tier off-grid AI policy with **Bluetti Elite 300** provider |
+
+---
+
 ## 9. Phased Roadmap & Acceptance Milestones
 
 ### Phase 0 — Workspace Skeleton, Core Contracts & Dual-Slot Runtime
@@ -347,6 +382,11 @@ HRPC is explicitly structured so multiple runners (human developers or AI agents
 ### Phase 4 — Hardware Tuning, Surfaces, Peripherals & AV Control
 - Port & genericize `hrpc-mod-tuning` (profiles/fans/CPU/GPU), `hrpc-mod-surfaces` (RGB + rotated pixel matrices + generic HUD bus), `hrpc-mod-peripherals` (controller roster + cross-platform HID Opus audio bridge), `hrpc-mod-av` (WoL/CEC/webOS/displays), and `hrpc-mod-ops` (OS services/updates/snapshots).
 - **Exit criterion**: Feature parity with `g-helper-X3D` / `g-helper-FlowZ13` / Ally X hardware utilities, cleanly separated into opt-in modules & drivers.
+
+### Phase 4.5 — Off-Grid Interop (`lora_mesh`, `energy`) & `hrpc-rpi-os`
+- Implement `hrpc-mod-lora-mesh` (with `bq_station_g3` Attached + Embedded Drop-In providers and signed `< 200 B` micro-RPC bridge) and `hrpc-mod-energy` (with `bluetti_elite_300` Modbus TCP → BLE fallback and 4-tier closed-loop policy engine).
+- Build reproducible `aarch64-unknown-linux-musl` `hrpc-rpi-os` images for RPi Zero 2 W (Station G3 40-pin socket) and RPi 4/5 edge hub.
+- **Exit criterion**: Simulated grid-loss test cleanly steps fleet through Tiers 1 → 4 with hysteresis, hands off coordinator role from `mac-mini-m4` to `hrpc-rpi-os`, and emits verified LoRa `EnergyAlert` beacons.
 
 ### Phase 5 — Packaging, Tray Companion & Optional Native UI
 - Build `hrpc-tray` (Win32 / macOS menu bar / Linux SNI) and native installers/packages (`systemd`/`.deb`, Windows installer, macOS `.pkg`/Homebrew).

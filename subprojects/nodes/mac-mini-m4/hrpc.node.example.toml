@@ -1,0 +1,91 @@
+# HRPC Node Config Example — mac-mini-m4 (macOS / Apple Silicon)
+# Copy to ~/Library/Application Support/hrpc/hrpc.toml
+
+[node]
+name = "mac-mini-m4"
+tags = ["macos", "arm64", "hub-24x7", "llm-eco", "energy-coordinator", "always-on"]
+
+[mesh]
+listen = "0.0.0.0:7472"
+trust_mode = "both"
+
+[mesh.discovery]
+tailscale = true
+mdns = true
+
+[slots]
+slot_a_port = 7473
+slot_b_port = 7474
+standby_mode = "warm"
+rollback_window_secs = 10
+auto_sync_standby = true
+allow_local_deploy = true
+allow_remote_deploy = false
+
+[web]
+enabled = true
+public_url = "" # e.g. "https://<node>.<your-tailnet>.ts.net:8443/"
+
+[modules.telemetry]
+enabled = true
+idle_interval_ms = 5000
+active_interval_ms = 1000
+
+[modules.power]
+enabled = true
+supply_mode = "barrel"
+psu_rated_w = 155.0
+wall_path = "direct_outlet"
+allow_fuzzy_inference = true
+
+[modules.workloads]
+enabled = true
+# [[modules.workloads.services]]
+# id = "mlx-llm"
+# command = ["mlx_lm.server", "--model", "mlx-community/<model>", "--port", "8080"]
+# health_url = "http://127.0.0.1:8080/v1/models"
+# capabilities = ["openai_compat"]
+
+[modules.assets]
+enabled = true
+# [[modules.assets.vaults]]
+# id = "outputs-mirror"
+# path = "/Users/<user>/hrpc-vaults/outputs"
+# access = "read_write"
+# delete_mode = "trash"
+# tombstone_ttl_days = 30
+
+[modules.energy]
+enabled = true
+provider = "bluetti_elite_300"
+transport = "auto" # Modbus TCP primary -> BLE GATT fallback when router is off
+host = "192.168.x.x"
+port = 502
+ble_address = ""
+poll_interval_secs = 10
+allow_output_switching = false
+policy_coordinator = true
+
+[modules.energy.policy]
+tier1_min_soc_pct = 80.0
+tier2_min_soc_pct = 40.0
+tier3_min_soc_pct = 15.0
+hysteresis_pct = 5.0
+dwell_secs = 120
+
+[modules.lora_mesh]
+enabled = false # Enable if Station G3 is connected via USB-C/TCP/BLE to this Mac
+provider = "bq_station_g3"
+protocol = "meshtastic"
+transport = "serial"
+endpoint = ""
+micro_rpc_enabled = true
+beacon_interval_secs = 900
+max_channel_util_pct = 25.0
+antenna_confirmed = false
+oled_status_mirror = true
+
+[modules.ops]
+enabled = true
+allow_service_control = false
+snapshot_tool = ""
