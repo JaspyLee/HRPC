@@ -1,0 +1,53 @@
+use super::{DesktopLensFrame, PlatformCapabilities};
+use crate::config::OsBackdropMode;
+use rust_glass::winit::window::Window;
+use rust_glass::Waker;
+use std::sync::Arc;
+
+pub struct PlatformHost;
+
+impl PlatformHost {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self)
+    }
+
+    pub fn capabilities(&self) -> PlatformCapabilities {
+        PlatformCapabilities {
+            supports_os_backdrop: false,
+            supports_desktop_lens: false,
+            supports_native_file_picker: false,
+        }
+    }
+
+    pub fn attach_window(&self, _window: &Window) {}
+
+    pub fn attach_waker(&self, _waker: Option<Waker>) {}
+
+    pub fn apply_os_backdrop(&self, _mode: OsBackdropMode, _dark: bool) {}
+
+    pub fn set_always_on_top(&self, _topmost: bool) {}
+
+    pub fn sync_desktop_lens(&self, _enabled: bool) -> bool {
+        false
+    }
+
+    pub fn take_lens_frame(&self) -> Option<DesktopLensFrame> {
+        None
+    }
+
+    pub fn client_screen_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+
+    pub fn notify_window_moved(&self) {}
+
+    pub fn shutdown(&self) {}
+}
+
+pub fn single_instance_or_focus() -> bool {
+    true
+}
+
+pub fn pick_image_file() -> Option<String> {
+    None
+}

@@ -1,0 +1,549 @@
+use crate::backdrop::{load_custom_backdrop_image, BACKDROPS};
+use crate::client::{ClientHandle, UiSnapshot};
+use crate::config::{
+    has_handheld_session_env, resolve_effective_form_factor, EffectiveFormFactor, FormFactor,
+    OsBackdropMode, UiGlassConfig,
+};
+use crate::panels::{badge_pill, PanelContext, PanelRegistry};
+use crate::platform::PlatformHost;
+use rust_glass::context::{Cursor, HostCommand};
+use rust_glass::input::Key;
+use rust_glass::prelude::*;
+use rust_glass::winit::window::{ResizeDirection, Window};
+use std::sync::Arc;
+use std::time::Instant;
+
+pub struct HrpcGlassApp {
+    client: ClientHandle,
+    platform: Arc<PlatformHost>,
+    cfg: UiGlassConfig,
+    registry: PanelRegistry,
+    tab_idx: usize,
+    initial_tab: Option<String>,
+    backdrop_img: Option<ImageId>,
+    backdrop_idx: usize,
+    custom_backdrop_img: Option<ImageId>,
+    custom_backdrop_path: String,
+    custom_backdrop_err: String,
+    desktop_lens_img: Option<ImageId>,
+    desktop_lens_cap_rect: Option<(i32, i32, i32, i32)>,
+    last_client_rect: Option<(i32, i32, i32, i32)>,
+    last_capture_excluded: Option<bool>,
+    last_os_backdrop: Option<(OsBackdropMode, bool)>,
+    last_topmost: Option<bool>,
+    config_dirty_since: Option<Instant>,
+    gamescope_env: bool,
+}
+
+impl HrpcGlassApp {
+    pub fn new(
+        client: ClientHandle,
+        platform: Arc<PlatformHost>,
+        cfg: UiGlassConfig,
+        initial_tab: Option<String>,
+    ) -> Self {
+        Self {
+            client,
+            platform,
+            cfg,
+            registry: PanelRegistry::default_panels(),
+            tab_idx: 0,
+            initial_tab,
+            backdrop_img: None,
+            backdrop_idx: usize::MAX,
+            custom_backdrop_img: None,
+            custom_backdrop_path: String::new(),
+            custom_backdrop_err: String::new(),
+            desktop_lens_img: None,
+            desktop_lens_cap_rect: None,
+            last_client_rect: None,
+            last_capture_excluded: None,
+            last_os_backdrop: None,
+            last_topmost: None,
+            config_dirty_since: None,
+            gamescope_env: has_handheld_session_env(),
+        }
+    }
+
+    fn sync_backdrop(&mut self, ctx: &mut Context) {
+        let idx = self
+            .cfg
+            .backdrop_idx
+            .min(BACKDROPS.len().saturating_sub(1));
+        if self.backdrop_idx != idx || self.backdrop_img.is_none() {
+            if let Some(old) = self.backdrop_img.take() {
+                ctx.remove_image(old);
+            }
+            let rgba = BACKDROPS[idx].render(720, 480);
+            self.backdrop_img = Some(ctx.add_image(720, 480, rgba));
+            self.backdrop_idx = idx;
+        }
+
+        if self.custom_backdrop_path != self.cfg.custom_backdrop_path {
+            self.custom_backdrop_path = self.cfg.custom_backdrop_path.clone();
+            if let Some(old) = self.custom_backdrop_img.take() {
+                ctx.remove_image(old);
+            }
+            self.custom_backdrop_err.clear();
+            if !self.custom_backdrop_path.trim().is_empty() {
+                match load_custom_backdrop_image(&self.custom_backdrop_path) {
+                    Ok((w, h, rgba)) => {
+                        self.custom_backdrop_img = Some(ctx.add_image(w, h, rgba));
+                    }
+                    Err(e) => {
+                        self.custom_backdrop_err = e;
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_theme(&mut self, ctx: &mut Context, form: EffectiveFormFactor) {
+        ctx.theme.dark = self.cfg.dark_theme;
+        ctx.theme.accent = self.cfg.accent_preset.color();
+        ctx.theme.glass_tint = self.cfg.glass_tint;
+        ctx.theme.liquid_cards = self.cfg.glass_liquid_cards;
+        ctx.theme.apply_liquidity(self.cfg.glass_liquidity);
+        ctx.theme.reduce_transparency = self.cfg.reduce_transparency;
+        ctx.theme.reduce_motion = self.cfg.reduce_motion;
+        ctx.theme.control_height = form.control_height;
+        ctx.theme.spacing = form.spacing;
+        ctx.theme.card_opacity = self.cfg.glass_card_opacity;
+        ctx.quality = self.cfg.glass_quality.to_glass();
+        ctx.clear_color = Color::TRANSPARENT;
+
+        self.sync_backdrop(ctx);
+
+        let caps = self.platform.capabilities();
+        let want_lens = caps.supports_desktop_lens
+            && self.cfg.glass_desktop_lens
+            && self.cfg.glass_os_backdrop == OsBackdropMode::Clear
+            && self.cfg.glass_backdrop_opacity < 0.98;
+
+        if self.last_capture_excluded != Some(want_lens) {
+            let ok = self.platform.sync_desktop_lens(want_lens);
+            self.last_capture_excluded = Some(want_lens && ok);
+        }
+
+        if want_lens {
+            if let Some(frame) = self.platform.take_lens_frame() {
+                self.desktop_lens_cap_rect =
+                    Some((frame.cap_x, frame.cap_y, frame.cap_w, frame.cap_h));
+                if let Some(id) = self.desktop_lens_img {
+                    ctx.update_image_bgra(id, frame.w, frame.h, frame.bgra);
+                } else {
+                    self.desktop_lens_img =
+                        Some(ctx.add_image_bgra(frame.w, frame.h, frame.bgra));
+                }
+            }
+            if let Some((cur_x, cur_y, cur_w, cur_h)) = self.platform.client_screen_rect() {
+                if self.last_client_rect != Some((cur_x, cur_y, cur_w, cur_h)) {
+                    self.last_client_rect = Some((cur_x, cur_y, cur_w, cur_h));
+                    self.platform.notify_window_moved();
+                }
+                if let Some((cap_x, cap_y, cap_w, cap_h)) = self.desktop_lens_cap_rect {
+                    let u0 = ((cur_x - cap_x) as f32 / cap_w.max(1) as f32).clamp(0.0, 1.0);
+                    let v0 = ((cur_y - cap_y) as f32 / cap_h.max(1) as f32).clamp(0.0, 1.0);
+                    let du = (cur_w as f32 / cap_w.max(1) as f32).clamp(0.01, 1.0 - u0);
+                    let dv = (cur_h as f32 / cap_h.max(1) as f32).clamp(0.01, 1.0 - v0);
+                    ctx.set_refraction_uv([u0, v0, du, dv]);
+                } else {
+                    ctx.set_refraction_uv([0.0, 0.0, 1.0, 1.0]);
+                }
+            }
+            ctx.set_refraction_backdrop(self.desktop_lens_img);
+        } else {
+            ctx.set_refraction_backdrop(None);
+            ctx.set_refraction_uv([0.0, 0.0, 1.0, 1.0]);
+        }
+
+        if caps.supports_os_backdrop
+            && self.last_os_backdrop != Some((self.cfg.glass_os_backdrop, self.cfg.dark_theme))
+        {
+            self.last_os_backdrop = Some((self.cfg.glass_os_backdrop, self.cfg.dark_theme));
+            self.platform
+                .apply_os_backdrop(self.cfg.glass_os_backdrop, self.cfg.dark_theme);
+        }
+
+        if self.last_topmost != Some(self.cfg.always_on_top) {
+            self.last_topmost = Some(self.cfg.always_on_top);
+            self.platform.set_always_on_top(self.cfg.always_on_top);
+        }
+    }
+
+    fn draw_background(&self, ctx: &mut Context, shell: Rect, shell_corner: f32) {
+        let dark = ctx.theme.dark;
+        let bg_op = self.cfg.glass_backdrop_opacity;
+        let shell_op = self.cfg.glass_shell_opacity;
+        let active_img = if !self.custom_backdrop_path.trim().is_empty() {
+            self.custom_backdrop_img.or(self.backdrop_img)
+        } else {
+            self.backdrop_img
+        };
+
+        let mut p = ctx.background();
+        let mask = p.add_mask(shell, shell_corner, false, Default::default());
+        p.with_mask(mask, |p| {
+            if bg_op > 0.005
+                && let Some(id) = active_img
+            {
+                p.image(shell, 0.0, id, rect(0.0, 0.0, 1.0, 1.0), Color::white(bg_op));
+            }
+            if shell_op > 0.005 {
+                let veil = if dark {
+                    Color::rgba(0.05, 0.07, 0.11, shell_op)
+                } else {
+                    Color::rgba(0.96, 0.98, 1.0, shell_op)
+                };
+                p.fill(shell, 0.0, veil);
+            }
+        });
+        if shell_op > 0.01 || bg_op > 0.01 {
+            let rim_col = if dark {
+                Color::white(0.18)
+            } else {
+                Color::white(0.55)
+            };
+            p.stroke(shell, shell_corner, 1.0, rim_col);
+        }
+    }
+
+    fn draw_unified_top_bar(&mut self, ctx: &mut Context, bar_rect: Rect, snap: &UiSnapshot) {
+        let accent = ctx.theme.accent;
+        let mut dark = self.cfg.dark_theme;
+        let mut close_now = false;
+
+        Panel::new("unified_top_bar", bar_rect)
+            .corner(Corner::Capsule)
+            .padding(8.0)
+            .adaptive()
+            .show(ctx, |ui| {
+                let controls_w = 108.0;
+                let drag_rect = rect(
+                    bar_rect.min.x + 8.0,
+                    bar_rect.min.y,
+                    (bar_rect.width() - controls_w - 16.0).max(80.0),
+                    bar_rect.height(),
+                );
+                let drag_resp = ui.interact(ui.make_id("window_drag"), drag_rect, Sense::Press);
+                if drag_resp.double_clicked {
+                    ui.ctx.toggle_maximize();
+                } else if drag_resp.pressed {
+                    ui.ctx.drag_window();
+                }
+
+                ui.horizontal(|ui| {
+                    ui.space(6.0);
+                    ui.styled_text(
+                        "HRPC",
+                        TextStyle::new(15.0).weight(Weight::Bold),
+                        accent,
+                    );
+                    let node_badge = format!("{} • {}", snap.node_display_name(), snap.node_os());
+                    badge_pill(
+                        ui,
+                        &node_badge,
+                        if snap.online {
+                            accent
+                        } else {
+                            Color::hex(0xFB7185)
+                        },
+                    );
+
+                    if let Some(tel) = snap.rpc("telemetry.snapshot") {
+                        ui.separator();
+                        let cpu_t = tel
+                            .pointer("/cpu/temp_c")
+                            .and_then(|v| v.as_f64())
+                            .map(|t| format!("{t:.0}°C"))
+                            .unwrap_or_else(|| "—".into());
+                        ui.caption(&format!("CPU {cpu_t}"));
+                        if let Some(gt) = tel.pointer("/gpu/temp_c").and_then(|v| v.as_f64()) {
+                            ui.caption(&format!("• GPU {gt:.0}°C"));
+                        }
+                    }
+
+                    if let Some(w) = snap
+                        .rpc("power.status")
+                        .and_then(|p| p.pointer("/estimate/wall_w").and_then(|v| v.as_f64()))
+                    {
+                        ui.separator();
+                        ui.styled_text(
+                            &format!("{w:.0}W"),
+                            TextStyle::new(ui.ctx.theme.caption_size).weight(Weight::Semibold),
+                            Color::hex(0x34D399),
+                        );
+                    }
+
+                    if let Some(ref e) = snap.edge {
+                        ui.separator();
+                        let rss_mb = e.total_rss_bytes as f64 / 1_048_576.0;
+                        ui.caption(&format!(
+                            "Slot {} • {rss_mb:.1} MB",
+                            e.active_slot.as_str().to_uppercase()
+                        ));
+                    }
+                });
+
+                let right_rect = rect(
+                    bar_rect.max.x - controls_w - 8.0,
+                    bar_rect.min.y + (bar_rect.height() - 32.0) * 0.5,
+                    controls_w,
+                    32.0,
+                );
+                ui.row_in_rect("window_controls", right_rect, |ui| {
+                    let theme_icon = if dark { Icon::Moon } else { Icon::Sun };
+                    let items = [
+                        (theme_icon, "Toggle Dark / Light"),
+                        (Icon::Minus, "Minimize"),
+                        (Icon::Close, "Close UI (0 MB Idle)"),
+                    ];
+                    if let Some(idx) = ButtonGroup::new(&items)
+                        .compact()
+                        .accent_last(Color::hex(0xEB263C))
+                        .show(ui)
+                    {
+                        match idx {
+                            0 => {
+                                dark = !dark;
+                                self.cfg.dark_theme = dark;
+                                self.config_dirty_since = Some(Instant::now());
+                            }
+                            1 => ui.ctx.minimize_window(),
+                            2 => close_now = true,
+                            _ => {}
+                        }
+                    }
+                });
+            });
+
+        if close_now {
+            ctx.host_commands.push(HostCommand::Close);
+        }
+    }
+
+    fn draw_resize_handles(&self, ctx: &mut Context) {
+        let s = ctx.screen;
+        let e = 6.0;
+        let c = 14.0;
+        let layer = ctx.layer(Id::new("resize_handles"), Order::Tooltip);
+
+        let zones = [
+            (
+                "nw",
+                rect(s.min.x, s.min.y, c, c),
+                ResizeDirection::NorthWest,
+                Cursor::ResizeNwSe,
+            ),
+            (
+                "ne",
+                rect(s.max.x - c, s.min.y, c, c),
+                ResizeDirection::NorthEast,
+                Cursor::ResizeNeSw,
+            ),
+            (
+                "sw",
+                rect(s.min.x, s.max.y - c, c, c),
+                ResizeDirection::SouthWest,
+                Cursor::ResizeNeSw,
+            ),
+            (
+                "se",
+                rect(s.max.x - c, s.max.y - c, c, c),
+                ResizeDirection::SouthEast,
+                Cursor::ResizeNwSe,
+            ),
+            (
+                "n",
+                rect(s.min.x + c, s.min.y, (s.width() - c * 2.0).max(0.0), e),
+                ResizeDirection::North,
+                Cursor::ResizeVertical,
+            ),
+            (
+                "s",
+                rect(
+                    s.min.x + c,
+                    s.max.y - e,
+                    (s.width() - c * 2.0).max(0.0),
+                    e,
+                ),
+                ResizeDirection::South,
+                Cursor::ResizeVertical,
+            ),
+            (
+                "w",
+                rect(s.min.x, s.min.y + c, e, (s.height() - c * 2.0).max(0.0)),
+                ResizeDirection::West,
+                Cursor::ResizeHorizontal,
+            ),
+            (
+                "e",
+                rect(
+                    s.max.x - e,
+                    s.min.y + c,
+                    e,
+                    (s.height() - c * 2.0).max(0.0),
+                ),
+                ResizeDirection::East,
+                Cursor::ResizeHorizontal,
+            ),
+        ];
+
+        for (tag, zr, dir, cur) in zones {
+            let r = ctx.interact(Id::new(("resize", tag)), zr, Rect::EVERYTHING, layer, Sense::Press);
+            if r.hovered {
+                ctx.cursor = cur;
+            }
+            if r.pressed {
+                ctx.host_commands.push(HostCommand::DragResize(dir));
+            }
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &mut Context, tab_count: usize, form: EffectiveFormFactor) {
+        if tab_count == 0 {
+            return;
+        }
+        if ctx.input.modifiers.command {
+            for (idx, digit) in ['1', '2', '3', '4', '5', '6', '7', '8', '9']
+                .into_iter()
+                .enumerate()
+            {
+                if idx < tab_count && ctx.input.take_key(Key::Char(digit)) {
+                    self.tab_idx = idx;
+                    ctx.request_relayout();
+                }
+            }
+            if ctx.input.take_key(Key::Char('r')) {
+                self.client.refresh_now();
+            }
+        }
+        if ctx.input.take_key(Key::PageDown) {
+            self.tab_idx = (self.tab_idx + 1) % tab_count;
+            ctx.request_relayout();
+        }
+        if ctx.input.take_key(Key::PageUp) {
+            self.tab_idx = if self.tab_idx == 0 {
+                tab_count - 1
+            } else {
+                self.tab_idx - 1
+            };
+            ctx.request_relayout();
+        }
+        if form.kind == FormFactor::Handheld && ctx.input.take_key(Key::Escape) {
+            ctx.host_commands.push(HostCommand::Close);
+        }
+    }
+}
+
+impl App for HrpcGlassApp {
+    fn setup(&mut self, ctx: &mut Context) {
+        let waker = ctx.waker();
+        self.client.attach_waker(waker.clone());
+        self.platform.attach_waker(waker);
+    }
+
+    fn window_created(&mut self, window: &Window) {
+        self.platform.attach_window(window);
+    }
+
+    fn close_requested(&mut self, _ctx: &mut Context) -> bool {
+        if self.config_dirty_since.is_some() {
+            let _ = self.cfg.save();
+            self.config_dirty_since = None;
+        }
+        self.client.shutdown();
+        self.platform.shutdown();
+        true
+    }
+
+    fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
+        while let Ok(msg) = self.client.toasts.try_recv() {
+            ctx.toast(Some(Icon::Info), msg);
+        }
+
+        let snap = self.client.snapshot.lock().clone();
+        let form = resolve_effective_form_factor(
+            self.cfg.layout_mode,
+            snap.node_os(),
+            snap.node_tags(),
+            ctx.screen.width(),
+            self.gamescope_env,
+        );
+        self.client.set_poll_interval_ms(form.poll_interval_ms);
+        self.sync_theme(ctx, form);
+
+        let visible = self.registry.visible_indices(&snap);
+        if let Some(tab_id) = self.initial_tab.take()
+            && let Some(pos) = self.registry.index_by_id(&visible, &tab_id)
+        {
+            self.tab_idx = pos;
+        }
+        if self.tab_idx >= visible.len() {
+            self.tab_idx = 0;
+        }
+
+        self.handle_shortcuts(ctx, visible.len(), form);
+
+        let shell = ctx.screen.shrink(6.0);
+        self.draw_background(ctx, shell, 20.0);
+
+        let top_bar_h = 46.0;
+        let top_bar = rect(shell.min.x + 12.0, shell.min.y + 10.0, shell.width() - 24.0, top_bar_h);
+        self.draw_unified_top_bar(ctx, top_bar, &snap);
+
+        let page_rect = Rect {
+            min: vec2(shell.min.x + 16.0, top_bar.max.y + 6.0),
+            max: vec2(shell.max.x - 16.0, shell.max.y - 10.0),
+        };
+
+        let active_panel_idx = visible.get(self.tab_idx).copied().unwrap_or(0);
+        if let Some(panel) = self.registry.get_mut(active_panel_idx) {
+            let polls: Vec<String> = panel
+                .poll_methods(&snap)
+                .into_iter()
+                .map(|s| s.to_string())
+                .collect();
+            self.client.set_active_polls(polls);
+
+            let mut dirty = false;
+            let platform_caps = self.platform.capabilities();
+            let mut pctx = PanelContext {
+                snap: &snap,
+                cfg: &mut self.cfg,
+                client: &self.client,
+                form,
+                platform_caps,
+                config_dirty: &mut dirty,
+            };
+            region(ctx, ("page", panel.id()), page_rect, |ui| {
+                ScrollArea::new()
+                    .id(panel.id())
+                    .insets(12.0, 92.0)
+                    .fade(16.0, 24.0)
+                    .show(ui, |ui| {
+                        panel.render(ui, &mut pctx);
+                    });
+            });
+            if dirty {
+                self.config_dirty_since = Some(Instant::now());
+            }
+        }
+
+        let tab_items = self.registry.tab_items(&visible);
+        let tab_center = vec2(shell.center().x, shell.max.y - 44.0);
+        if TabBar::new(&mut self.tab_idx, &tab_items).show_at(ctx, Id::new("hrpc_tabs"), tab_center)
+        {
+            ctx.request_relayout();
+        }
+
+        self.draw_resize_handles(ctx);
+
+        if let Some(since) = self.config_dirty_since
+            && since.elapsed().as_millis() >= 350
+        {
+            let _ = self.cfg.save();
+            self.config_dirty_since = None;
+        }
+    }
+}

@@ -1,0 +1,106 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! On-demand GPU Liquid Glass UI for HRPC (`0 MB` idle RAM when closed).
+//! Talks exclusively to `hrpc-edge` (`127.0.0.1:7472` by default) and adapts
+//! dynamically to Desktop, Tablet/Hybrid (Flow Z13), and Handheld (Ally X Bazzite).
+
+mod app;
+mod backdrop;
+mod client;
+mod config;
+mod icon;
+mod panels;
+mod platform;
+
+use app::HrpcGlassApp;
+use clap::Parser;
+use client::ClientHandle;
+use config::{
+    has_handheld_session_env, resolve_effective_form_factor, FormFactorMode, UiGlassConfig,
+};
+use hrpc_proto::DEFAULT_EDGE_PORT;
+use platform::PlatformHost;
+
+#[derive(Parser, Debug)]
+#[command(name = "hrpc-ui-glass", about = "HRPC On-Demand Liquid Glass UI")]
+struct Args {
+    #[arg(long, default_value_t = format!("http://127.0.0.1:{DEFAULT_EDGE_PORT}"))]
+    url: String,
+    #[arg(long, default_value = "local")]
+    target: String,
+    #[arg(long, default_value = "auto")]
+    profile: String,
+    #[arg(long)]
+    tab: Option<String>,
+}
+
+fn main() {
+    if !platform::single_instance_or_focus() {
+        return;
+    }
+
+    let args = Args::parse();
+    let mut cfg = UiGlassConfig::load();
+    if !args.profile.eq_ignore_ascii_case("auto") {
+        cfg.layout_mode = FormFactorMode::parse(&args.profile);
+    }
+
+    let initial_form = resolve_effective_form_factor(
+        cfg.layout_mode,
+        hrpc_hal::os_name(),
+        &[],
+        1040.0,
+        has_handheld_session_env(),
+    );
+
+    let platform = PlatformHost::new();
+    let client = ClientHandle::spawn(args.url, args.target, initial_form.poll_interval_ms);
+
+    let (rgba, w, h) = icon::window_icon_rgba();
+    let options = rust_glass::Options {
+        title: "HRPC Liquid Glass".to_string(),
+        size: (1040.0, 720.0),
+        min_size: (680.0, 520.0),
+        vsync: true,
+        low_power: initial_form.low_power_gpu,
+        visible: true,
+        decorations: false,
+        transparent: true,
+        icon: Some(rust_glass::WindowIcon {
+            width: w,
+            height: h,
+            rgba,
+        }),
+        title_bar_follows_theme: false,
+        ..Default::default()
+    };
+
+    let app = HrpcGlassApp::new(client.clone(), platform.clone(), cfg, args.tab);
+    let _ = rust_glass::run(options, app);
+    client.shutdown();
+    platform.shutdown();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_glass::headless::Headless;
+
+    #[test]
+    fn headless_render_smoke_test() {
+        let Ok(mut h) = Headless::new(840, 580, 1.0) else {
+            // Gracefully skip if no GPU adapter is present on a headless runner.
+            return;
+        };
+        let cfg = UiGlassConfig::default();
+        let platform = PlatformHost::new();
+        let client = ClientHandle::spawn("http://127.0.0.1:0".into(), "local".into(), 5000);
+        let mut app = HrpcGlassApp::new(client.clone(), platform.clone(), cfg, None);
+        h.step(&mut app, 1.0 / 60.0, &[]);
+        h.step(&mut app, 1.0 / 60.0, &[]);
+        let px = h.pixels();
+        assert_eq!(px.len(), 840 * 580 * 4);
+        client.shutdown();
+        platform.shutdown();
+    }
+}

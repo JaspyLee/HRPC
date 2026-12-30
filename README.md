@@ -5,6 +5,7 @@ Ultra-lightweight, modular, peer-to-peer Rust background service for **Linux, Wi
 - **Zero-downtime A/B (Blue/Green) parallel daemon slots** behind a minimal immutable edge router (`hrpc-edge`) so one slot serves peers and keeps detached workloads running while the other is updated, verified, promoted, and synced automatically.
 - **Hardware- & software-agnostic opt-in modules** covering telemetry, wall power modeling, hardware tuning, RGB/pixel matrix surfaces & generic HUD ingest, HID audio/controller bridges, display/AV control, managed workloads, tombstone-synced asset vaults & smart classification, cross-peer compute/training jobs, and OS ops.
 - **Cross-platform peer mesh** with Tailscale-first + mDNS LAN discovery, Ed25519/mTLS/tailnet auth, CBOR/JSON RPC + streaming, and capability negotiation (`NodeManifest`).
+- **On-demand native GPU Liquid Glass UI (`hrpc-ui-glass`)**: `0 MB` idle RAM when closed, cross-platform (`wgpu` DX12 / Vulkan / Metal), capability-driven pluggable panels (`GlassPanel` + generic RPC inspector for future modules), remote peer targeting, and adaptive `Desktop` / `Tablet` (Flow Z13) / `Handheld` (Ally X Bazzite / Gamescope) layouts with OS-specific DWM/lens features cleanly isolated.
 
 ## Documentation
 

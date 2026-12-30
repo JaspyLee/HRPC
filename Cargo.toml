@@ -13,6 +13,7 @@ members = [
     "bins/hrpcd",
     "bins/hrpc-tray",
     "bins/hrpcctl",
+    "bins/hrpc-ui-glass",
 ]
 
 [workspace.package]
@@ -81,6 +82,10 @@ hrpc-web = { path = "crates/hrpc-web" }
 hrpc-mod-power = { path = "modules/hrpc-mod-power" }
 hrpc-mod-x3d-hw = { path = "modules/hrpc-mod-x3d-hw" }
 hrpc-mod-ai = { path = "modules/hrpc-mod-ai" }
+rust-glass = { path = "vendor/rust-glass" }
+
+[profile.dev.package.rust-glass]
+opt-level = 3
 
 [profile.release]
 opt-level = "s"

@@ -200,6 +200,34 @@ fn spawn_toggle_module(id: String, enabled: bool) {
     });
 }
 
+fn open_native_glass_ui(tab: Option<&str>) {
+    let bin_name = if cfg!(target_os = "windows") {
+        "hrpc-ui-glass.exe"
+    } else {
+        "hrpc-ui-glass"
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let ui_bin = dir.join(bin_name);
+        if ui_bin.exists() {
+            let mut cmd = std::process::Command::new(&ui_bin);
+            if let Some(t) = tab {
+                cmd.args(["--tab", t]);
+            }
+            hrpc_hal::hide_console_command(&mut cmd);
+            if cmd.spawn().is_ok() {
+                return;
+            }
+        }
+    }
+    let url = match tab {
+        Some(t) => format!("{BASE_URL}/#{t}"),
+        None => BASE_URL.to_string(),
+    };
+    let _ = hrpc_hal::open_url_in_browser(&url);
+}
+
 fn main() {
     #[cfg(target_os = "windows")]
     if !acquire_single_instance() {
@@ -212,7 +240,8 @@ fn main() {
     };
 
     let menu = Menu::new();
-    let item_open = MenuItem::new("Open HRPC Liquid Glass Dashboard", true, None);
+    let item_open = MenuItem::new("Open HRPC Liquid Glass UI", true, None);
+    let item_open_web = MenuItem::new("Open Web Dashboard (Browser)", true, None);
     let item_status = MenuItem::new("HRPC Edge: Connecting…", false, None);
     let item_peers = MenuItem::new("Fleet Peers: —", false, None);
 
@@ -263,6 +292,7 @@ fn main() {
 
     let _ = menu.append_items(&[
         &item_open,
+        &item_open_web,
         &item_status,
         &item_peers,
         &PredefinedMenuItem::separator(),
@@ -320,6 +350,7 @@ fn main() {
         .ok();
 
     let id_open = item_open.id().clone();
+    let id_open_web = item_open_web.id().clone();
     let id_silent = item_silent.id().clone();
     let id_balanced = item_balanced.id().clone();
     let id_turbo = item_turbo.id().clone();
@@ -362,12 +393,14 @@ fn main() {
                 ..
             } = ev
             {
-                let _ = hrpc_hal::open_url_in_browser(BASE_URL);
+                open_native_glass_ui(None);
             }
         }
 
         while let Ok(ev) = menu_rx.try_recv() {
             if ev.id == id_open {
+                open_native_glass_ui(None);
+            } else if ev.id == id_open_web {
                 let _ = hrpc_hal::open_url_in_browser(BASE_URL);
             } else if ev.id == id_silent {
                 spawn_action("tuning.set_mode", json!({ "mode": "silent" }));
@@ -384,7 +417,7 @@ fn main() {
             } else if ev.id == id_comfy_open {
                 let _ = hrpc_hal::open_url_in_browser("http://127.0.0.1:8188");
             } else if ev.id == id_ai_tab {
-                let _ = hrpc_hal::open_url_in_browser(&format!("{BASE_URL}/#ai"));
+                open_native_glass_ui(Some("ai"));
             } else if ev.id == id_ctrl_disconnect {
                 spawn_action("peripherals.disconnect_all", json!({}));
             } else if ev.id == id_hz {

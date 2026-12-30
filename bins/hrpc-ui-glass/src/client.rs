@@ -1,0 +1,519 @@
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use hrpc_proto::{EdgeStatus, ModuleStatus, NodeManifest, PeerInfo, RpcRequest, RpcResponse};
+use parking_lot::Mutex;
+use rust_glass::Waker;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Default)]
+pub struct UiSnapshot {
+    pub online: bool,
+    pub last_error: Option<String>,
+    pub edge: Option<EdgeStatus>,
+    pub manifest: Option<NodeManifest>,
+    pub modules: Vec<ModuleStatus>,
+    pub peers: Vec<PeerInfo>,
+    pub target: String,
+    pub rpc_cache: HashMap<String, Value>,
+    pub custom_rpc_result: Option<(String, String)>,
+}
+
+impl UiSnapshot {
+    pub fn is_local(&self) -> bool {
+        self.target.is_empty() || self.target.eq_ignore_ascii_case("local")
+    }
+
+    pub fn active_modules(&self) -> &[ModuleStatus] {
+        if self.is_local() {
+            &self.modules
+        } else if let Some(ref m) = self.manifest {
+            &m.modules
+        } else {
+            &self.modules
+        }
+    }
+
+    pub fn has_module(&self, id: &str) -> bool {
+        self.active_modules().iter().any(|m| m.id == id)
+    }
+
+    pub fn module_enabled(&self, id: &str) -> bool {
+        self.active_modules()
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.enabled)
+            .unwrap_or(false)
+    }
+
+    pub fn has_capability(&self, cap: &str) -> bool {
+        self.active_modules()
+            .iter()
+            .filter(|m| m.enabled)
+            .any(|m| m.capabilities.iter().any(|c| c == cap))
+    }
+
+    pub fn rpc(&self, method: &str) -> Option<&Value> {
+        self.rpc_cache.get(method)
+    }
+
+    pub fn node_display_name(&self) -> String {
+        if !self.is_local() {
+            return self.target.clone();
+        }
+        self.manifest
+            .as_ref()
+            .map(|m| m.hostname.clone())
+            .unwrap_or_else(|| hrpc_hal::hostname())
+    }
+
+    pub fn node_os(&self) -> &str {
+        self.manifest
+            .as_ref()
+            .map(|m| m.os.as_str())
+            .unwrap_or_else(|| hrpc_hal::os_name())
+    }
+
+    pub fn node_tags(&self) -> &[String] {
+        self.manifest
+            .as_ref()
+            .map(|m| m.tags.as_slice())
+            .unwrap_or(&[])
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum UiAction {
+    RefreshNow,
+    SetTarget(String),
+    CallRpc {
+        method: String,
+        params: Value,
+        toast_ok: Option<String>,
+        refresh_after: bool,
+    },
+    CustomRpc {
+        method: String,
+        params: Value,
+    },
+    ToggleModule {
+        id: String,
+        enabled: bool,
+    },
+    RestartModule {
+        id: String,
+    },
+    EdgePost {
+        path: String,
+        label: String,
+    },
+}
+
+#[derive(Clone)]
+pub struct ClientHandle {
+    pub snapshot: Arc<Mutex<UiSnapshot>>,
+    pub toasts: Receiver<String>,
+    tx: Sender<UiAction>,
+    active_polls: Arc<Mutex<Vec<String>>>,
+    poll_interval_ms: Arc<AtomicU64>,
+    waker: Arc<Mutex<Option<Waker>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl ClientHandle {
+    pub fn spawn(base_url: String, initial_target: String, initial_poll_ms: u64) -> Self {
+        let snapshot = Arc::new(Mutex::new(UiSnapshot {
+            target: if initial_target.trim().is_empty() {
+                "local".to_string()
+            } else {
+                initial_target
+            },
+            ..Default::default()
+        }));
+        let (tx, rx) = unbounded::<UiAction>();
+        let (toast_tx, toast_rx) = unbounded::<String>();
+        let active_polls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let poll_interval_ms = Arc::new(AtomicU64::new(initial_poll_ms.max(500)));
+        let waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (wake_poll_tx, wake_poll_rx) = unbounded::<()>();
+
+        let base_poll = base_url.trim_end_matches('/').to_string();
+        let snap_poll = Arc::clone(&snapshot);
+        let polls_ref = Arc::clone(&active_polls);
+        let interval_ref = Arc::clone(&poll_interval_ms);
+        let waker_poll = Arc::clone(&waker);
+        let stop_poll = Arc::clone(&stop);
+
+        std::thread::Builder::new()
+            .name("hrpc-ui-poll".into())
+            .spawn(move || {
+                let Ok(client) = reqwest::blocking::Client::builder()
+                    .timeout(Duration::from_millis(2400))
+                    .build()
+                else {
+                    return;
+                };
+                while !stop_poll.load(Ordering::Relaxed) {
+                    let target = snap_poll.lock().target.clone();
+                    let extra_methods = polls_ref.lock().clone();
+                    refresh_snapshot(&client, &base_poll, &snap_poll, &target, &extra_methods);
+                    if let Some(w) = waker_poll.lock().as_ref() {
+                        w.wake();
+                    }
+                    let ms = interval_ref.load(Ordering::Relaxed).clamp(500, 10000);
+                    let _ = wake_poll_rx.recv_timeout(Duration::from_millis(ms));
+                }
+            })
+            .ok();
+
+        let base_act = base_url.trim_end_matches('/').to_string();
+        let snap_act = Arc::clone(&snapshot);
+        let polls_act = Arc::clone(&active_polls);
+        let waker_act = Arc::clone(&waker);
+        let stop_act = Arc::clone(&stop);
+
+        std::thread::Builder::new()
+            .name("hrpc-ui-actions".into())
+            .spawn(move || {
+                let Ok(client) = reqwest::blocking::Client::builder()
+                    .timeout(Duration::from_secs(20))
+                    .build()
+                else {
+                    return;
+                };
+                while !stop_act.load(Ordering::Relaxed) {
+                    let Ok(action) = rx.recv_timeout(Duration::from_millis(200)) else {
+                        continue;
+                    };
+                    let mut should_refresh = false;
+                    match action {
+                        UiAction::RefreshNow => {
+                            should_refresh = true;
+                        }
+                        UiAction::SetTarget(next) => {
+                            let clean = if next.trim().is_empty() {
+                                "local".to_string()
+                            } else {
+                                next
+                            };
+                            {
+                                let mut s = snap_act.lock();
+                                s.target = clean.clone();
+                                s.rpc_cache.clear();
+                                s.manifest = None;
+                            }
+                            let _ = toast_tx.send(format!("Target switched to {clean}"));
+                            should_refresh = true;
+                        }
+                        UiAction::CallRpc {
+                            method,
+                            params,
+                            toast_ok,
+                            refresh_after,
+                        } => {
+                            let target = snap_act.lock().target.clone();
+                            match call_rpc(&client, &base_act, &target, &method, params) {
+                                Ok(val) => {
+                                    snap_act.lock().rpc_cache.insert(method.clone(), val);
+                                    if let Some(msg) = toast_ok {
+                                        let _ = toast_tx.send(msg);
+                                    }
+                                    should_refresh = refresh_after;
+                                }
+                                Err(e) => {
+                                    let _ = toast_tx.send(format!("{method}: {e}"));
+                                }
+                            }
+                        }
+                        UiAction::CustomRpc { method, params } => {
+                            let target = snap_act.lock().target.clone();
+                            let out = match call_rpc(&client, &base_act, &target, &method, params) {
+                                Ok(val) => {
+                                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string())
+                                }
+                                Err(e) => format!("Error: {e}"),
+                            };
+                            snap_act.lock().custom_rpc_result = Some((method, out));
+                            should_refresh = true;
+                        }
+                        UiAction::ToggleModule { id, enabled } => {
+                            let url = format!("{base_act}/hrpc/v1/modules/{id}/toggle");
+                            match client.post(&url).json(&json!({ "enabled": enabled })).send() {
+                                Ok(r) if r.status().is_success() => {
+                                    let state_s = if enabled { "enabled" } else { "disabled" };
+                                    let _ = toast_tx.send(format!("Module '{id}' {state_s}"));
+                                    should_refresh = true;
+                                }
+                                Ok(r) => {
+                                    let _ = toast_tx.send(format!("Toggle '{id}' HTTP {}", r.status()));
+                                }
+                                Err(e) => {
+                                    let _ = toast_tx.send(format!("Toggle '{id}': {e}"));
+                                }
+                            }
+                        }
+                        UiAction::RestartModule { id } => {
+                            let url = format!("{base_act}/hrpc/v1/modules/{id}/toggle");
+                            match client
+                                .post(&url)
+                                .json(&json!({ "action": "restart" }))
+                                .send()
+                            {
+                                Ok(r) if r.status().is_success() => {
+                                    let _ = toast_tx.send(format!("Module '{id}' restarted"));
+                                    should_refresh = true;
+                                }
+                                Ok(r) => {
+                                    let _ = toast_tx.send(format!("Restart '{id}' HTTP {}", r.status()));
+                                }
+                                Err(e) => {
+                                    let _ = toast_tx.send(format!("Restart '{id}': {e}"));
+                                }
+                            }
+                        }
+                        UiAction::EdgePost { path, label } => {
+                            let url = format!("{base_act}{path}");
+                            match client.post(&url).json(&json!({})).send() {
+                                Ok(r) => {
+                                    let body: Value = r.json().unwrap_or(Value::Null);
+                                    let msg = body
+                                        .get("message")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string())
+                                        .unwrap_or(label);
+                                    let _ = toast_tx.send(msg);
+                                    should_refresh = true;
+                                }
+                                Err(e) => {
+                                    let _ = toast_tx.send(format!("{label}: {e}"));
+                                }
+                            }
+                        }
+                    }
+
+                    if should_refresh {
+                        let target = snap_act.lock().target.clone();
+                        let extra = polls_act.lock().clone();
+                        refresh_snapshot(&client, &base_act, &snap_act, &target, &extra);
+                        let _ = wake_poll_tx.try_send(());
+                    }
+                    if let Some(w) = waker_act.lock().as_ref() {
+                        w.wake();
+                    }
+                }
+            })
+            .ok();
+
+        Self {
+            snapshot,
+            toasts: toast_rx,
+            tx,
+            active_polls,
+            poll_interval_ms,
+            waker,
+            stop,
+        }
+    }
+
+    pub fn attach_waker(&self, waker: Option<Waker>) {
+        *self.waker.lock() = waker;
+    }
+
+    pub fn set_poll_interval_ms(&self, ms: u64) {
+        self.poll_interval_ms.store(ms.max(500), Ordering::Relaxed);
+    }
+
+    pub fn set_active_polls(&self, methods: Vec<String>) {
+        *self.active_polls.lock() = methods;
+    }
+
+    pub fn refresh_now(&self) {
+        let _ = self.tx.try_send(UiAction::RefreshNow);
+    }
+
+    pub fn set_target(&self, target: impl Into<String>) {
+        let _ = self.tx.try_send(UiAction::SetTarget(target.into()));
+    }
+
+    pub fn call_rpc(
+        &self,
+        method: impl Into<String>,
+        params: Value,
+        toast_ok: Option<String>,
+        refresh_after: bool,
+    ) {
+        let _ = self.tx.try_send(UiAction::CallRpc {
+            method: method.into(),
+            params,
+            toast_ok,
+            refresh_after,
+        });
+    }
+
+    pub fn custom_rpc(&self, method: impl Into<String>, params: Value) {
+        let _ = self.tx.try_send(UiAction::CustomRpc {
+            method: method.into(),
+            params,
+        });
+    }
+
+    pub fn toggle_module(&self, id: impl Into<String>, enabled: bool) {
+        let _ = self.tx.try_send(UiAction::ToggleModule {
+            id: id.into(),
+            enabled,
+        });
+    }
+
+    pub fn restart_module(&self, id: impl Into<String>) {
+        let _ = self
+            .tx
+            .try_send(UiAction::RestartModule { id: id.into() });
+    }
+
+    pub fn edge_post(&self, path: impl Into<String>, label: impl Into<String>) {
+        let _ = self.tx.try_send(UiAction::EdgePost {
+            path: path.into(),
+            label: label.into(),
+        });
+    }
+
+    pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+fn call_rpc(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    target: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let req = RpcRequest {
+        target: target.to_string(),
+        method: method.to_string(),
+        params,
+    };
+    let resp = client
+        .post(format!("{base}/hrpc/v1/call"))
+        .json(&req)
+        .send()
+        .map_err(|e| format!("{e}"))?;
+    let body: RpcResponse = resp.json().map_err(|e| format!("bad JSON: {e}"))?;
+    if body.ok {
+        Ok(body.result)
+    } else {
+        Err(body.error.unwrap_or_else(|| "RPC failed".into()))
+    }
+}
+
+fn refresh_snapshot(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    shared: &Arc<Mutex<UiSnapshot>>,
+    target: &str,
+    extra_methods: &[String],
+) {
+    let edge = match client.get(format!("{base}/edge/v1/status")).send() {
+        Ok(r) if r.status().is_success() => r.json::<EdgeStatus>().ok(),
+        Ok(r) => {
+            let mut s = shared.lock();
+            s.online = false;
+            s.last_error = Some(format!("Edge HTTP {}", r.status()));
+            return;
+        }
+        Err(e) => {
+            let mut s = shared.lock();
+            s.online = false;
+            s.last_error = Some(format!("Edge offline: {e}"));
+            return;
+        }
+    };
+
+    let peers: Vec<PeerInfo> = client
+        .get(format!("{base}/hrpc/v1/peers"))
+        .send()
+        .ok()
+        .and_then(|r| r.json().ok())
+        .unwrap_or_default();
+
+    let is_local = target.is_empty() || target.eq_ignore_ascii_case("local");
+    let peer_addr = if is_local {
+        base.to_string()
+    } else {
+        peers
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(target) || p.address == target)
+            .map(|p| {
+                let port = if p.port == 0 { 7472 } else { p.port };
+                format!("http://{}:{port}", p.address)
+            })
+            .unwrap_or_else(|| base.to_string())
+    };
+
+    let manifest: Option<NodeManifest> = client
+        .get(format!("{peer_addr}/hrpc/v1/manifest"))
+        .send()
+        .ok()
+        .and_then(|r| r.json().ok());
+
+    let modules: Vec<ModuleStatus> = if is_local {
+        client
+            .get(format!("{base}/hrpc/v1/modules"))
+            .send()
+            .ok()
+            .and_then(|r| r.json().ok())
+            .unwrap_or_default()
+    } else {
+        manifest
+            .as_ref()
+            .map(|m| m.modules.clone())
+            .unwrap_or_default()
+    };
+
+    let is_mod_on = |id: &str| modules.iter().any(|m| m.id == id && m.enabled);
+    let mut fetched: Vec<(String, Value)> = Vec::new();
+
+    if is_mod_on("telemetry")
+        && let Ok(v) = call_rpc(client, base, target, "telemetry.snapshot", json!({}))
+    {
+        fetched.push(("telemetry.snapshot".into(), v));
+    }
+    if is_mod_on("power")
+        && let Ok(v) = call_rpc(client, base, target, "power.status", json!({}))
+    {
+        fetched.push(("power.status".into(), v));
+    }
+    if is_mod_on("tuning")
+        && let Ok(v) = call_rpc(client, base, target, "tuning.status", json!({}))
+    {
+        fetched.push(("tuning.status".into(), v));
+    }
+
+    for method in extra_methods {
+        if fetched.iter().any(|(m, _)| m == method) {
+            continue;
+        }
+        let mod_prefix = method.split('.').next().unwrap_or("");
+        if !mod_prefix.is_empty() && !is_mod_on(mod_prefix) {
+            continue;
+        }
+        if let Ok(v) = call_rpc(client, base, target, method, json!({})) {
+            fetched.push((method.clone(), v));
+        }
+    }
+
+    let mut s = shared.lock();
+    s.online = true;
+    s.last_error = None;
+    s.edge = edge;
+    s.manifest = manifest;
+    s.modules = modules;
+    s.peers = peers;
+    for (k, v) in fetched {
+        s.rpc_cache.insert(k, v);
+    }
+}
