@@ -132,6 +132,13 @@ To prevent corruption, clock-skew mistakes, or fresh "New Game" saves from wipin
      - Created relative file paths and filename patterns.
      - Exact file sizes and `BLAKE3` hashes (catches deterministic blank templates/memcards byte-for-byte).
      - Fuzzy init signature (tolerant of embedded timestamps/UUIDs): file count, byte-size bounds, non-zero/compressed entropy, volatile header offset mask, and occupied memcard blocks / initial SQLite row counts.
+   - **Immutable First-Boot `.bkp` Fallback Archive (`baselines/<title_id>.bkp`)**:
+     - Captured immediately after clean first-boot exit and **strictly BEFORE** `SaveRedirector` or any sync/profile swap touches the files.
+     - Stored as a **write-once, compressed `tar+zstd` archive** preserving the exact untouched directory hierarchy (including empty subdirectories and timestamps/metadata), with its `BLAKE3` digest recorded inside `baselines/<title_id>.json`.
+     - **Never overwritten** by subsequent syncs or profile switches (and compresses down to kilobytes for typical blank templates/memcards). Serves three purposes:
+       1. Non-manipulated structural fallback if bugs arise or a game's new-save creation fails.
+       2. Clean, verified seed when initializing fresh `friend-<id>` profiles or repairing broken/empty save directories.
+       3. Ground-truth reference for recomputing `FirstBootBaseline` heuristics in future HRPC releases.
    - **Strict Empty-Directory Acceptance Rule**:
      - Candidate matches `FirstBootBaseline` **AND** target vault/profile directory **already contains an older save** (`target_empty == false`): **BLOCK (`MatchedFirstBootBaseline`)** and move the fresh save to `quarantine/` — **never** replace the older save, even if its timestamp is newer.
      - Candidate matches `FirstBootBaseline` **AND** target directory **is already empty** (`target_empty == true`): **ALLOW** it to seed revision 1 cleanly once the `≥ 2`-node active quorum agrees.
@@ -162,8 +169,9 @@ When the first-boot save sniffer detects a brand-new leaf save directory created
 ### Sniffer-Triggered Lifecycle
 1. **Detect & Baseline**: First-boot sniffer identifies the newly created leaf save folder and captures `FirstBootBaseline` (Section 2.7).
 2. **Wait for Clean Process Exit**: Never moves or replaces a directory while the game or emulator is still running or holding open file handles.
-3. **Protected Shared-Parent Guard**: Refuses to redirect shared OS/user roots (`%APPDATA%`, `%LOCALAPPDATA%`, `Documents`, `My Games`, `Saved Games`, `$XDG_DATA_HOME`, `~/Library/Application Support`); redirects **only the leaf title-specific save directory**.
-4. **Centralize + Redirect**:
+3. **Capture Immutable `baselines/<title_id>.bkp` Untouched**: Writes the write-once compressed `tar+zstd` fallback archive (`BLAKE3`-verified) **before** any move, link, sync, or profile swap touches the folder.
+4. **Protected Shared-Parent Guard**: Refuses to redirect shared OS/user roots (`%APPDATA%`, `%LOCALAPPDATA%`, `Documents`, `My Games`, `Saved Games`, `$XDG_DATA_HOME`, `~/Library/Application Support`); redirects **only the leaf title-specific save directory**.
+5. **Centralize + Redirect**:
    - Moves the new leaf folder into `<central_save_root>/profiles/<active_profile>/<title_id>/`.
    - If a veteran save **already exists** centrally under that profile, honors the `FirstBootBaseline` empty-directory rule — quarantines the fresh init files instead of overwriting!
    - Creates a native OS redirect at the game's original default path pointing to the centralized target so games, launchers, emulators, and mods keep seeing their expected default path.
@@ -240,6 +248,7 @@ Enables **anyone you invite** — on **Internet** or **Sneakernet** — to recre
 | `saves.vote` | Fleet | Exchange signed `SaveVote` header (lineage, entropy, occupied blocks, playtime) for quorum consensus |
 | `saves.resolve` | Host / Local | Resolve conflicted or quarantined saves (`restore_head`, `fork_profile`, or explicit `--confirm-progress-reset`) |
 | `saves.baseline` | Local / Host | Inspect, re-learn, or clear a title's learned `FirstBootBaseline` new-game signature |
+| `saves.restore_baseline_bkp` | Local / Host | Extract `BLAKE3`-verified `baselines/<title_id>.bkp` into an empty/broken target dir or new profile (snapshots existing files to `generations/` first; never silently overwrites veteran progress) |
 | `saves.redirects` | Local / Fleet | List and health-check all active central save redirects (`redirects.json`, link validity, sandbox status) |
 | `saves.unredirect` | Local | Reversibly remove a junction/symlink and restore a physical save directory at the default path |
 | `emulators.list` | Local / Fleet | Enumerate detected emulator adapters, versions, core hashes, and save-card modes |
@@ -292,6 +301,8 @@ require_quorum_agreement = true  # Peers must agree on lineage & newest revision
 progress_guard = true            # Detect & block fresh/new-game saves from wiping higher-progress saves
 first_boot_monitor = true        # Learn each title's new-game save signature on first boot (empty target only)
 first_boot_observe_secs = 120    # Window to capture fresh save-creation behavior before going dormant
+first_boot_bkp_archive = true    # Write-once compressed untouched baseline archive (baselines/<title_id>.bkp)
+first_boot_bkp_compression = "zstd" # "zstd" (tar+zstd)
 max_entropy_drop_pct = 25.0      # Flag fixed-size containers whose non-zero/compressed payload shrinks >25%
 min_session_secs_for_reset = 180 # Block <3 min sessions from replacing high-playtime saves automatically
 quarantine_on_regression = true  # Move flagged saves to quarantine/ instead of deleting or overwriting
@@ -327,6 +338,7 @@ skip_tags = []                   # e.g. ["hd_textures"] on handhelds to save SSD
   - Verifies single-node sync defers cleanly (`DeferredWaitingForQuorum`) when `< 2` active peers are reachable.
   - Verifies 2-node active quorum agreement commits cleanly, while divergent `parent_revision_hash` votes preserve both copies under `conflicts/`.
   - Verifies first-time boot into an empty save directory records `FirstBootBaseline` and allows seeding revision 1 under 2-node quorum when target is empty.
+  - Verifies `baselines/<title_id>.bkp` is captured untouched prior to redirection, passes `BLAKE3` integrity verification, remains immutable across subsequent syncs/profile swaps, and restores the exact directory structure (including empty subdirectories) via `saves.restore_baseline_bkp`.
   - Verifies a fresh/new-game save matching `FirstBootBaseline` is blocked (`MatchedFirstBootBaseline`) and quarantined when the target directory already holds an older save, even with a newer timestamp.
   - Verifies `SaveRedirector` waits for clean process exit, refuses protected shared parent dirs (`%APPDATA%`, `Documents`, `My Games`, `$XDG_DATA_HOME`), creates redirects logged in `redirects.json`, falls back to `copy_only` for blocked sandboxes, and restores cleanly via `saves.unredirect`.
   - Verifies `ProgressGuard` flags fresh/new-game, empty-memcard, and >25% entropy-drop saves as `PotentialNewGameOverwrite` and moves them to `quarantine/` without wiping higher-progress saves.

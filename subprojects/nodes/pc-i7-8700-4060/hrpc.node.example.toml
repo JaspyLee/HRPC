@@ -75,6 +75,7 @@ min_sync_peers = 2
 require_quorum_agreement = true
 progress_guard = true
 first_boot_monitor = true
+first_boot_bkp_archive = true
 quarantine_on_regression = true
 auto_redirect_new_saves = true
 redirect_mode = "auto"
