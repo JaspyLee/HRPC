@@ -22,7 +22,13 @@ Instead of layering Python, Docker, cloud-init, and heavy desktop packages onto 
 | Target | Board / Arch | RAM / Power | Primary Role |
 | :--- | :--- | :--- | :--- |
 | **Target A — Embedded LoRa Node** | **Raspberry Pi Zero 2 W** (`aarch64`) | 512 MB / ~1.5–3W | Mounts **directly onto the B&Q Station G3 40-pin GPIO MCU socket**, replacing the ESP32-S3 board to run native Linux `meshtasticd` (or future Rust SX1262 SPI driver), Grove GPS/I2C, BLE polling of Bluetti Elite 300, and Tier 4 Survival Beacon duties. |
-| **Target B — Off-Grid Edge Hub** | **RPi 4 / RPi 5 / CM4 / CM5** (`aarch64`) | 2–8 GB / ~3–7W | Always-on off-grid networking hub: Tailscale subnet router, fallback local Wi-Fi AP + WireGuard, local DNS, Bluetti Modbus TCP + BLE poller, Station G3 USB/GPIO gateway, lightweight vault mirror, and Tier 4 policy coordinator failover. |
+| **Target B — Off-Grid Edge Hub** | **RPi 4 / RPi 5 / CM4 / CM5** (`aarch64`) | 2–8 GB / ~3–7W | Always-on off-grid networking hub: Tailscale subnet router, fallback local Wi-Fi AP + WireGuard, local DNS, Bluetti Modbus TCP + BLE poller, Station G3 USB/GPIO gateway, lightweight vault mirror, **12V DC Load Router & Fiber/WAN Watchdog** (for ONT + C4000XG), and Tier 4a/4b policy coordinator failover. |
+
+### Optional 12V DC Load Router & Fiber/WAN Watchdog
+When paired with a **Bluetti Elite 300 12V/30A XT90** fused distribution block (see [hrpc-mod-energy](file:///P:/hrpc/modules/hrpc-mod-energy/PROJECT.md)), `hrpc-rpi-os` can optionally drive GPIO/I2C MOSFET or latching relay channels plus `INA219`/`INA226` current/voltage sensors to:
+- Monitor live 12V wattage for the **Fiber ONT (modem)** and **CenturyLink/Lumen C4000XG router** (`12V 4A DC5521`, center-positive).
+- Take over `WanHealthMonitor` fiber liveness probing in **Tier 4a** when `mac-mini-m4` sleeps, keeping internet + Tailscale alive on pure DC (bypassing AC inverter tare loss).
+- Independently power-cycle a stalled ONT/router or shed the WAN branch in **Tier 4b** when fiber is confirmed down or SoC drops below `wan_min_soc_pct`, while keeping `hrpc-rpi-os` + Station G3 online for days.
 
 ---
 

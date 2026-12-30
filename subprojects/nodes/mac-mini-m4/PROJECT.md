@@ -17,6 +17,7 @@
 - **Dozens of hours on Bluetti Elite 300**: At ~10–35W draw, the 3,014.4 Wh LiFePO4 battery powers the Mac Mini M4 + networking + Station G3 far longer than any x86 GPU desktop.
 - **Native Metal AI Inference**: Hosts MLX / `llama.cpp` / Ollama advertising `capability:openai_compat` so `pc-9800x3d-5070` (`assets` smart classifier) and field nodes always have a fast, low-wattage LLM endpoint without waking a heavy GPU PC.
 - **Primary `hrpc-hal-macos` Runner**: Validates `launchd`, IOKit/IOReport/SMC telemetry, CoreAudio, `NSFileManager` Trash, and macOS TCC permission behavior.
+- **Off-Grid WAN / Fiber Coordinator (Tiers 1–3)**: Runs `WanHealthMonitor` to verify upstream fiber liveness during local power outages and coordinates **12V DC backup routing** off the Bluetti Elite 300 12V rail to the **Fiber ONT** and **CenturyLink/Lumen C4000XG** router (`12V 4A DC5521` center-positive), handing off cleanly to `hrpc-rpi-os` in Tier 4a/4b.
 
 ## 3. Enabled HRPC Modules & Cargo Features
 
@@ -41,7 +42,7 @@
 - **Tier 1 (Grid / Solar Surplus ≥ 80%)**: Full hub duties, coordinates fleet, handles smart classification & web UI.
 - **Tier 2 (Off-Grid Conserve 40–80%)**: Absorbs LLM/classifier traffic while desktop GPUs throttle or pause training.
 - **Tier 3 (Off-Grid Essential 15–40%)**: Primary AI & control survivor after desktop PCs suspend.
-- **Tier 4 (Survival Beacon < 15%)**: Hands policy coordinator role off to `hrpc-rpi-os` (BLE + Station G3 LoRa) and gracefully sleeps.
+- **Tier 4 (Survival Beacon < 15%)**: Hands policy coordinator & `WanHealthMonitor` duties off to `hrpc-rpi-os` (BLE + Station G3 LoRa + optional 12V DC load router) and gracefully sleeps while leaving the 12V DC WAN branch live as long as fiber remains active (`Tier 4a`).
 
 ## 6. Build & Verification (macOS Runner)
 ```bash

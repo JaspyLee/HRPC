@@ -73,12 +73,56 @@ Hardware reference for the **Bluetti Elite 300** portable LiFePO4 power station:
 | :---: | :--- | :--- | :--- |
 | **1 — Grid / Solar Surplus** | `grid_present == true` OR (`soc >= 80%` AND `net_power_w > +50W`) | Grid lost OR `soc < 75%` | Unrestricted AI inference, LoRA training jobs on `pc-9800x3d-5070`, optional WoL burst wake on `pc-i7-8700-4060`. |
 | **2 — Off-Grid Conserve** | On battery AND `40% <= soc < 80%` | `soc >= 85%` (to T1) or `soc < 40%` (to T3) | Pause GPU training jobs cleanly, switch desktop GPUs/CPUs to `silent`/eco profile, keep `pc-i7-8700-4060` asleep, prefer `mac-mini-m4` (MLX/`llama.cpp`) for LLM/smart-classifier routing, keep LAN/Tailscale/Station G3 active. |
-| **3 — Off-Grid Essential** | On battery AND `15% <= soc < 40%` | `soc >= 45%` (to T2) or `soc < 15%` (to T4) | Gracefully suspend/hibernate high-draw desktop PCs via HRPC peer RPC; keep `mac-mini-m4` (or RPi hub) + local networking + Station G3 LoRa mesh running (~10–35W draw, dozens of hours remaining). |
-| **4 — Survival Beacon** | On battery AND `soc < 15%` | `soc >= 25%` + sustained solar PV > 100W | Gracefully sleep `mac-mini-m4`; optionally shed Bluetti AC inverter (if `allow_output_switching = true`); run **only** `hrpc-rpi-os` + `Station G3` directly from Bluetti's regulated 12V/USB-C PD DC rail (< 5W total, days of runtime), emitting periodic LoRa `EnergyAlert` beacons until solar recovery. |
+| **3 — Off-Grid Essential** | On battery AND `15% <= soc < 40%` | `soc >= 45%` (to T2) or `soc < 15%` (to T4a/T4b) | Gracefully suspend/hibernate high-draw desktop PCs via HRPC peer RPC; keep `mac-mini-m4` (or RPi hub) + Fiber ONT/C4000XG (on 12V DC) + Station G3 LoRa mesh running. |
+| **4a — Off-Grid DC WAN + LoRa** | On battery AND `soc < 15%` AND `wan_status == OutageFiberActive` AND `soc >= wan_min_soc_pct` | `soc >= 25%` + sustained solar PV > 100W (to T3), OR fiber dead / `soc < wan_min_soc_pct` (to T4b) | Gracefully sleep `mac-mini-m4`; shed Bluetti AC inverter (if `allow_output_switching = true`); keep **12V DC rail ON** feeding Fiber ONT + C4000XG + `hrpc-rpi-os` + Station G3 directly (~18–30W DC total, bypassing AC inverter tare loss!). |
+| **4b — Pure Survival Beacon** | On battery AND (`wan_status == OutageFiberDead` OR `soc < wan_min_soc_pct`) | Fiber recovered on re-probe (with `soc >= wan_min_soc_pct + hysteresis`) OR `soc >= 25%` + solar PV > 100W | Shed WAN DC branch if a per-channel relay is installed (never cut a shared `self_powered_rail`); run **only** `hrpc-rpi-os` + Station G3 (< 5W DC, days of runtime), emitting periodic LoRa `EnergyAlert` beacons and re-probing fiber periodically when SoC allows. |
 
 ### Coordinator Failover
 - Normally coordinated by an always-on low-draw node (`mac-mini-m4`).
-- If `mac-mini-m4` enters sleep/offline (Tier 4 or maintenance), `hrpc-rpi-os` (RPi 4/5 or Station G3 RPi Zero 2 W) automatically assumes policy coordination over BLE + LoRa.
+- If `mac-mini-m4` enters sleep/offline (Tier 4a/4b or maintenance), `hrpc-rpi-os` (RPi 4/5 or Station G3 RPi Zero 2 W) automatically assumes policy coordination and `WanHealthMonitor` duties over BLE + LoRa.
+
+---
+
+## 3.5 Off-Grid WAN / Fiber Backup & 12V DC Load Routing
+
+Running the fiber modem (ONT) and router directly off the Bluetti Elite 300's regulated **12V / 30A (360W) XT90 DC output** completely bypasses the 120V AC inverter — eliminating ~15–25W of continuous inverter tare loss and extending pure-battery internet backup from hours to **multiple days** (~18–30W total DC draw on 3,014.4 Wh LiFePO4 with zero solar; indefinite with daytime PV).
+
+### Generic Abstractions (`DcLoadRouter` & `WanHealthMonitor`)
+```rust
+pub enum WanState {
+    GridUp,              // Grid present; WAN monitored passively
+    OutageFiberActive,   // Local grid down, upstream fiber reachable -> keep 12V WAN branch ON
+    OutageFiberDead,     // Local grid down, upstream fiber unreachable after grace + optional cycle
+}
+
+#[async_trait]
+pub trait DcLoadRouter: Send + Sync {
+    async fn read_branch(&self, channel_id: &str) -> Result<DcBranchTelemetry, EnergyError>; // V, A, W, on/off
+    async fn set_branch(&self, channel_id: &str, on: bool) -> Result<(), EnergyError>;
+    async fn cycle_branch(&self, channel_id: &str, off_ms: u64) -> Result<(), EnergyError>;
+}
+```
+- **Liveness Probing**: During local grid loss, `WanHealthMonitor` probes configured upstream endpoints (gateway / ISP hop / public DNS / Tailscale control or DERP IP) across `fiber_down_grace_secs` (default `180 s`). If unreachable and `allow_auto_power_cycle = true`, it attempts **one** clean DC power cycle of the ONT/router branch before declaring `OutageFiberDead`.
+- **Periodic Recovery Re-Probe**: In Tier 4b (when a per-channel relay exists and `soc >= wan_min_soc_pct + hysteresis_pct`), the coordinator briefly powers the WAN branch back on every `reprobe_interval_secs` (default `1800 s`) to detect restored fiber service.
+
+### Reference 12V DC Wiring Profile (Bluetti Elite 300 → Fiber ONT + C4000XG)
+
+| Load | Verified Spec | Typical Draw | Inline Fuse | Connector / Polarity |
+| :--- | :--- | :---: | :---: | :--- |
+| **CenturyLink / Lumen C4000XG** | **12V DC, 4.0A max (48W rated)** | ~10–18W | **5A** blade | `DC5521` (5.5mm × 2.1mm), **center-positive** |
+| **Fiber ONT (modem)** | **12V DC, ~1.5–2.5A** (verify label) | ~5–12W | **3A** blade | Verify barrel size & polarity on unit label |
+| **B&Q Station G3** | **9V–19V DC5521** (≥ 25W; **≤ 19V max**) | ~1–4W | **5A** blade | `DC5521`, center-positive (12V direct OK for lower/mid PA tiers) |
+| **RPi (`hrpc-rpi-os`)** | 5V regulated via buck converter (from 12V) | ~1.5–5W | **3A** blade | 12V → 5V/3A–5A buck to USB-C / GPIO |
+
+#### Two Supported Physical Topologies
+1. **Topology A — Direct Fused 12V Bus (Zero Extra Electronics)**:
+   - Bluetti **12V/30A XT90** → **fused 12V distribution block** feeding C4000XG, Fiber ONT, Station G3, and RPi buck converter.
+   - Controlled solely at the Bluetti 12V rail level; `self_powered_rail = true` ensures HRPC **never** switches off the 12V rail powering itself, and simply reports `OutageFiberDead` via LoRa/UI if fiber drops.
+2. **Topology B — Smart Per-Channel 12V Switching (`hrpc-rpi-os` + GPIO/I2C)**:
+   - Adds per-branch MOSFET / latching relay channels (e.g., `wan_ont`, `wan_router`, `lora_pa`) + optional `INA219` / `INA226` I2C voltage/current sensors on the RPi.
+   - Lets HRPC measure exact per-device wattage, cleanly power-cycle a hung ONT/C4000XG without touching the RPi or Station G3, and shed the WAN branch independently in Tier 4b.
+
+> **Electrical Safety**: Always install **per-branch inline fuses** rated for each downstream wire/load when tapping a **30A XT90** DC bus. Verify barrel size and **center-positive polarity** with a multimeter before powering the C4000XG (`12V 4A DC5521`) or Fiber ONT. Never enable automated rail switching without setting `self_powered_rail = true` on any rail powering an active coordinator.
 
 ---
 
@@ -87,8 +131,10 @@ Hardware reference for the **Bluetti Elite 300** portable LiFePO4 power station:
 | Method | Access | Description |
 | :--- | :--- | :--- |
 | `energy.status` | Read | Latest normalized `EnergySnapshot`, active policy tier, time in tier, transport health |
+| `energy.wan_status` | Read | Current `WanState` (`GridUp` / `OutageFiberActive` / `OutageFiberDead`), probe RTTs, branch wattage |
 | `energy.policy` | Read/Write | Inspect or temporarily override policy thresholds / pin tier (with optional TTL) |
-| `energy.set_output` | Write (guarded) | Toggle AC/DC output rail (blocked unless `allow_output_switching = true`) |
+| `energy.set_output` | Write (guarded) | Toggle AC/DC output rail (blocked unless `allow_output_switching = true` and not `self_powered_rail`) |
+| `energy.cycle_load` | Write (guarded) | Cleanly power-cycle a named DC load branch (e.g., `wan_ont`, `wan_router`) via `DcLoadRouter` |
 | `energy.set_charge_mode` | Write (guarded) | Set charging profile (`silent` / `standard` / `turbo`) |
 | `energy.stream` | Stream | Live telemetry & tier-transition event stream for web UI, OLED mirror, and peer subscribers |
 
@@ -114,6 +160,18 @@ tier2_min_soc_pct = 40.0
 tier3_min_soc_pct = 15.0
 hysteresis_pct = 5.0
 dwell_secs = 120
+
+[modules.energy.wan_backup]
+enabled = true
+rail = "dc_12v"                  # Bluetti Elite 300 12V/30A XT90 regulated rail
+channel_id = "wan_bundle"        # Optional smart-relay channel (Topology B)
+self_powered_rail = true         # Safety interlock: never cut the 12V rail powering this node
+probe_targets = ["1.1.1.1", "8.8.8.8"]
+fiber_down_grace_secs = 180
+reprobe_interval_secs = 1800
+wan_min_soc_pct = 10.0
+allow_auto_power_cycle = false
+allow_auto_shed = false
 ```
 
 ---

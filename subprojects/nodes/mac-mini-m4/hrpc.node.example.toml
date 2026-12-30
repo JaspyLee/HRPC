@@ -73,6 +73,18 @@ tier3_min_soc_pct = 15.0
 hysteresis_pct = 5.0
 dwell_secs = 120
 
+[modules.energy.wan_backup]
+enabled = true
+rail = "dc_12v"                  # Bluetti Elite 300 12V/30A XT90 rail (Fiber ONT + C4000XG)
+channel_id = "wan_bundle"
+self_powered_rail = false        # Mac Mini M4 runs on AC; DC WAN stays on even after AC inverter sheds
+probe_targets = ["1.1.1.1", "8.8.8.8"]
+fiber_down_grace_secs = 180
+reprobe_interval_secs = 1800
+wan_min_soc_pct = 10.0
+allow_auto_power_cycle = false
+allow_auto_shed = false
+
 [modules.lora_mesh]
 enabled = false # Enable if Station G3 is connected via USB-C/TCP/BLE to this Mac
 provider = "bq_station_g3"

@@ -65,6 +65,18 @@ allow_output_switching = false
 # Fails over automatically to coordinator role when primary hub (e.g. Mac Mini M4) sleeps
 policy_coordinator = false
 
+[modules.energy.wan_backup]
+enabled = true
+rail = "dc_12v"
+channel_id = "wan_bundle"        # Fiber ONT + C4000XG (12V 4A DC5521) branch
+self_powered_rail = true         # Safety interlock: never cut the 12V rail powering this RPi
+probe_targets = ["1.1.1.1", "8.8.8.8"]
+fiber_down_grace_secs = 180
+reprobe_interval_secs = 1800
+wan_min_soc_pct = 10.0
+allow_auto_power_cycle = false
+allow_auto_shed = false
+
 [modules.ops]
 enabled = true
 allow_service_control = true

@@ -174,3 +174,17 @@ tier2_min_soc_pct = 40.0
 tier3_min_soc_pct = 15.0
 hysteresis_pct = 5.0
 dwell_secs = 120
+
+[modules.energy.wan_backup]
+enabled = false
+# DC rail feeding fiber ONT + router (bypasses AC inverter tare loss)
+rail = "dc_12v"
+channel_id = "wan_bundle"
+# Safety interlock: never cut the rail powering this node
+self_powered_rail = true
+probe_targets = ["1.1.1.1", "8.8.8.8"]
+fiber_down_grace_secs = 180
+reprobe_interval_secs = 1800
+wan_min_soc_pct = 10.0
+allow_auto_power_cycle = false
+allow_auto_shed = false

@@ -75,3 +75,5 @@ Runners working on `hrpc-mod-lora-mesh`, `hrpc-mod-energy`, or `subprojects/hrpc
    - `allow_output_switching` defaults to **`false`**. Remote AC/DC rail shutoff must be explicitly opted into by the operator.
    - All automated tier transitions MUST enforce **hysteresis** (default `+5% SoC`) and **dwell timers** (default `120 s`) so passing clouds or brief spikes never thrash PCs or inverters.
    - Tier 4 AC shutoff requires prior graceful-suspend confirmation (or explicit timeout override) from dependent desktop peers so vaults and filesystems never experience abrupt power loss.
+   - **Anti-brick `self_powered_rail` interlock**: A coordinator node MUST NEVER switch off the DC/AC rail powering itself (enforce `self_powered_rail = true` whenever the host shares a Bluetti 12V DC bus).
+   - **12V DC distribution safety**: Any tap off the Bluetti Elite 300 **12V/30A XT90** rail (e.g., to Fiber ONT, C4000XG `12V 4A DC5521`, Station G3, or RPi buck converter) MUST use **per-branch inline fuses** sized to the wire/load and verified barrel polarity (**center-positive** for C4000XG) before energizing.
