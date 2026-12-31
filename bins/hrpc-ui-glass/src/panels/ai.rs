@@ -156,7 +156,7 @@ impl AiPanel {
                 }
             });
             ui.secondary(
-                "Local Library, Smart Sorter, and CivitAI Browser & Downloads share one unified interface.",
+                "Local Library, Outputs Gallery, Smart Sorter, CivitAI Updates & ComfyUI Updater share one unified interface.",
             );
             ui.caption(&format!("Models Dir: {models_dir}"));
 
@@ -164,11 +164,17 @@ impl AiPanel {
                 if ui.prominent_button("Open Model Studio ↗").clicked() {
                     let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "local"));
                 }
+                if ui.button("Outputs Gallery ↗").clicked() {
+                    let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "images"));
+                }
                 if ui.button("Smart Sorter ↗").clicked() {
                     let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "sorter"));
                 }
                 if ui.button("CivitAI Browser ↗").clicked() {
                     let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "civitai"));
+                }
+                if ui.button("ComfyUI Updater ↗").clicked() {
+                    let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "comfy"));
                 }
                 if ui.button("Quick Audit").clicked() {
                     ctx.client.call_rpc(

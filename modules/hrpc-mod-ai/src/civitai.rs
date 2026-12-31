@@ -343,6 +343,8 @@ pub struct DownloadParams {
     pub tags: Vec<String>,
     #[serde(default)]
     pub nsfw: bool,
+    #[serde(default)]
+    pub replace_old_rel: Option<String>,
 }
 
 pub fn spawn_download(
@@ -469,6 +471,14 @@ pub fn spawn_download(
                 j.error = Some(format!("rename: {e}"));
             }
             return;
+        }
+
+        if let Some(old_rel) = params.replace_old_rel.as_deref() {
+            if let Ok(old_abs) = models::resolve_safe_path(Path::new(&models_dir), old_rel)
+                && old_abs != final_path
+            {
+                let _ = models::delete_model_bundle(&models_dir, old_rel);
+            }
         }
 
         // Write .cm-info.json sidecar so local model catalog & Smart Sorter recognize it immediately.

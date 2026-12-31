@@ -165,6 +165,36 @@ async fn get_ai_preview(
     ([(header::CONTENT_TYPE, mime)], bytes).into_response()
 }
 
+async fn get_ai_image(
+    State(st): State<Arc<DaemonState>>,
+    Query(q): Query<PreviewQuery>,
+) -> Response {
+    let Ok(file_path) = st.ai_mod.resolve_image_file(&q.path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(bytes) = tokio::fs::read(&file_path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let ext = file_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "webp" => "image/webp",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => "image/png",
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=300"),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 async fn internal_health(State(st): State<Arc<DaemonState>>) -> Json<Value> {
     Json(json!({
         "ok": true,
@@ -288,6 +318,7 @@ async fn main() {
         .route("/hrpc/v1/modules/{id}/toggle", post(post_toggle_module))
         .route("/hrpc/v1/call", post(post_call))
         .route("/hrpc/v1/ai/preview", get(get_ai_preview))
+        .route("/hrpc/v1/ai/image", get(get_ai_image))
         .route("/internal/health", get(internal_health))
         .route("/internal/assume_active", post(internal_assume_active))
         .route("/internal/yield_exclusive", post(internal_yield_exclusive))
