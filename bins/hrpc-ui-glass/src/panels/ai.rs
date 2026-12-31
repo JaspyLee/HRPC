@@ -244,7 +244,7 @@ impl GlassPanel for AiPanel {
     }
 
     fn title(&self) -> &'static str {
-        "AI"
+        "CUI"
     }
 
     fn icon(&self) -> Icon {
@@ -297,7 +297,7 @@ impl GlassPanel for AiPanel {
 
         let host_target = render_service_host_strip(
             ui,
-            "AI Compute Host",
+            "CUI Host",
             &hosts,
             &mut self.selected_host,
         )

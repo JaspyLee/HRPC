@@ -138,7 +138,7 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
         "ai" => ModuleOverview {
             summary: "Generic ComfyUI lifecycle supervisor, local model catalog, deterministic Smart Sorter, PNG metadata Outputs Gallery, CivitAI browser/update tracker, and whole/component updater supporting zero-copy slot-in directories.",
             lifecycle: "Supervises ComfyUI and downloads independently so active model files, venvs, and custom nodes remain untouched on disk during HRPC upgrades.",
-            surface_hint: "Provides the AI tab and deep links into the unified Model Studio web interface.",
+            surface_hint: "Provides the CUI tab and deep links into the unified Model Studio web interface.",
         },
         "lmrunner" => ModuleOverview {
             summary: "Cross-platform zero-copy local LLM runner wrapping existing GGUF/llama-server backends with live token/s and KV telemetry, VRAM fit gating, dynamic openai_compat mesh advertisement, and eco fallback routing to peer nodes.",
