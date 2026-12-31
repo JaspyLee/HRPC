@@ -100,8 +100,9 @@ impl PlatformHost {
                     let work_h = (work.bottom - work.top).max(320);
                     let win_w = (win.right - win.left).min(work_w - 24);
                     let win_h = (win.bottom - win.top).min(work_h - 24);
-                    let x = work.left + (work_w - win_w) / 2;
-                    let y = work.top + (work_h - win_h) / 2;
+                    let margin = 12;
+                    let x = (work.right - win_w - margin).max(work.left);
+                    let y = (work.bottom - win_h - margin).max(work.top);
                     let _ = SetWindowPos(
                         hwnd,
                         None,
