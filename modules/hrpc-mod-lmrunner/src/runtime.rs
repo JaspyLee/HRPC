@@ -334,35 +334,53 @@ pub fn spawn_detached_cmd(
     if let Some(parent) = log_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir logs: {e}"))?;
     }
-    let out_file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .map_err(|e| format!("open log: {e}"))?;
-    let err_file = out_file.try_clone().map_err(|e| format!("clone log: {e}"))?;
 
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(out_file))
-        .stderr(Stdio::from(err_file));
-    if let Some(dir) = cwd
-        && dir.is_dir()
-    {
-        cmd.current_dir(dir);
-    }
+    let make_cmd = |log_path: &Path| -> Result<Command, String> {
+        let out_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)
+            .map_err(|e| format!("open log: {e}"))?;
+        let err_file = out_file.try_clone().map_err(|e| format!("clone log: {e}"))?;
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(out_file))
+            .stderr(Stdio::from(err_file));
+        if let Some(dir) = cwd
+            && dir.is_dir()
+        {
+            cmd.current_dir(dir);
+        }
+        Ok(cmd)
+    };
 
     #[cfg(target_os = "windows")]
-    {
+    let child = {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+        let mut cmd = make_cmd(&log_path)?;
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-    }
+        match cmd.spawn() {
+            Ok(ch) => ch,
+            // Task Scheduler Job Objects commonly disallow breakaway (os error 5 / ERROR_ACCESS_DENIED).
+            Err(_) => {
+                let mut retry = make_cmd(&log_path)?;
+                retry.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+                retry
+                    .spawn()
+                    .map_err(|e| format!("spawn detached {runner_id}: {e}"))?
+            }
+        }
+    };
+
     #[cfg(unix)]
-    {
+    let child = {
         use std::os::unix::process::CommandExt;
+        let mut cmd = make_cmd(&log_path)?;
         unsafe {
             cmd.pre_exec(|| {
                 unsafe extern "C" {
@@ -372,11 +390,10 @@ pub fn spawn_detached_cmd(
                 Ok(())
             });
         }
-    }
+        cmd.spawn()
+            .map_err(|e| format!("spawn detached {runner_id}: {e}"))?
+    };
 
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("spawn detached {runner_id}: {e}"))?;
     let wl = ActiveWorkload {
         runner_id: runner_id.to_string(),
         pid: child.id(),
