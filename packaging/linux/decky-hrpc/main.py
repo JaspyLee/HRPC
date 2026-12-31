@@ -21,16 +21,13 @@ except ImportError:
     decky = _FallbackDecky()  # type: ignore
 
 HRPC_CALL_URL = "http://127.0.0.1:7472/hrpc/v1/call"
+HRPC_EDGE_SWAP_URL = "http://127.0.0.1:7472/edge/v1/swap"
 
 
-def _hrpc_call(method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 4.0) -> Dict[str, Any]:
-    body = json.dumps({
-        "target": "local",
-        "method": method,
-        "params": params or {},
-    }).encode("utf-8")
+def _hrpc_post(url: str, payload: Dict[str, Any], timeout: float = 4.0) -> Dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
-        HRPC_CALL_URL,
+        url,
         data=body,
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -40,6 +37,18 @@ def _hrpc_call(method: str, params: Optional[Dict[str, Any]] = None, timeout: fl
             return json.loads(resp.read().decode("utf-8", errors="replace"))
     except Exception as e:
         return {"ok": False, "error": f"HRPC unreachable: {e}"}
+
+
+def _hrpc_call(method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 4.0) -> Dict[str, Any]:
+    return _hrpc_post(
+        HRPC_CALL_URL,
+        {
+            "target": "local",
+            "method": method,
+            "params": params or {},
+        },
+        timeout=timeout,
+    )
 
 
 class Plugin:
@@ -122,3 +131,12 @@ class Plugin:
 
     async def switch_to_desktop(self) -> Dict[str, Any]:
         return _hrpc_call("av.switch_to_desktop")
+
+    async def get_bazzite_status(self) -> Dict[str, Any]:
+        return _hrpc_call("ops.bazzite_status")
+
+    async def suspend(self) -> Dict[str, Any]:
+        return _hrpc_call("ops.suspend")
+
+    async def hot_swap_slot(self) -> Dict[str, Any]:
+        return _hrpc_post(HRPC_EDGE_SWAP_URL, {}, timeout=15.0)

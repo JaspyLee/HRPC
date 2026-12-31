@@ -1,0 +1,16 @@
+[Unit]
+Description=HRPC Native Linux System Tray & Bazzite/KDE Synthesizer
+PartOf=graphical-session.target
+After=graphical-session.target hrpc-edge.service
+Wants=hrpc-edge.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/hrpc-tray
+Restart=on-failure
+RestartSec=3
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+NoNewPrivileges=true
+
+[Install]
+WantedBy=graphical-session.target

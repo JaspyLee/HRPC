@@ -433,6 +433,31 @@ impl HrpcModule for LinuxTuningModule {
     }
 }
 
+fn bazzite_status_json() -> Value {
+    let info = hrpc_hal::bazzite::detect_env();
+    json!({
+        "os_id": info.os_id,
+        "pretty_name": info.pretty_name,
+        "variant_id": info.variant_id,
+        "image_id": info.image_id,
+        "ostree_version": info.ostree_version,
+        "is_bazzite": info.is_bazzite,
+        "is_steamos": info.is_steamos,
+        "is_immutable": info.is_immutable,
+        "session_kind": info.session_kind.as_str(),
+        "session_label": info.session_kind.display_label(),
+        "in_gamescope": info.in_gamescope,
+        "has_session_switch": info.has_session_switch,
+        "can_switch_to_gamemode": info.can_switch_to_gamemode,
+        "can_switch_to_desktop": info.can_switch_to_desktop,
+        "has_ujust": info.has_ujust,
+        "has_rpm_ostree": info.has_rpm_ostree,
+        "has_bootc": info.has_bootc,
+        "can_suspend": info.can_suspend,
+        "pending_update": info.pending_update,
+    })
+}
+
 struct LinuxOpsModule {
     hub: Arc<LinuxHub>,
     running: AtomicBool,
@@ -446,13 +471,19 @@ impl HrpcModule for LinuxOpsModule {
             name: "System Services & WoL".into(),
             category: "OS / Maintenance".into(),
             version: "0.1.0".into(),
-            description: "Generic Linux systemd status, Wake-on-LAN readiness probe, and lightweight node logs.".into(),
+            description: "Generic Linux systemd status, Bazzite/SteamOS session awareness, Wake-on-LAN readiness probe, suspend coordination, and lightweight node logs.".into(),
             exclusive_hardware: false,
         }
     }
 
     fn capabilities(&self) -> Vec<String> {
-        vec!["os_services".into(), "wol_target".into(), "logs".into()]
+        vec![
+            "os_services".into(),
+            "wol_target".into(),
+            "bazzite_system".into(),
+            "power_suspend".into(),
+            "logs".into(),
+        ]
     }
 
     fn state(&self) -> ModuleState {
@@ -506,7 +537,31 @@ impl HrpcModule for LinuxOpsModule {
                         }
                     ],
                     "wol": probe_wol_status(),
+                    "bazzite": bazzite_status_json(),
                 }))
+            }
+            "ops.bazzite_status" => Ok(bazzite_status_json()),
+            "ops.prepare_sleep" => {
+                self.hub.thermal.revert_experimental_smm_to_auto();
+                self.hub
+                    .log("PrepareForSleep: reverted experimental SMM fan to BIOS auto (if active)");
+                Ok(json!({ "ok": true, "reverted_smm": true }))
+            }
+            "ops.suspend" => {
+                if !hrpc_hal::bazzite::can_suspend() {
+                    return Err("system suspend is not supported on this host".into());
+                }
+                self.hub.thermal.revert_experimental_smm_to_auto();
+                self.hub
+                    .log("System suspend requested via HRPC (WoL ready)");
+                let hub = Arc::clone(&self.hub);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(350));
+                    if let Err(e) = hrpc_hal::bazzite::trigger_system_suspend() {
+                        hub.log(format!("System suspend failed: {e}"));
+                    }
+                });
+                Ok(json!({ "ok": true, "action": "suspending" }))
             }
             "ops.wol_status" => Ok(probe_wol_status()),
             "ops.updates" => Ok(json!({

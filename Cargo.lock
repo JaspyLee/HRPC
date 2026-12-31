@@ -1847,14 +1847,17 @@ dependencies = [
 name = "hrpc-tray"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "hrpc-hal",
  "hrpc-proto",
  "muda",
  "parking_lot",
  "reqwest",
  "serde_json",
+ "tokio",
  "tray-icon",
  "windows",
+ "zbus",
 ]
 
 [[package]]
@@ -4171,6 +4174,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-link 0.101.0",
 ]
 
@@ -5342,6 +5346,7 @@ dependencies = [
  "rustix 1.1.7",
  "serde",
  "serde_repr",
+ "tokio",
  "tracing",
  "uds_windows",
  "uuid",

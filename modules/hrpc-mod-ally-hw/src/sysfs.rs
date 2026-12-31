@@ -1038,66 +1038,15 @@ pub fn is_external_display_connected() -> (bool, Vec<String>) {
 }
 
 pub fn is_gamescope_session() -> bool {
-    if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
-        || std::env::var_os("STEAM_GAMEPADUI").is_some()
-    {
-        return true;
-    }
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        if let Some(comm) = read_trimmed(&entry.path().join("comm")) {
-            let l = comm.to_ascii_lowercase();
-            if l == "gamescope-session" || l == "gamescope-wl" {
-                return true;
-            }
-        }
-    }
-    false
+    hrpc_hal::bazzite::is_gamescope_session()
 }
 
 pub fn switch_session_to_desktop(session: &str) -> Result<String, String> {
-    let sess = if session.trim().is_empty() {
-        "plasma.desktop"
-    } else {
-        session.trim()
-    };
-    if let Ok(out) = Command::new("steamosctl")
-        .args(["switch-to-desktop-mode", sess])
-        .output()
-        && out.status.success()
-    {
-        return Ok(format!("switched to {sess} via steamosctl"));
-    }
-    let out = Command::new("steamos-session-select")
-        .arg("plasma")
-        .output()
-        .map_err(|e| format!("steamos-session-select: {e}"))?;
-    if out.status.success() {
-        Ok("switched to plasma via steamos-session-select".into())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    hrpc_hal::bazzite::switch_session_to_desktop(session)
 }
 
 pub fn switch_session_to_gamemode() -> Result<String, String> {
-    if let Ok(out) = Command::new("steamosctl")
-        .arg("switch-to-game-mode")
-        .output()
-        && out.status.success()
-    {
-        return Ok("switched to gamescope via steamosctl".into());
-    }
-    let out = Command::new("steamos-session-select")
-        .arg("gamescope")
-        .output()
-        .map_err(|e| format!("steamos-session-select: {e}"))?;
-    if out.status.success() {
-        Ok("switched to gamescope via steamos-session-select".into())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    hrpc_hal::bazzite::switch_session_to_gamemode()
 }
 
 pub fn parse_bluetoothctl_devices(raw: &str) -> Vec<(String, String)> {

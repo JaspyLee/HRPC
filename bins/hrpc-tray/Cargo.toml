@@ -7,11 +7,18 @@ license.workspace = true
 [dependencies]
 hrpc-proto.workspace = true
 hrpc-hal.workspace = true
-tray-icon.workspace = true
-muda.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 parking_lot.workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon.workspace = true
+muda.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", features = ["tokio"] }
+tokio.workspace = true
+futures-util.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

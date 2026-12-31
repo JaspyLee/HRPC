@@ -4,15 +4,24 @@
 //! Survives live Slot A <-> Slot B daemon upgrades without closing or dropping responsiveness.
 
 mod icon;
+#[cfg(target_os = "linux")]
+mod linux_sni;
 
 use hrpc_proto::{EdgeStatus, ModuleStatus, PeerInfo};
+#[cfg(not(target_os = "linux"))]
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+#[cfg(not(target_os = "linux"))]
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+#[cfg(not(target_os = "linux"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_os = "linux"))]
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_os = "linux"))]
+use std::time::Instant;
+#[cfg(not(target_os = "linux"))]
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 const BASE_URL: &str = "http://127.0.0.1:7472";
@@ -33,21 +42,45 @@ const MODULE_ITEMS: &[(&str, &str)] = &[
 ];
 
 #[derive(Default, Clone)]
-struct TraySnapshot {
-    online: bool,
-    status_line: String,
-    comfy_line: String,
-    lm_line: String,
-    bridge_url: String,
-    vram_gb: u64,
-    controllers_line: String,
-    peers_line: String,
-    has_tv_wake: bool,
-    has_panel_power_off: bool,
-    module_enabled: HashMap<String, bool>,
+pub(crate) struct TraySnapshot {
+    pub(crate) online: bool,
+    pub(crate) active_slot: String,
+    pub(crate) status_line: String,
+    pub(crate) active_mode: String,
+    pub(crate) thermal_summary: Option<String>,
+    pub(crate) battery_pct: Option<u64>,
+    pub(crate) charge_limit_pct: Option<u64>,
+    pub(crate) full_charge_once: bool,
+    pub(crate) tdp_w: Option<u64>,
+    pub(crate) comfy_line: String,
+    pub(crate) lm_line: String,
+    pub(crate) bridge_url: String,
+    pub(crate) vram_gb: u64,
+    pub(crate) controllers_line: String,
+    pub(crate) peers_line: String,
+    pub(crate) online_peer_names: Vec<String>,
+    pub(crate) has_tv_wake: bool,
+    pub(crate) has_panel_power_off: bool,
+    pub(crate) has_av_hz: bool,
+    pub(crate) has_dock_watcher: bool,
+    pub(crate) dock_auto_desktop: Option<bool>,
+    pub(crate) dock_connected: bool,
+    pub(crate) bazzite_label: Option<String>,
+    pub(crate) session_kind: String,
+    pub(crate) in_gamescope: bool,
+    pub(crate) can_switch_to_gamemode: bool,
+    pub(crate) can_switch_to_desktop: bool,
+    pub(crate) can_suspend: bool,
+    pub(crate) pending_update: Option<String>,
+    pub(crate) wol_ready: bool,
+    pub(crate) module_enabled: HashMap<String, bool>,
 }
 
-fn call_rpc(client: &reqwest::blocking::Client, method: &str, params: Value) -> Option<Value> {
+pub(crate) fn call_rpc(
+    client: &reqwest::blocking::Client,
+    method: &str,
+    params: Value,
+) -> Option<Value> {
     let url = format!("{BASE_URL}/hrpc/v1/call");
     let resp = client
         .post(url)
@@ -62,7 +95,7 @@ fn call_rpc(client: &reqwest::blocking::Client, method: &str, params: Value) -> 
     }
 }
 
-fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
+pub(crate) fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
     let edge = client
         .get(format!("{BASE_URL}/edge/v1/status"))
         .send()
@@ -71,24 +104,46 @@ fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
     let Some(edge) = edge else {
         return TraySnapshot {
             online: false,
+            active_slot: String::new(),
             status_line: "HRPC Edge: Offline".into(),
+            active_mode: String::new(),
+            thermal_summary: None,
+            battery_pct: None,
+            charge_limit_pct: None,
+            full_charge_once: false,
+            tdp_w: None,
             comfy_line: "ComfyUI: —".into(),
             lm_line: "LM-Runner: —".into(),
             bridge_url: "http://127.0.0.1:8089/".into(),
             vram_gb: 96,
             controllers_line: "Controllers: —".into(),
             peers_line: "Fleet Peers: —".into(),
+            online_peer_names: Vec::new(),
             has_tv_wake: false,
             has_panel_power_off: false,
+            has_av_hz: false,
+            has_dock_watcher: false,
+            dock_auto_desktop: None,
+            dock_connected: false,
+            bazzite_label: None,
+            session_kind: String::new(),
+            in_gamescope: false,
+            can_switch_to_gamemode: false,
+            can_switch_to_desktop: false,
+            can_suspend: false,
+            pending_update: None,
+            wol_ready: false,
             module_enabled: HashMap::new(),
         };
     };
 
+    let active_slot = edge.active_slot.as_str().to_uppercase();
     let rss_mb = edge.total_rss_bytes as f64 / 1_048_576.0;
     let mut cpu_s = "—".to_string();
     let mut gpu_s = "—".to_string();
     let mut wall_s = "—".to_string();
     let mut bat_s = String::new();
+    let mut battery_pct = None;
 
     if let Some(t) = call_rpc(client, "telemetry.snapshot", json!({})) {
         if let Some(ct) = t.pointer("/cpu/temp_c").and_then(|v| v.as_f64()) {
@@ -98,6 +153,7 @@ fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
             gpu_s = format!("{gt:.0}°C");
         }
         if let Some(pct) = t.pointer("/battery/percent").and_then(|v| v.as_u64()) {
+            battery_pct = Some(pct);
             bat_s = format!(" • Bat {pct}%");
         }
     }
@@ -119,71 +175,216 @@ fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
     let has_panel_power_off = modules
         .iter()
         .any(|m| m.enabled && m.capabilities.iter().any(|c| c == "panel_power_off"));
+    let has_av_hz = modules
+        .iter()
+        .any(|m| m.enabled && m.capabilities.iter().any(|c| c == "display_hz"));
+    let has_dock_watcher = modules
+        .iter()
+        .any(|m| m.enabled && m.capabilities.iter().any(|c| c == "dock_desktop_watcher"));
+    let tuning_enabled = modules.iter().any(|m| m.id == "tuning" && m.enabled);
+    let av_enabled = modules.iter().any(|m| m.id == "av" && m.enabled);
+    let ops_enabled = modules.iter().any(|m| m.id == "ops" && m.enabled);
+    let ai_enabled = modules.iter().any(|m| m.id == "ai" && m.enabled);
+    let lm_enabled = modules.iter().any(|m| m.id == "lmrunner" && m.enabled);
+    let periph_enabled = modules.iter().any(|m| m.id == "peripherals" && m.enabled);
     let module_enabled: HashMap<String, bool> =
         modules.into_iter().map(|m| (m.id, m.enabled)).collect();
 
-    let (lm_line, bridge_url, vram_gb) = match call_rpc(client, "lmrunner.status", json!({})) {
-        Some(lm) => {
-            let runner = lm
-                .get("active_runner")
+    let mut active_mode = String::new();
+    let mut thermal_summary = None;
+    let mut charge_limit_pct = None;
+    let mut full_charge_once = false;
+    let mut tdp_w = None;
+    if tuning_enabled && let Some(tu) = call_rpc(client, "tuning.status", json!({})) {
+        active_mode = tu
+            .get("active_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        charge_limit_pct = tu.get("charge_limit_pct").and_then(|v| v.as_u64());
+        full_charge_once = tu
+            .get("full_charge_once")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        tdp_w = tu
+            .pointer("/profile/spl_w")
+            .and_then(|v| v.as_u64())
+            .or_else(|| tu.pointer("/tdp/spl_w").and_then(|v| v.as_u64()));
+        if let Some(th) = tu.get("thermal") {
+            let mut parts = Vec::new();
+            if let Some(pl1) = th.pointer("/rapl/pl1_w").and_then(|v| v.as_f64()) {
+                parts.push(format!("PL1 {pl1:.0}W"));
+            }
+            if let Some(tcc) = th.pointer("/tcc/max_temp_c").and_then(|v| v.as_u64()) {
+                parts.push(format!("TCC {tcc}°C"));
+            }
+            if !parts.is_empty() {
+                thermal_summary = Some(parts.join(" • "));
+            }
+        }
+    }
+
+    let mut dock_auto_desktop = None;
+    let mut dock_connected = false;
+    if av_enabled && let Some(av) = call_rpc(client, "av.status", json!({})) {
+        dock_auto_desktop = av
+            .pointer("/dock_desktop/enabled")
+            .and_then(|v| v.as_bool());
+        dock_connected = av
+            .get("dock_connected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    }
+
+    let mut bazzite_label = None;
+    let mut session_kind = String::new();
+    let mut in_gamescope = false;
+    let mut can_switch_to_gamemode = false;
+    let mut can_switch_to_desktop = false;
+    let mut can_suspend = false;
+    let mut pending_update = None;
+    let mut wol_ready = false;
+    if ops_enabled && let Some(op) = call_rpc(client, "ops.status", json!({})) {
+        if let Some(ifaces) = op.pointer("/wol/interfaces").and_then(|v| v.as_array()) {
+            wol_ready = ifaces.iter().any(|iface| {
+                iface
+                    .get("nm_wol")
+                    .and_then(|v| v.as_str())
+                    .map(|m| m.contains("magic"))
+                    .unwrap_or(false)
+            });
+        }
+        if let Some(bz) = op.get("bazzite") {
+            let pretty = bz
+                .get("pretty_name")
                 .and_then(|v| v.as_str())
-                .unwrap_or("idle");
-            let br_up = lm
-                .get("bridge_online")
+                .unwrap_or("Linux");
+            let ostree = bz
+                .get("ostree_version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let s_label = bz
+                .get("session_label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let os_part = if !ostree.is_empty() {
+                let short = ostree.split('.').next().unwrap_or(ostree);
+                format!("{pretty} {short}")
+            } else {
+                pretty.to_string()
+            };
+            bazzite_label = Some(if s_label.is_empty() {
+                os_part
+            } else {
+                format!("{os_part} • {s_label}")
+            });
+            session_kind = bz
+                .get("session_kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            in_gamescope = bz
+                .get("in_gamescope")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let br_url = lm
-                .get("bridge_url")
+            can_switch_to_gamemode = bz
+                .get("can_switch_to_gamemode")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            can_switch_to_desktop = bz
+                .get("can_switch_to_desktop")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            can_suspend = bz
+                .get("can_suspend")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            pending_update = bz
+                .get("pending_update")
                 .and_then(|v| v.as_str())
-                .unwrap_or("http://127.0.0.1:8089/")
-                .to_string();
-            let vgb = lm
-                .get("vram_mode_gb")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(96);
-            (
-                format!(
-                    "LM-Runner: {runner} • Bridge {} • {vgb} GB",
-                    if br_up { "UP" } else { "OFF" }
-                ),
-                br_url,
-                vgb,
-            )
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
         }
-        None => (
+    }
+
+    let (lm_line, bridge_url, vram_gb) = if lm_enabled {
+        match call_rpc(client, "lmrunner.status", json!({})) {
+            Some(lm) => {
+                let runner = lm
+                    .get("active_runner")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("idle");
+                let br_up = lm
+                    .get("bridge_online")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let br_url = lm
+                    .get("bridge_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("http://127.0.0.1:8089/")
+                    .to_string();
+                let vgb = lm
+                    .get("vram_mode_gb")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(96);
+                (
+                    format!(
+                        "LM-Runner: {runner} • Bridge {} • {vgb} GB",
+                        if br_up { "UP" } else { "OFF" }
+                    ),
+                    br_url,
+                    vgb,
+                )
+            }
+            None => (
+                "LM-Runner: Unavailable".into(),
+                "http://127.0.0.1:8089/".into(),
+                96,
+            ),
+        }
+    } else {
+        (
             "LM-Runner: Module Off".into(),
             "http://127.0.0.1:8089/".into(),
             96,
-        ),
+        )
     };
 
-    let comfy_line = match call_rpc(client, "ai.status", json!({})) {
-        Some(a) => {
-            let up = a
-                .get("comfy_running")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let n = a
-                .pointer("/comfy_slot/custom_nodes_count")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            if up {
-                format!("ComfyUI: Online ({n} custom nodes)")
-            } else {
-                format!("ComfyUI: Stopped ({n} custom nodes)")
+    let comfy_line = if ai_enabled {
+        match call_rpc(client, "ai.status", json!({})) {
+            Some(a) => {
+                let up = a
+                    .get("comfy_running")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let n = a
+                    .pointer("/comfy_slot/custom_nodes_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if up {
+                    format!("ComfyUI: Online ({n} custom nodes)")
+                } else {
+                    format!("ComfyUI: Stopped ({n} custom nodes)")
+                }
             }
+            None => "ComfyUI: Unavailable".into(),
         }
-        None => "ComfyUI: Module Off".into(),
+    } else {
+        "ComfyUI: Module Off".into()
     };
 
-    let controllers_line = match call_rpc(client, "peripherals.status", json!({})) {
-        Some(c) => {
-            let total = c.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
-            let bt = c.get("bt").and_then(|v| v.as_u64()).unwrap_or(0);
-            let usb = c.get("usb").and_then(|v| v.as_u64()).unwrap_or(0);
-            format!("Connected: {total}/8 (BT {bt}, USB {usb})")
+    let controllers_line = if periph_enabled {
+        match call_rpc(client, "peripherals.status", json!({})) {
+            Some(c) => {
+                let total = c.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+                let bt = c.get("bt").and_then(|v| v.as_u64()).unwrap_or(0);
+                let usb = c.get("usb").and_then(|v| v.as_u64()).unwrap_or(0);
+                format!("Connected: {total}/8 (BT {bt}, USB {usb})")
+            }
+            None => "Controllers: Unavailable".into(),
         }
-        None => "Controllers: Module Off".into(),
+    } else {
+        "Controllers: Module Off".into()
     };
 
     let peers: Vec<PeerInfo> = client
@@ -192,23 +393,46 @@ fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
         .ok()
         .and_then(|r| r.json().ok())
         .unwrap_or_default();
-    let online_peers = peers.iter().filter(|p| p.online).count();
-    let peers_line = format!("Fleet Peers: {online_peers}/{} online", peers.len());
+    let online_peer_names: Vec<String> = peers
+        .iter()
+        .filter(|p| p.online)
+        .map(|p| p.name.clone())
+        .collect();
+    let peers_line = format!("Fleet Peers: {}/{} online", online_peer_names.len(), peers.len());
 
     TraySnapshot {
         online: true,
         status_line: format!(
-            "CPU {cpu_s} • GPU {gpu_s}{bat_s} • Wall {wall_s} • Slot {} ({rss_mb:.1} MB)",
-            edge.active_slot.as_str().to_uppercase()
+            "CPU {cpu_s} • GPU {gpu_s}{bat_s} • Wall {wall_s} • Slot {active_slot} ({rss_mb:.1} MB)"
         ),
+        active_slot,
+        active_mode,
+        thermal_summary,
+        battery_pct,
+        charge_limit_pct,
+        full_charge_once,
+        tdp_w,
         comfy_line,
         lm_line,
         bridge_url,
         vram_gb,
         controllers_line,
         peers_line,
+        online_peer_names,
         has_tv_wake,
         has_panel_power_off,
+        has_av_hz,
+        has_dock_watcher,
+        dock_auto_desktop,
+        dock_connected,
+        bazzite_label,
+        session_kind,
+        in_gamescope,
+        can_switch_to_gamemode,
+        can_switch_to_desktop,
+        can_suspend,
+        pending_update,
+        wol_ready,
         module_enabled,
     }
 }
@@ -354,7 +578,7 @@ mod macos_app {
     }
 }
 
-fn spawn_action(method: &'static str, params: Value) {
+pub(crate) fn spawn_action(method: &'static str, params: Value) {
     std::thread::spawn(move || {
         if let Ok(client) = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(12))
@@ -365,7 +589,7 @@ fn spawn_action(method: &'static str, params: Value) {
     });
 }
 
-fn spawn_edge_post(path: &'static str) {
+pub(crate) fn spawn_edge_post(path: &'static str) {
     std::thread::spawn(move || {
         if let Ok(client) = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(25))
@@ -376,7 +600,7 @@ fn spawn_edge_post(path: &'static str) {
     });
 }
 
-fn spawn_toggle_module(id: String, enabled: bool) {
+pub(crate) fn spawn_toggle_module(id: String, enabled: bool) {
     std::thread::spawn(move || {
         if let Ok(client) = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(10))
@@ -390,7 +614,7 @@ fn spawn_toggle_module(id: String, enabled: bool) {
     });
 }
 
-fn toggle_native_glass_ui(tab: Option<&str>) {
+pub(crate) fn toggle_native_glass_ui(tab: Option<&str>) {
     #[cfg(target_os = "windows")]
     {
         use windows::core::PCWSTR;
@@ -437,6 +661,19 @@ fn toggle_native_glass_ui(tab: Option<&str>) {
             }
         }
     }
+    #[cfg(unix)]
+    if let Some(home) = std::env::var_os("HOME") {
+        let fallback = std::path::PathBuf::from(home).join(".local/bin").join(bin_name);
+        if fallback.exists() {
+            let mut cmd = std::process::Command::new(&fallback);
+            if let Some(t) = tab {
+                cmd.args(["--tab", t]);
+            }
+            if cmd.spawn().is_ok() {
+                return;
+            }
+        }
+    }
     let url = match tab {
         Some(t) => format!("{BASE_URL}/#{t}"),
         None => BASE_URL.to_string(),
@@ -448,6 +685,19 @@ fn main() {
     if !acquire_single_instance() {
         return;
     }
+
+    #[cfg(target_os = "linux")]
+    {
+        linux_sni::run_linux_tray();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        run_desktop_muda_tray();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_desktop_muda_tray() {
 
     #[cfg(target_os = "macos")]
     let ns_app = macos_app::init();

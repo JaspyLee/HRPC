@@ -1,5 +1,8 @@
 //! Cross-platform OS Hardware Abstraction helpers for Windows, Linux, and macOS.
 
+#[cfg(target_os = "linux")]
+pub mod bazzite;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

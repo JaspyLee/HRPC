@@ -1647,6 +1647,31 @@ pub fn register_linux_handheld_modules(
     // ------------------------------------------------------------------
     // 6. OpsModule (save-sync safety policy, sandbox checks & Decky snapshot)
     // ------------------------------------------------------------------
+    fn bazzite_status_json() -> Value {
+        let info = hrpc_hal::bazzite::detect_env();
+        json!({
+            "os_id": info.os_id,
+            "pretty_name": info.pretty_name,
+            "variant_id": info.variant_id,
+            "image_id": info.image_id,
+            "ostree_version": info.ostree_version,
+            "is_bazzite": info.is_bazzite,
+            "is_steamos": info.is_steamos,
+            "is_immutable": info.is_immutable,
+            "session_kind": info.session_kind.as_str(),
+            "session_label": info.session_kind.display_label(),
+            "in_gamescope": info.in_gamescope,
+            "has_session_switch": info.has_session_switch,
+            "can_switch_to_gamemode": info.can_switch_to_gamemode,
+            "can_switch_to_desktop": info.can_switch_to_desktop,
+            "has_ujust": info.has_ujust,
+            "has_rpm_ostree": info.has_rpm_ostree,
+            "has_bootc": info.has_bootc,
+            "can_suspend": info.can_suspend,
+            "pending_update": info.pending_update,
+        })
+    }
+
     struct AllyOpsModule {
         hub: Arc<HandheldHub>,
         running: AtomicBool,
@@ -1660,7 +1685,7 @@ pub fn register_linux_handheld_modules(
                 name: "Handheld Ops & Save Safety".into(),
                 category: "System / Safety".into(),
                 version: "0.2.0".into(),
-                description: "Client-only library policy audit, Flatpak/Steam Pressure-Vessel symlink safety checks, FreeDesktop Trash helper, and Decky QAM state.".into(),
+                description: "Client-only library policy audit, Bazzite/SteamOS session & suspend coordination, Flatpak/Steam Pressure-Vessel symlink safety checks, FreeDesktop Trash helper, and Decky QAM state.".into(),
                 exclusive_hardware: false,
             }
         }
@@ -1670,6 +1695,8 @@ pub fn register_linux_handheld_modules(
                 "library_policy_audit".into(),
                 "trash_delete".into(),
                 "decky_bridge".into(),
+                "bazzite_system".into(),
+                "power_suspend".into(),
             ]
         }
         fn state(&self) -> ModuleState {
@@ -1726,7 +1753,20 @@ pub fn register_linux_handheld_modules(
                         "snapshot_tool": self.hub.ops_snapshot_tool,
                         "detected_paths": detected_paths,
                         "steam_compat_mounts_set": std::env::var_os("STEAM_COMPAT_MOUNTS").is_some(),
+                        "bazzite": bazzite_status_json(),
                     }))
+                }
+                "ops.bazzite_status" => Ok(bazzite_status_json()),
+                "ops.prepare_sleep" => Ok(json!({ "ok": true, "reverted_smm": false })),
+                "ops.suspend" => {
+                    if !hrpc_hal::bazzite::can_suspend() {
+                        return Err("system suspend is not supported on this host".into());
+                    }
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_millis(350));
+                        let _ = hrpc_hal::bazzite::trigger_system_suspend();
+                    });
+                    Ok(json!({ "ok": true, "action": "suspending" }))
                 }
                 "ops.check_save_redirect" => {
                     let path = params
@@ -1761,6 +1801,7 @@ pub fn register_linux_handheld_modules(
                         "tuning": self.hub.tuning_status_json(),
                         "surfaces": self.hub.surfaces_status_json(),
                         "av": self.hub.av_status_json(conn, &outs),
+                        "bazzite": bazzite_status_json(),
                         "bt_devices": sysfs::list_bluetooth_connected()
                             .into_iter()
                             .map(|(mac, name)| json!({ "mac": mac, "name": name }))
