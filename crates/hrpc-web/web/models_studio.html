@@ -119,6 +119,9 @@ nav button.active{
   border:1px solid rgba(255,255,255,.1);font-family:ui-monospace,Consolas,monospace;font-size:12px;
   color:#cbd5e1;white-space:pre-wrap;
 }
+@media(max-width:768px){
+  input,select,textarea{font-size:16px}
+}
 .modal-bg{
   position:fixed;inset:0;background:rgba(3,6,14,.76);backdrop-filter:blur(10px);
   display:none;align-items:center;justify-content:center;padding:18px;z-index:60;
@@ -149,8 +152,11 @@ nav button.active{
       </div>
     </div>
     <div class="row">
-      <span class="pill ok" id="pill-target">Target: local</span>
+      <select id="target-sel" aria-label="AI Host" style="min-width:145px"></select>
       <span class="pill" id="pill-comfy">ComfyUI: —</span>
+      <a class="btn primary" id="btn-open-comfy" href="#" target="_blank" rel="noopener" style="display:none">Open ComfyUI ↗</a>
+      <button class="btn good" id="btn-launch-comfy">Launch ComfyUI</button>
+      <button class="btn danger" id="btn-stop-comfy" style="display:none">Stop ComfyUI</button>
       <span class="pill" id="pill-dls">Downloads: 0</span>
       <label class="row sub" style="gap:6px">Card Size
         <input type="range" id="card-size" min="175" max="340" step="5" value="225" />
@@ -323,6 +329,13 @@ nav button.active{
         <input id="civ-lookup" placeholder="Quick ID or SHA256/AutoV2 hash…" style="flex:1;min-width:180px" />
         <button class="btn" id="btn-civ-lookup">Lookup ID / Hash</button>
       </div>
+      <div class="row" style="border-top:1px solid rgba(255,255,255,.08);padding-top:8px">
+        <span class="pill warn" id="pill-civ-key">CivitAI Key: Checking…</span>
+        <input id="civ-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste CivitAI API key (required for downloads)…" style="flex:1;min-width:210px" />
+        <button class="btn good" id="btn-civ-key-save">Save Key</button>
+        <button class="btn danger" id="btn-civ-key-clear" style="display:none">Clear Key</button>
+        <a class="btn" href="https://civitai.com/user/account" target="_blank" rel="noopener">Get Key ↗</a>
+      </div>
     </div>
     <div class="grid-models" id="civ-grid"></div>
   </section>
@@ -429,8 +442,55 @@ nav button.active{
 <script>
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const TARGET = params.get('target') || 'local';
-$('pill-target').textContent = `Target: ${TARGET}`;
+let TARGET = params.get('target') || 'local';
+let AI_HOSTS = [];
+let currentActiveView = 'local';
+const toastedErrDownloads = new Set();
+
+function syncTargetUrl(){
+  const hash = location.hash || ('#' + currentActiveView);
+  const path = TARGET === 'local' ? '/models' : '/models?target=' + encodeURIComponent(TARGET);
+  history.replaceState(null, '', path + hash);
+}
+
+async function initAiHosts(){
+  const sel = $('target-sel');
+  const explicitTarget = params.get('target');
+  let localHasAi = false;
+  AI_HOSTS = [];
+  try{
+    const [m, peers] = await Promise.all([
+      fetch('/hrpc/v1/manifest').then(r => r.json()).catch(() => null),
+      fetch('/hrpc/v1/peers').then(r => r.json()).catch(() => []),
+    ]);
+    const localMods = Array.isArray(m?.modules) ? m.modules : [];
+    localHasAi = localMods.some(x => x.id === 'ai' && x.enabled);
+    if(localHasAi){
+      AI_HOSTS.push({ target: 'local', label: `${m?.hostname || 'Local'} (Local)` });
+    }
+    for(const p of (Array.isArray(peers) ? peers : [])){
+      if(!p?.online) continue;
+      const pMods = Array.isArray(p.modules) ? p.modules : [];
+      if(pMods.some(x => x.id === 'ai' && x.enabled)){
+        AI_HOSTS.push({ target: p.name, label: `${p.name} · Ext.` });
+      }
+    }
+  }catch{}
+
+  if(explicitTarget && !AI_HOSTS.some(h => h.target === explicitTarget)){
+    AI_HOSTS.unshift({ target: explicitTarget, label: `${explicitTarget} (Target)` });
+  }
+  if(AI_HOSTS.length === 0){
+    AI_HOSTS.push({ target: 'local', label: 'No online AI host' });
+  }
+
+  if(!explicitTarget && !localHasAi && AI_HOSTS.length > 0 && AI_HOSTS[0].target !== 'local'){
+    TARGET = AI_HOSTS[0].target;
+  }
+  sel.innerHTML = AI_HOSTS.map(h => `<option value="${esc(h.target)}">${esc(h.label)}</option>`).join('');
+  sel.value = TARGET;
+  syncTargetUrl();
+}
 
 function mediaUrl(u){
   if(!u || !TARGET || TARGET.toLowerCase() === 'local') return u;
@@ -499,6 +559,28 @@ async function loadMeta(){
     const cp = $('pill-comfy');
     cp.textContent = st.comfy_running ? 'ComfyUI: Online' : 'ComfyUI: Stopped';
     cp.className = 'pill ' + (st.comfy_running ? 'ok' : '');
+    const openBtn = $('btn-open-comfy');
+    if(st.fleet_comfy_url){
+      openBtn.href = st.fleet_comfy_url;
+      openBtn.style.display = 'inline-flex';
+    }else{
+      openBtn.style.display = 'none';
+    }
+    $('btn-launch-comfy').style.display = st.comfy_running ? 'none' : 'inline-flex';
+    $('btn-stop-comfy').style.display = st.comfy_running ? 'inline-flex' : 'none';
+
+    const keyPill = $('pill-civ-key');
+    const clearBtn = $('btn-civ-key-clear');
+    if(st.has_civitai_api_key){
+      keyPill.textContent = 'CivitAI Key: Configured';
+      keyPill.className = 'pill ok';
+      clearBtn.style.display = 'inline-flex';
+    }else{
+      keyPill.textContent = 'CivitAI Key: Missing (needed for downloads)';
+      keyPill.className = 'pill warn';
+      clearBtn.style.display = 'none';
+    }
+
     const [mf, imf] = await Promise.all([rpc('ai.models_folders'), rpc('ai.images_folders')]);
     $('folder-list').innerHTML = (mf.folders || []).map(x => `<option value="${esc(x)}"></option>`).join('');
     const imgFolders = imf.folders || [];
@@ -517,19 +599,28 @@ async function pollDownloads(){
     const r = await rpc('ai.downloads');
     const dls = r.downloads || [];
     const active = dls.filter(j => j.status === 'downloading' || j.status === 'starting');
+    const failed = dls.filter(j => j.status === 'error').slice(0, 3);
+    for(const j of failed){
+      if(!toastedErrDownloads.has(j.id)){
+        toastedErrDownloads.add(j.id);
+        toast(`Download failed (${j.filename}): ${j.error || 'error'}`);
+      }
+    }
     const pill = $('pill-dls');
     pill.textContent = `Downloads: ${active.length}`;
-    pill.className = 'pill ' + (active.length ? 'warn' : '');
+    pill.className = 'pill ' + (active.length ? 'warn' : (failed.length ? 'warn' : ''));
 
     const strip = $('dl-strip');
-    if(active.length){
+    if(active.length || failed.length){
       strip.style.display = 'flex';
-      strip.innerHTML = active.map(j => {
+      const activeHtml = active.map(j => {
         const mb = (j.bytes_downloaded / 1048576).toFixed(1);
         const tot = j.total_bytes ? (j.total_bytes / 1048576).toFixed(1) + ' MB' : '?';
         const pct = j.total_bytes ? Math.round((j.bytes_downloaded / j.total_bytes) * 100) : 0;
         return `<div class="row" style="justify-content:space-between"><span class="sub">${esc(j.filename)} • ${esc(j.dest_folder)} • ${mb}/${tot} (${pct}%)</span><button class="btn danger" style="padding:3px 9px;font-size:11px" onclick="cancelDownload('${esc(j.id)}')">Cancel</button></div>`;
-      }).join('');
+      });
+      const failedHtml = failed.map(j => `<div class="row" style="justify-content:space-between"><span class="sub" style="color:#fecdd3">${esc(j.filename)} failed: ${esc(j.error || 'Unknown error')}</span></div>`);
+      strip.innerHTML = [...activeHtml, ...failedHtml].join('');
     }else{
       strip.style.display = 'none';
     }
@@ -1424,16 +1515,17 @@ async function searchCivitai(){
   }
 }
 
-function switchView(view){
+function switchView(view, force = false){
+  currentActiveView = view;
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
-  if(location.hash !== '#' + view) history.replaceState(null, '', '#' + view);
-  if(view === 'local' && $('models-grid').children.length === 0) loadModels();
-  if(view === 'images' && $('images-grid').children.length === 0) loadImages(false);
-  if(view === 'sorter' && !auditRan) runAudit();
+  if(location.hash !== '#' + view) syncTargetUrl();
+  if(view === 'local' && (force || $('models-grid').children.length === 0)) loadModels();
+  if(view === 'images' && (force || $('images-grid').children.length === 0)) loadImages(false);
+  if(view === 'sorter' && (force || !auditRan)) runAudit();
   if(view === 'civitai'){
     loadCivitaiPresets();
-    if($('civ-grid').children.length === 0) searchCivitai();
+    if(force || $('civ-grid').children.length === 0) searchCivitai();
   }
   if(view === 'comfy'){
     loadComfyComponents(false);
@@ -1715,11 +1807,68 @@ $('btn-trn-start').onclick = async () => {
   }catch(e){ toast('Start failed: ' + e.message); }
 };
 
-loadMeta();
-pollDownloads();
-setInterval(pollDownloads, 2500);
-const initial = ['local','images','sorter','civitai','comfy','workflows','trainer'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'local';
-switchView(initial);
+$('target-sel').onchange = async () => {
+  TARGET = $('target-sel').value;
+  syncTargetUrl();
+  auditRan = false;
+  auditMoves = [];
+  civPage = 1;
+  toastedErrDownloads.clear();
+  $('models-grid').innerHTML = '';
+  $('images-grid').innerHTML = '';
+  $('civ-grid').innerHTML = '';
+  await loadMeta();
+  pollDownloads();
+  switchView(currentActiveView, true);
+};
+
+$('btn-launch-comfy').onclick = async () => {
+  try{
+    const r = await rpc('ai.comfy_launch');
+    toast(r.message || 'Launching ComfyUI…');
+    setTimeout(loadMeta, 1500);
+    setTimeout(loadMeta, 4500);
+  }catch(e){ toast('Launch failed: ' + e.message); }
+};
+
+$('btn-stop-comfy').onclick = async () => {
+  try{
+    const r = await rpc('ai.comfy_stop');
+    toast(r.message || 'ComfyUI stopped');
+    setTimeout(loadMeta, 1000);
+  }catch(e){ toast('Stop failed: ' + e.message); }
+};
+
+async function saveCivitaiKeyStudio(){
+  const key = $('civ-api-key').value.trim();
+  if(!key){ toast('Paste a CivitAI API key first'); return; }
+  try{
+    await rpc('ai.configure', { civitai_api_key: key });
+    $('civ-api-key').value = '';
+    toast('CivitAI API key saved on ' + TARGET);
+    await loadMeta();
+  }catch(e){ toast('Save key failed: ' + e.message); }
+}
+
+$('btn-civ-key-save').onclick = saveCivitaiKeyStudio;
+$('civ-api-key').onkeydown = e => { if(e.key === 'Enter') saveCivitaiKeyStudio(); };
+$('btn-civ-key-clear').onclick = async () => {
+  try{
+    await rpc('ai.configure', { civitai_api_key: '' });
+    $('civ-api-key').value = '';
+    toast('CivitAI API key cleared');
+    await loadMeta();
+  }catch(e){ toast('Clear key failed: ' + e.message); }
+};
+
+(async function boot(){
+  await initAiHosts();
+  loadMeta();
+  pollDownloads();
+  setInterval(pollDownloads, 2500);
+  const initial = ['local','images','sorter','civitai','comfy','workflows','trainer'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'local';
+  switchView(initial);
+})();
 </script>
 </body>
 </html>

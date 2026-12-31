@@ -8,6 +8,7 @@ use serde_json::json;
 pub struct AiPanel {
     selected_host: Option<String>,
     slot_path: String,
+    civitai_key_input: String,
     show_logs: bool,
 }
 
@@ -18,6 +19,9 @@ impl AiPanel {
     }
 
     fn studio_url(ctx: &PanelContext<'_>, host_target: Option<&str>, view: &str) -> String {
+        if let Some(serve_base) = ctx.snap.resolve_serve_url(host_target, 7472) {
+            return format!("{}/models#{view}", serve_base.trim_end_matches('/'));
+        }
         if let Some((addr, port)) = ctx.snap.resolve_fleet_host(host_target) {
             let host = if addr.contains(':') {
                 format!("[{addr}]")
@@ -176,7 +180,7 @@ impl AiPanel {
     }
 
     fn render_studio_card(
-        &self,
+        &mut self,
         ui: &mut Ui,
         ctx: &mut PanelContext<'_>,
         host_target: Option<&str>,
@@ -237,6 +241,58 @@ impl AiPanel {
                     Some("Smart Sort audit updated".into()),
                     false,
                 );
+            }
+        });
+
+        let has_civitai_key = st
+            .and_then(|v| v.get("has_civitai_api_key").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.caption("CivitAI API Key");
+            ui.space(6.0);
+            badge_pill(
+                ui,
+                if has_civitai_key { "SET" } else { "MISSING" },
+                if has_civitai_key {
+                    Color::hex(0x34D399)
+                } else {
+                    Color::hex(0xFBBF24)
+                },
+            );
+        });
+        ui.horizontal_wrap(|ui| {
+            ui.add(
+                TextEdit::new(&mut self.civitai_key_input)
+                    .password()
+                    .hint("Paste CivitAI API key…")
+                    .width(ctx.display.input_width(ui.available_width(), 0.56)),
+            );
+            if ui.prominent_button("Save Key").clicked()
+                && !self.civitai_key_input.trim().is_empty()
+            {
+                ctx.client.call_rpc_on(
+                    host_target.map(str::to_string),
+                    "ai.configure",
+                    json!({ "civitai_api_key": self.civitai_key_input.trim() }),
+                    Some("CivitAI API key saved".into()),
+                    true,
+                );
+                self.civitai_key_input.clear();
+            }
+            if has_civitai_key
+                && ui.add(Button::new("Clear").tinted(Color::RED)).clicked()
+            {
+                ctx.client.call_rpc_on(
+                    host_target.map(str::to_string),
+                    "ai.configure",
+                    json!({ "civitai_api_key": "" }),
+                    Some("CivitAI API key cleared".into()),
+                    true,
+                );
+            }
+            if ui.button("Get Key ↗").clicked() {
+                let _ = hrpc_hal::open_url_in_browser("https://civitai.com/user/account");
             }
         });
 

@@ -311,6 +311,63 @@ fn http_client(api_key: &str) -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+fn download_http_client(api_key: &str) -> Result<reqwest::Client, String> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if !api_key.trim().is_empty()
+        && let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", api_key.trim()))
+    {
+        headers.insert(reqwest::header::AUTHORIZATION, val);
+    }
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(90))
+        .user_agent("HRPC/0.1")
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn build_authenticated_download_url(raw_url: &str, api_key: &str) -> String {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return raw_url.to_string();
+    }
+    let Ok(mut url) = reqwest::Url::parse(raw_url) else {
+        return raw_url.to_string();
+    };
+    let is_civitai = url
+        .host_str()
+        .map(|h| {
+            let hl = h.to_ascii_lowercase();
+            matches!(hl.as_str(), "civitai.com" | "civitai.red" | "civitai.green")
+                || hl.ends_with(".civitai.com")
+                || hl.ends_with(".civitai.red")
+                || hl.ends_with(".civitai.green")
+        })
+        .unwrap_or(false);
+    if is_civitai && !url.query_pairs().any(|(k, _)| k.eq_ignore_ascii_case("token")) {
+        url.query_pairs_mut().append_pair("token", key);
+    }
+    url.to_string()
+}
+
+fn redact_key(msg: String, api_key: &str) -> String {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return msg;
+    }
+    let mut out = msg.replace(key, "[REDACTED]");
+    let encoded = percent_encoding::utf8_percent_encode(
+        key,
+        percent_encoding::NON_ALPHANUMERIC,
+    )
+    .to_string();
+    if !encoded.is_empty() && encoded != key {
+        out = out.replace(&encoded, "[REDACTED]");
+    }
+    out
+}
+
 pub async fn search_models(
     api_key: &str,
     models_dir: &str,
@@ -504,30 +561,39 @@ pub fn spawn_download(
         let part_path = dest_dir.join(format!("{}.part", params.filename));
         let final_path = dest_dir.join(&params.filename);
 
-        let client = match http_client(&api_key) {
+        let client = match download_http_client(&api_key) {
             Ok(c) => c,
             Err(e) => {
                 if let Some(j) = downloads_bg.lock().get_mut(&id) {
                     j.status = "error".into();
-                    j.error = Some(e);
+                    j.error = Some(redact_key(e, &api_key));
                 }
                 return;
             }
         };
 
-        let resp = match client.get(&params.download_url).send().await {
+        let dl_url = build_authenticated_download_url(&params.download_url, &api_key);
+        let resp = match client.get(&dl_url).send().await {
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
+                let status = r.status().as_u16();
+                let err_msg = if status == 401 || status == 403 {
+                    format!(
+                        "HTTP {status} — CivitAI requires an API key for this download (add it in CivitAI Browser)"
+                    )
+                } else {
+                    format!("HTTP {status}")
+                };
                 if let Some(j) = downloads_bg.lock().get_mut(&id) {
                     j.status = "error".into();
-                    j.error = Some(format!("HTTP {}", r.status().as_u16()));
+                    j.error = Some(err_msg);
                 }
                 return;
             }
             Err(e) => {
                 if let Some(j) = downloads_bg.lock().get_mut(&id) {
                     j.status = "error".into();
-                    j.error = Some(e.to_string());
+                    j.error = Some(redact_key(e.to_string(), &api_key));
                 }
                 return;
             }
@@ -580,7 +646,7 @@ pub fn spawn_download(
                 Err(e) => {
                     if let Some(j) = downloads_bg.lock().get_mut(&id) {
                         j.status = "error".into();
-                        j.error = Some(e.to_string());
+                        j.error = Some(redact_key(e.to_string(), &api_key));
                     }
                     return;
                 }
@@ -695,5 +761,59 @@ mod tests {
         assert!(after.is_empty());
         drop(_guard);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn build_authenticated_download_url_appends_token_only_on_civitai_hosts() {
+        assert_eq!(
+            build_authenticated_download_url("https://civitai.com/api/download/models/123", "secret_key"),
+            "https://civitai.com/api/download/models/123?token=secret_key"
+        );
+        assert_eq!(
+            build_authenticated_download_url(
+                "https://civitai.red/api/download/models/123?type=Model",
+                "secret_key"
+            ),
+            "https://civitai.red/api/download/models/123?type=Model&token=secret_key"
+        );
+        assert_eq!(
+            build_authenticated_download_url(
+                "https://cdn.civitai.green/file.safetensors",
+                "secret_key"
+            ),
+            "https://cdn.civitai.green/file.safetensors?token=secret_key"
+        );
+        assert_eq!(
+            build_authenticated_download_url(
+                "https://civitai.com/api/download/models/123?token=already",
+                "secret_key"
+            ),
+            "https://civitai.com/api/download/models/123?token=already"
+        );
+        assert_eq!(
+            build_authenticated_download_url("https://huggingface.co/model.safetensors", "secret_key"),
+            "https://huggingface.co/model.safetensors"
+        );
+        assert_eq!(
+            build_authenticated_download_url("https://civitai.com/api/download/models/123", "   "),
+            "https://civitai.com/api/download/models/123"
+        );
+    }
+
+    #[test]
+    fn redact_key_hides_api_key_in_errors() {
+        let msg = redact_key(
+            "request failed for https://civitai.com/api/download/models/1?token=abc+123/xyz".into(),
+            "abc+123/xyz",
+        );
+        assert!(!msg.contains("abc+123/xyz"));
+        assert!(msg.contains("[REDACTED]"));
+
+        let enc = redact_key(
+            "request failed for https://civitai.com/api/download/models/1?token=abc%2B123%2Fxyz".into(),
+            "abc+123/xyz",
+        );
+        assert!(!enc.contains("abc%2B123%2Fxyz"));
+        assert!(enc.contains("[REDACTED]"));
     }
 }

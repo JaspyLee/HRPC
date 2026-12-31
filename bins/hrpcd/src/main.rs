@@ -6,7 +6,6 @@ mod client_modules;
 mod mesh_lite;
 mod setup;
 
-#[cfg(feature = "ai")]
 use axum::extract::Query;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Request, State};
@@ -44,7 +43,6 @@ use hrpc_proto::{
     HardwareSummary, ModuleToggleRequest, NodeManifest, PeerInfo, RpcRequest, RpcResponse, SlotId,
     SlotRole, PROTOCOL_VERSION,
 };
-#[cfg(feature = "ai")]
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -288,7 +286,6 @@ async fn post_call(
     Json(resp)
 }
 
-#[cfg(feature = "ai")]
 #[derive(Deserialize)]
 struct PreviewQuery {
     path: String,
@@ -296,7 +293,6 @@ struct PreviewQuery {
     target: Option<String>,
 }
 
-#[cfg(feature = "ai")]
 async fn proxy_ai_media(
     st: &DaemonState,
     target: &str,
@@ -320,7 +316,6 @@ async fn proxy_ai_media(
     }
 }
 
-#[cfg(feature = "ai")]
 async fn get_ai_preview(
     State(st): State<Arc<DaemonState>>,
     Query(q): Query<PreviewQuery>,
@@ -330,26 +325,37 @@ async fn get_ai_preview(
     {
         return proxy_ai_media(&st, &target, "/hrpc/v1/ai/preview", &q.path).await;
     }
-    let Ok(file_path) = st.ai_mod.resolve_preview_file(&q.path) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Ok(bytes) = tokio::fs::read(&file_path).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let ext = file_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let mime = match ext.as_str() {
-        "webp" => "image/webp",
-        "jpg" | "jpeg" => "image/jpeg",
-        _ => "image/png",
-    };
-    ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+    #[cfg(feature = "ai")]
+    {
+        let Ok(file_path) = st.ai_mod.resolve_preview_file(&q.path) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(bytes) = tokio::fs::read(&file_path).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let ext = file_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let mime = match ext.as_str() {
+            "webp" => "image/webp",
+            "jpg" | "jpeg" => "image/jpeg",
+            _ => "image/png",
+        };
+        ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = (st, q);
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "ai module not compiled on this node; pass ?target=<ai-peer>" })),
+        )
+            .into_response()
+    }
 }
 
-#[cfg(feature = "ai")]
 async fn get_ai_image(
     State(st): State<Arc<DaemonState>>,
     Query(q): Query<PreviewQuery>,
@@ -359,39 +365,42 @@ async fn get_ai_image(
     {
         return proxy_ai_media(&st, &target, "/hrpc/v1/ai/image", &q.path).await;
     }
-    let Ok(file_path) = st.ai_mod.resolve_image_file(&q.path) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Ok(bytes) = tokio::fs::read(&file_path).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let ext = file_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let mime = match ext.as_str() {
-        "webp" => "image/webp",
-        "jpg" | "jpeg" => "image/jpeg",
-        _ => "image/png",
-    };
-    (
-        [
-            (header::CONTENT_TYPE, mime),
-            (header::CACHE_CONTROL, "private, max-age=300"),
-        ],
-        bytes,
-    )
-        .into_response()
-}
-
-#[cfg(not(feature = "ai"))]
-async fn get_ai_not_compiled() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "ok": false, "error": "ai module not compiled in this build" })),
-    )
-        .into_response()
+    #[cfg(feature = "ai")]
+    {
+        let Ok(file_path) = st.ai_mod.resolve_image_file(&q.path) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(bytes) = tokio::fs::read(&file_path).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let ext = file_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let mime = match ext.as_str() {
+            "webp" => "image/webp",
+            "jpg" | "jpeg" => "image/jpeg",
+            _ => "image/png",
+        };
+        (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, max-age=300"),
+            ],
+            bytes,
+        )
+            .into_response()
+    }
+    #[cfg(not(feature = "ai"))]
+    {
+        let _ = (st, q);
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "ai module not compiled on this node; pass ?target=<ai-peer>" })),
+        )
+            .into_response()
+    }
 }
 
 fn resolve_allowlisted_proxy_port(st: &DaemonState, service: &str) -> Option<u16> {
@@ -1056,15 +1065,9 @@ async fn main() {
         .route("/hrpc/v1/call", post(post_call))
         .route("/proxy/{service}", any(proxy_runner_root))
         .route("/proxy/{service}/", any(proxy_runner_root))
-        .route("/proxy/{service}/{*rest}", any(proxy_runner_path));
-    #[cfg(feature = "ai")]
-    let app = app
+        .route("/proxy/{service}/{*rest}", any(proxy_runner_path))
         .route("/hrpc/v1/ai/preview", get(get_ai_preview))
         .route("/hrpc/v1/ai/image", get(get_ai_image));
-    #[cfg(not(feature = "ai"))]
-    let app = app
-        .route("/hrpc/v1/ai/preview", get(get_ai_not_compiled))
-        .route("/hrpc/v1/ai/image", get(get_ai_not_compiled));
     let app = app
         .route("/internal/health", get(internal_health))
         .route("/internal/assume_active", post(internal_assume_active))

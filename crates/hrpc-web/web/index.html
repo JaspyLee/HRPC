@@ -111,6 +111,9 @@ pre.log{
   border:1px solid rgba(255,255,255,.09);font-size:12px;
 }
 .list-item .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#cbd5e1;white-space:nowrap}
+@media(max-width:768px){
+  input,select{font-size:16px}
+}
 </style>
 </head>
 <body>
@@ -127,6 +130,7 @@ pre.log{
       <span class="pill ok" id="pill-slot">Slot —</span>
       <span class="pill" id="pill-rss">RSS — MB</span>
       <span class="pill" id="pill-peers">Peers —</span>
+      <a class="btn hidden" id="hdr-models-btn" href="/models" style="text-decoration:none">Model Studio</a>
       <a class="btn" href="/setup" style="text-decoration:none">Setup &amp; Auth</a>
       <a class="btn" href="/mesh" style="text-decoration:none">Mesh Radio</a>
       <a class="btn" href="/m" style="text-decoration:none">Lite /m</a>
@@ -367,6 +371,10 @@ pre.log{
   <!-- 5. AI, COMFYUI & CIVITAI -->
   <section class="tab" id="tab-ai">
     <div class="glass card">
+      <div class="row" style="justify-content:space-between">
+        <span class="sub">Active AI / CUI Host</span>
+        <select id="ai-host-sel" onchange="onAiHostChange()" style="min-width:170px"></select>
+      </div>
       <h3>ComfyUI Runner <span class="badge" id="comfy-badge">—</span></h3>
       <div class="row">
         <a class="btn primary" id="btn-comfy-webui" href="#" target="_blank" rel="noopener">Open ComfyUI ↗</a>
@@ -390,9 +398,20 @@ pre.log{
       <h3>Unified Model Studio</h3>
       <div class="sub">Browse local models, review &amp; apply Smart Sorter moves, and search/download from CivitAI in one unified workspace.</div>
       <div class="row">
-        <a class="btn primary" href="/models#local" target="_blank">Open Model Studio ↗</a>
-        <a class="btn" href="/models#sorter" target="_blank">Smart Sorter ↗</a>
-        <a class="btn" href="/models#civitai" target="_blank">CivitAI Browser ↗</a>
+        <a class="btn primary" id="lnk-studio-local" href="/models#local" style="text-decoration:none">Open Model Studio ↗</a>
+        <a class="btn" id="lnk-studio-sorter" href="/models#sorter" style="text-decoration:none">Smart Sorter ↗</a>
+        <a class="btn" id="lnk-studio-civitai" href="/models#civitai" style="text-decoration:none">CivitAI Browser ↗</a>
+        <a class="btn" id="lnk-studio-images" href="/models#images" style="text-decoration:none">Outputs Gallery ↗</a>
+      </div>
+      <div class="row" style="border-top:1px solid rgba(255,255,255,.08);padding-top:8px;justify-content:space-between">
+        <span class="sub">CivitAI API Key</span>
+        <span class="badge stopped" id="ai-civ-badge">—</span>
+      </div>
+      <div class="row">
+        <input id="ai-civ-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste CivitAI API key (required for downloads)…" style="flex:1;min-width:200px" onkeydown="if(event.key==='Enter')saveCivitaiKey()" />
+        <button class="btn good" onclick="saveCivitaiKey()">Save Key</button>
+        <button class="btn danger hidden" id="btn-ai-civ-clear" onclick="clearCivitaiKey()">Clear</button>
+        <a class="btn" href="https://civitai.com/user/account" target="_blank" rel="noopener" style="text-decoration:none">Get Key ↗</a>
       </div>
       <div id="dl-list" class="sub"></div>
     </div>
@@ -447,6 +466,9 @@ const $ = id => document.getElementById(id);
 const RPI_EXT_IDS = ['wake_broker','net_sentinel','ble_beacon','gpio_bridge','fleet_beacon'];
 let nodeCaps = new Set();
 let nodeMods = new Set();
+let fleetAiHosts = [];
+let aiTarget = 'local';
+let lastAiHostsSig = '';
 let capsLoaded = false;
 let toastTimer;
 function esc(s){
@@ -504,7 +526,7 @@ function applyCapabilities(t, tu){
   const tabShow = {
     surfaces: nodeMods.has('surfaces'),
     periph: nodeMods.has('peripherals') || nodeMods.has('av') || nodeMods.has('ds_bt_mic'),
-    ai: nodeMods.has('ai'),
+    ai: fleetAiHosts.length > 0,
   };
   let activeHidden = false;
   document.querySelectorAll('#tabs button').forEach(btn=>{
@@ -566,6 +588,31 @@ async function refreshHeader(){
       }
     }
     capsLoaded = true;
+    const nextAiHosts = [];
+    if(nodeMods.has('ai')){
+      nextAiHosts.push({ target: 'local', label: `${m.hostname || 'Local'} (Local)` });
+    }
+    for(const peer of (Array.isArray(p) ? p : [])){
+      if(!peer?.online) continue;
+      const pm = Array.isArray(peer.modules) ? peer.modules : [];
+      if(pm.some(x => x.id === 'ai' && x.enabled)){
+        nextAiHosts.push({ target: peer.name, label: `${peer.name} · Ext.` });
+      }
+    }
+    fleetAiHosts = nextAiHosts;
+    if(!fleetAiHosts.some(h => h.target === aiTarget)){
+      aiTarget = fleetAiHosts.length ? fleetAiHosts[0].target : 'local';
+    }
+    const aiSig = fleetAiHosts.map(h => h.target).join('|');
+    const aiSel = $('ai-host-sel');
+    if(aiSel && aiSig !== lastAiHostsSig){
+      lastAiHostsSig = aiSig;
+      aiSel.innerHTML = fleetAiHosts.length
+        ? fleetAiHosts.map(h => `<option value="${esc(h.target)}">${esc(h.label)}</option>`).join('')
+        : '<option value="local">No online AI host</option>';
+    }
+    if(aiSel) aiSel.value = aiTarget;
+    syncAiStudioLinks();
     applyCapabilities(null, null);
     $('hdr-sub').textContent = `${m.hostname} • ${m.os}/${m.arch} ${m.hardware?.is_admin?'• Admin':''}`;
     if(e){
@@ -832,22 +879,74 @@ async function loadAv(){
     $('av-tv').textContent = a.tv_wake_enabled ? a.tv_status : 'Disabled';
   }catch{}
 }
+function syncAiStudioLinks(){
+  const q = aiTarget && aiTarget !== 'local' ? '?target=' + encodeURIComponent(aiTarget) : '';
+  const hdrBtn = $('hdr-models-btn');
+  if(hdrBtn){
+    hdrBtn.href = '/models' + q;
+    hdrBtn.classList.toggle('hidden', fleetAiHosts.length === 0);
+  }
+  const map = {
+    'lnk-studio-local': 'local',
+    'lnk-studio-sorter': 'sorter',
+    'lnk-studio-civitai': 'civitai',
+    'lnk-studio-images': 'images',
+  };
+  for(const [id, view] of Object.entries(map)){
+    const el = $(id);
+    if(el) el.href = `/models${q}#${view}`;
+  }
+}
+function onAiHostChange(){
+  aiTarget = $('ai-host-sel')?.value || 'local';
+  syncAiStudioLinks();
+  loadAi();
+}
 async function slotInComfy(){
   const path = $('comfy-slot-path').value.trim();
   if(!path){ toast('Enter a ComfyUI or Data folder path'); return; }
-  try{ const r = await rpc('ai.comfy_slot_in',{path,import_launch_args:true}); toast('Slotted '+r.custom_nodes.length+' custom node(s)'); loadAi(); loadModels(); }catch(e){ toast(e); }
+  try{ const r = await rpc('ai.comfy_slot_in',{path,import_launch_args:true}, aiTarget); toast('Slotted '+r.custom_nodes.length+' custom node(s)'); loadAi(); }catch(e){ toast(e); }
 }
-async function aiOp(method){ try{ const r = await rpc(method,{}); toast(r.message||'OK'); loadAi(); }catch(e){ toast(e); } }
+async function aiOp(method){ try{ const r = await rpc(method,{}, aiTarget); toast(r.message||'OK'); loadAi(); }catch(e){ toast(e); } }
+async function saveCivitaiKey(){
+  const inp = $('ai-civ-key');
+  const key = (inp?.value || '').trim();
+  if(!key){ toast('Paste a CivitAI API key first'); return; }
+  try{
+    await rpc('ai.configure', { civitai_api_key: key }, aiTarget);
+    inp.value = '';
+    toast('CivitAI API key saved on ' + aiTarget);
+    loadAi();
+  }catch(e){ toast(e); }
+}
+async function clearCivitaiKey(){
+  try{
+    await rpc('ai.configure', { civitai_api_key: '' }, aiTarget);
+    if($('ai-civ-key')) $('ai-civ-key').value = '';
+    toast('CivitAI API key cleared');
+    loadAi();
+  }catch(e){ toast(e); }
+}
 async function loadAi(){
   try{
-    const s = await rpc('ai.status');
+    const s = await rpc('ai.status', {}, aiTarget);
     $('comfy-badge').textContent = s.comfy_running?'Online':'Stopped';
     $('comfy-badge').className = 'badge '+(s.comfy_running?'active':'stopped');
     const comfyPort = s.comfy_port || 8188;
-    const comfyUrl = s.fleet_comfy_url || `${window.location.protocol}//${window.location.hostname}:${comfyPort}/`;
+    const comfyUrl = s.fleet_comfy_url || (aiTarget === 'local' ? `${window.location.protocol}//${window.location.hostname}:${comfyPort}/` : '');
     const comfyBtn = $('btn-comfy-webui');
-    if(comfyBtn) comfyBtn.href = comfyUrl;
-    let extra = `WebUI: ${comfyUrl} • Models: ${s.models_dir||'unset'} • Downloads: ${s.active_downloads}`;
+    if(comfyBtn){
+      comfyBtn.href = comfyUrl || '#';
+      comfyBtn.classList.toggle('hidden', !comfyUrl);
+    }
+    const civBadge = $('ai-civ-badge');
+    const civClear = $('btn-ai-civ-clear');
+    if(civBadge){
+      civBadge.textContent = s.has_civitai_api_key ? 'Configured' : 'Missing';
+      civBadge.className = 'badge ' + (s.has_civitai_api_key ? 'active' : 'standby');
+    }
+    if(civClear) civClear.classList.toggle('hidden', !s.has_civitai_api_key);
+    let extra = `Host: ${aiTarget} • WebUI: ${comfyUrl || 'local-only'} • Models: ${s.models_dir||'unset'} • Downloads: ${s.active_downloads}`;
     const dev = s.comfy_stats?.devices?.[0];
     if(dev) extra += ` • VRAM ${((dev.vram_total-dev.vram_free)/1073741824).toFixed(1)}/${(dev.vram_total/1073741824).toFixed(1)} GB`;
     $('ai-meta').textContent = extra;
@@ -860,54 +959,12 @@ async function loadAi(){
     }else{
       $('comfy-nodes').textContent = 'No ComfyUI folder slotted yet.';
     }
-    const dl = await rpc('ai.downloads');
-    $('dl-list').innerHTML = (dl.downloads||[]).map(j=>`${j.filename}: ${j.status} (${(j.bytes_downloaded/1048576).toFixed(1)}/${(j.total_bytes/1048576).toFixed(1)} MB) ${j.error||''}`).join('<br>');
+    const dl = await rpc('ai.downloads', {}, aiTarget);
+    $('dl-list').innerHTML = (dl.downloads||[]).map(j=>`${esc(j.filename)}: ${esc(j.status)} (${(j.bytes_downloaded/1048576).toFixed(1)}/${(j.total_bytes/1048576).toFixed(1)} MB) ${esc(j.error||'')}`).join('<br>');
   }catch(e){ $('ai-meta').textContent = 'AI module: '+e; }
 }
 async function loadComfyLogs(){
-  try{ const r = await rpc('ai.comfy_logs',{max_lines:100}); const el=$('comfy-log'); el.style.display='block'; el.textContent=(r.lines||[]).join('\n'); el.scrollTop=el.scrollHeight; }catch(e){ toast(e); }
-}
-async function loadModels(){
-  try{
-    const r = await rpc('ai.models_list',{q:$('mdl-q').value,category:$('mdl-cat').value,sort:$('mdl-sort').value,desc:true,limit:60});
-    $('models-grid').innerHTML = (r.items||[]).map(it=>`
-      <div class="mcard">
-        ${it.preview_url?`<img loading="lazy" src="${it.preview_url}" alt="">`:`<div style="height:120px;display:grid;place-items:center;color:var(--muted)">No Preview</div>`}
-        <div class="mb">
-          <div class="mt" title="${it.display_name}">${it.display_name}</div>
-          <div class="sub">${it.category} • ${it.arch} • ${(it.size_bytes/1048576).toFixed(0)} MB</div>
-        </div>
-      </div>`).join('') || '<div class="sub">No matching local models.</div>';
-  }catch(e){ toast(e); }
-}
-async function smartAudit(){
-  try{
-    const r = await rpc('ai.models_smart_audit',{});
-    $('smart-out').innerHTML = r.count ? `${r.count} model(s) can be refiled. <button class="btn good" onclick="rpc('ai.models_smart_apply',{}).then(x=>{toast('Moved '+x.applied);loadModels();$('smart-out').textContent='';})">Apply Smart Sort</button>` : 'All models are already cleanly sorted.';
-  }catch(e){ toast(e); }
-}
-async function searchCivitai(){
-  const q = $('civ-q').value.trim();
-  try{
-    let items = [];
-    if(q.includes('civitai.') || /^\d+$/.test(q)){
-      const r = await rpc('ai.civitai_resolve',{input:q});
-      if(r.model) items = [r.model];
-    }else{
-      const r = await rpc('ai.civitai_search',{q,model_type:$('civ-type').value,sort:$('civ-sort').value,nsfw:$('civ-nsfw').checked,limit:12});
-      items = r.items||[];
-    }
-    $('civ-grid').innerHTML = items.map(it=>{
-      const v = it.versions?.[0];
-      const f = v?.files?.[0];
-      const dest = it.model_type==='Checkpoint'?'StableDiffusion':'Lora';
-      const dlBtn = f ? `<button class="btn primary" onclick='dlModel(${JSON.stringify({download_url:f.download_url,filename:f.name,dest_folder:dest,model_id:it.id,version_id:v.id,model_name:it.name,base_model:v.base_model,preview_url:v.preview_url,tags:it.tags.slice(0,8),nsfw:it.nsfw})})'>Download (${(f.size_kb/1024).toFixed(0)} MB)</button>` : '';
-      return `<div class="mcard">${it.thumb_url?`<img loading="lazy" src="${it.thumb_url}" alt="">`:''}<div class="mb"><div class="mt">${it.name}</div><div class="sub">${it.model_type} • ${v?.base_model||''} ${it.installed?'• Installed':''}</div>${dlBtn}</div></div>`;
-    }).join('') || '<div class="sub">No results.</div>';
-  }catch(e){ toast('CivitAI: '+e); }
-}
-async function dlModel(params){
-  try{ await rpc('ai.civitai_download',params); toast('Download started: '+params.filename); setTimeout(loadAi,800); }catch(e){ toast(e); }
+  try{ const r = await rpc('ai.comfy_logs',{max_lines:100}, aiTarget); const el=$('comfy-log'); el.style.display='block'; el.textContent=(r.lines||[]).join('\n'); el.scrollTop=el.scrollHeight; }catch(e){ toast(e); }
 }
 async function loadLogs(){
   try{ const r = await rpc('ops.logs',{}); $('hw-log').textContent = (r.lines||[]).join('\n'); $('hw-log').scrollTop=$('hw-log').scrollHeight; }catch{}
@@ -922,7 +979,7 @@ document.querySelectorAll('#tabs button').forEach(btn=>{
     if(btn.dataset.tab==='modules') loadModules();
     if(btn.dataset.tab==='surfaces') loadSurfaces();
     if(btn.dataset.tab==='periph') loadPeriph();
-    if(btn.dataset.tab==='ai'){ loadAi(); loadModels(); }
+    if(btn.dataset.tab==='ai'){ loadAi(); }
     if(btn.dataset.tab==='fleet') { loadLogs(); refreshFleetExtra(); }
   };
 });
