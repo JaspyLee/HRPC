@@ -242,6 +242,46 @@ pub async fn forward_rpc(peers: &PeerTable, target: &str, method: &str, params: 
     }
 }
 
+pub async fn forward_get_bytes(
+    peers: &PeerTable,
+    target: &str,
+    endpoint_path: &str,
+    query: &[(&str, &str)],
+) -> Result<(u16, String, Vec<u8>), String> {
+    let peer = {
+        let guard = peers.read();
+        select_peer(&guard, target)
+    };
+    let Some(peer) = peer else {
+        return Err(format!("target peer '{target}' is not online with HRPC"));
+    };
+
+    let url = format!("http://{}:{}{}", peer.address, peer.port, endpoint_path);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    let resp = client
+        .get(&url)
+        .query(query)
+        .send()
+        .await
+        .map_err(|e| format!("peer GET failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("peer body read failed: {e}"))?
+        .to_vec();
+    Ok((status, content_type, bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,5 +353,23 @@ mod tests {
             select_peer(&peers, "x3d-host").unwrap().address,
             "100.89.33.22"
         );
+    }
+
+    #[test]
+    fn forward_get_bytes_errors_for_offline_peer() {
+        let peers = new_peer_table();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(forward_get_bytes(
+                &peers,
+                "nonexistent-peer",
+                "/hrpc/v1/ai/preview",
+                &[("path", "test.png")],
+            ))
+            .unwrap_err();
+        assert!(err.contains("not online"));
     }
 }

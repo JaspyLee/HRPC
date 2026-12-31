@@ -363,6 +363,12 @@ const params = new URLSearchParams(location.search);
 const TARGET = params.get('target') || 'local';
 $('pill-target').textContent = `Target: ${TARGET}`;
 
+function mediaUrl(u){
+  if(!u || !TARGET || TARGET.toLowerCase() === 'local') return u;
+  if(!u.startsWith('/hrpc/v1/ai/')) return u;
+  return u + (u.includes('?') ? '&' : '?') + 'target=' + encodeURIComponent(TARGET);
+}
+
 const MODEL_FLAGS = [
   ['auto', 'Auto'],
   ['minor_only', 'Minor Only'],
@@ -505,7 +511,7 @@ async function loadModels(){
       if(it.preview_url){
         const img = document.createElement('img');
         img.loading = 'lazy';
-        img.src = it.preview_url;
+        img.src = mediaUrl(it.preview_url);
         img.alt = '';
         img.onclick = () => openModelInspector(it);
         card.appendChild(img);
@@ -682,7 +688,7 @@ async function openModelInspector(it){
     if(!imgs.length){
       prev.innerHTML = '<div class="sub">No output images matched this model yet.</div>';
     }else{
-      prev.innerHTML = imgs.map(im => `<div class="mcard"><img src="${esc(im.image_url)}" style="height:130px" onclick="$('mdl-modal').classList.remove('open');openImageModal('${esc(im.rel_path)}')" /><div class="mb"><div class="sub">${esc(im.filename)}</div></div></div>`).join('');
+      prev.innerHTML = imgs.map(im => `<div class="mcard"><img src="${esc(mediaUrl(im.image_url))}" style="height:130px" onclick="$('mdl-modal').classList.remove('open');openImageModal('${esc(im.rel_path)}')" /><div class="mb"><div class="sub">${esc(im.filename)}</div></div></div>`).join('');
     }
   }catch{}
 }
@@ -765,7 +771,7 @@ async function loadImages(append = false){
 
       const img = document.createElement('img');
       img.loading = 'lazy';
-      img.src = im.image_url;
+      img.src = mediaUrl(im.image_url);
       img.alt = im.filename;
       img.onclick = () => openImageModal(im.rel_path);
       card.appendChild(img);
@@ -836,7 +842,7 @@ async function openImageModal(relPath){
     const card = $('img-modal-card');
     card.innerHTML = `
       <div>
-        <img class="hero" src="${esc(im.image_url)}" alt="${esc(im.filename)}" />
+        <img class="hero" src="${esc(mediaUrl(im.image_url))}" alt="${esc(im.filename)}" />
       </div>
       <div style="display:flex;flex-direction:column;gap:10px">
         <div class="row" style="justify-content:space-between">

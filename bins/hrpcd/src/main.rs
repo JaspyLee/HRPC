@@ -134,12 +134,24 @@ async fn post_toggle_module(
     }
 }
 
+fn remote_target(st: &DaemonState, raw: &str) -> Option<String> {
+    let target = raw.trim();
+    if !target.is_empty()
+        && !target.eq_ignore_ascii_case("local")
+        && target != st.hostname
+        && target != st.node_id
+    {
+        Some(target.to_string())
+    } else {
+        None
+    }
+}
+
 async fn post_call(
     State(st): State<Arc<DaemonState>>,
     Json(req): Json<RpcRequest>,
 ) -> Json<RpcResponse> {
-    let target = req.target.trim().to_string();
-    if !target.is_empty() && !target.eq_ignore_ascii_case("local") && target != st.hostname && target != st.node_id {
+    if let Some(target) = remote_target(&st, &req.target) {
         let resp = hrpc_mesh::forward_rpc(&st.peers, &target, &req.method, req.params).await;
         return Json(resp);
     }
@@ -158,12 +170,42 @@ async fn post_call(
 #[derive(Deserialize)]
 struct PreviewQuery {
     path: String,
+    #[serde(default)]
+    target: Option<String>,
+}
+
+async fn proxy_ai_media(
+    st: &DaemonState,
+    target: &str,
+    endpoint_path: &str,
+    path: &str,
+) -> Response {
+    match hrpc_mesh::forward_get_bytes(&st.peers, target, endpoint_path, &[("path", path)]).await {
+        Ok((200, content_type, bytes)) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "private, max-age=300".to_string()),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok((status, _, _)) => {
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY).into_response()
+        }
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
 }
 
 async fn get_ai_preview(
     State(st): State<Arc<DaemonState>>,
     Query(q): Query<PreviewQuery>,
 ) -> Response {
+    if let Some(ref raw_target) = q.target
+        && let Some(target) = remote_target(&st, raw_target)
+    {
+        return proxy_ai_media(&st, &target, "/hrpc/v1/ai/preview", &q.path).await;
+    }
     let Ok(file_path) = st.ai_mod.resolve_preview_file(&q.path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -187,6 +229,11 @@ async fn get_ai_image(
     State(st): State<Arc<DaemonState>>,
     Query(q): Query<PreviewQuery>,
 ) -> Response {
+    if let Some(ref raw_target) = q.target
+        && let Some(target) = remote_target(&st, raw_target)
+    {
+        return proxy_ai_media(&st, &target, "/hrpc/v1/ai/image", &q.path).await;
+    }
     let Ok(file_path) = st.ai_mod.resolve_image_file(&q.path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
