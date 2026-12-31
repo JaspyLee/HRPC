@@ -490,16 +490,18 @@ impl Painter<'_> {
         }
         let c = color;
         let want = size * self.paint.ppp;
-        // Even pixel sizes; small residual scale while animating.
-        let px = ((want / 2.0).round() * 2.0).max(4.0);
+        let px = want.round().max(4.0);
         let Some(e) = self.text.icon(icon, px as u32) else { return };
         let at = center * self.paint.ppp;
         let mut min = at - Vec2::splat(want * 0.5);
-        if (want - px).abs() < 0.51 {
+        let draw_size = if (want - px).abs() < 0.51 {
             min = vec2(min.x.round(), min.y.round());
-        }
+            px
+        } else {
+            want
+        };
         let mut s = self.base(Rect::default(), c);
-        s.rect = [min.x, min.y, min.x + want, min.y + want];
+        s.rect = [min.x, min.y, min.x + draw_size, min.y + draw_size];
         s.uv = e.uv;
         s.kind = GLYPH;
         self.push(s, ANY_IMAGE);

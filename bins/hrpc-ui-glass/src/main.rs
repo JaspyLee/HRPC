@@ -120,4 +120,32 @@ mod tests {
         client.shutdown();
         platform.shutdown();
     }
+
+    #[test]
+    fn icon_atlas_clean_after_scale_change() {
+        use rust_glass::prelude::*;
+        struct IconTestApp;
+        impl App for IconTestApp {
+            fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
+                ctx.clear_color = Color::TRANSPARENT;
+                region(ctx, "icons", ctx.screen, |ui| {
+                    let mut p = ui.painter();
+                    p.icon(vec2(60.0, 60.0), 24.0, Icon::Sliders, Color::WHITE);
+                    p.icon(vec2(120.0, 60.0), 24.0, Icon::Palette, Color::WHITE);
+                });
+            }
+        }
+        let Ok(mut h) = Headless::new(200, 120, 2.0) else {
+            return;
+        };
+        let mut app = IconTestApp;
+        h.step(&mut app, 1.0 / 60.0, &[]);
+        h.ctx.pixels_per_point = 2.24;
+        h.step(&mut app, 1.0 / 60.0, &[]);
+        let px = h.pixels();
+        assert_eq!(px.len(), 200 * 120 * 4);
+        // Margin pixel outside any icon must remain completely transparent (zero atlas bleed).
+        let corner_alpha = px[(2 * 200 + 2) * 4 + 3];
+        assert_eq!(corner_alpha, 0);
+    }
 }

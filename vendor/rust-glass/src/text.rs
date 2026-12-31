@@ -489,19 +489,38 @@ impl TextEngine {
     }
 
     fn insert(&mut self, color: bool, w: u32, h: u32, data: Vec<u8>, offset: Vec2) -> Option<AtlasEntry> {
-        let mut place = if color { self.sprite_shelf.allocate(w, h) } else { self.shelf.allocate(w, h) };
+        let pw = w + 2;
+        let ph = h + 2;
+        let mut place =
+            if color { self.sprite_shelf.allocate(pw, ph) } else { self.shelf.allocate(pw, ph) };
         if place.is_none() && !color && self.atlas_size < MAX_ATLAS_SIZE {
             self.grow_atlas();
-            place = self.shelf.allocate(w, h);
+            place = self.shelf.allocate(pw, ph);
         }
         let size = if color { SPRITE_ATLAS_SIZE } else { self.atlas_size } as f32;
         let Some((x, y)) = place else {
             self.full = true;
             return None;
         };
-        self.uploads.push(AtlasUpload { color, x, y, w, h, data });
+        let bpp = if color { 4usize } else { 1usize };
+        let mut padded = vec![0u8; (pw as usize) * (ph as usize) * bpp];
+        let src_row = (w as usize) * bpp;
+        let dst_row = (pw as usize) * bpp;
+        for row in 0..h as usize {
+            let s0 = row * src_row;
+            let d0 = (row + 1) * dst_row + bpp;
+            if s0 + src_row <= data.len() {
+                padded[d0..d0 + src_row].copy_from_slice(&data[s0..s0 + src_row]);
+            }
+        }
+        self.uploads.push(AtlasUpload { color, x, y, w: pw, h: ph, data: padded });
         Some(AtlasEntry {
-            uv: [x as f32 / size, y as f32 / size, (x + w) as f32 / size, (y + h) as f32 / size],
+            uv: [
+                (x + 1) as f32 / size,
+                (y + 1) as f32 / size,
+                (x + 1 + w) as f32 / size,
+                (y + 1 + h) as f32 / size,
+            ],
             offset,
             size: vec2(w as f32, h as f32),
             color,

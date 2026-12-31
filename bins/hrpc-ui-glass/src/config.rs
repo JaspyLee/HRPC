@@ -428,7 +428,7 @@ impl Default for UiGlassConfig {
             layout_mode: FormFactorMode::Auto,
             density_mode: DensityMode::Auto,
             ui_scale: 0.0,
-            increase_contrast: true,
+            increase_contrast: false,
             display_overrides: HashMap::new(),
             accent_preset: AccentPreset::Cyan,
             backdrop_idx: 0,

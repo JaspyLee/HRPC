@@ -1307,9 +1307,27 @@ impl Renderer {
     /// Uploads new glyphs, and follows the atlas when it grew or was emptied.
     pub fn upload_atlas(&mut self, text: &mut TextEngine) {
         if std::mem::take(&mut text.atlas_reset) {
+            let mk = |label, size, format| {
+                self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                })
+            };
+            self.atlas = mk("glyphs", text.atlas_size, wgpu::TextureFormat::R8Unorm);
+            self.sprites = mk("sprites", SPRITE_ATLAS_SIZE, wgpu::TextureFormat::Rgba8Unorm);
+            self.atlas_size = text.atlas_size;
+            self.atlas_group =
+                Self::atlas_group(&self.device, &self.atlas_layout, &self.atlas, &self.sprites);
             self.damage.valid = false;
-        }
-        if text.atlas_size != self.atlas_size {
+        } else if text.atlas_size != self.atlas_size {
             self.grow_atlas(text.atlas_size);
         }
         for u in text.uploads.drain(..) {

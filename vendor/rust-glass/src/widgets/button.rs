@@ -316,15 +316,21 @@ impl<'a> ButtonGroup<'a> {
             }
             gels.push((g, r));
         }
-        let m = ui.ctx.theme.regular;
-        let mut glass = Glass::new(bar, Corner::Capsule, m);
-        let a = ui.ctx.prepare_glass(id, &mut glass, true);
-        glass.brightness = 0.02 * press;
-        glass.glow = gels.iter().filter_map(|g| g.0.glow).max_by(|a, b| a.1.total_cmp(&b.1));
-        let color = a.surface().text_color();
-        let hl = a.surface().fill_color();
+        let (color, hl) = if ui.surface.is_glass() {
+            let sf = ui.surface;
+            ui.painter().fill(bar, Corner::Capsule, sf.fill_color());
+            (sf.text_color(), sf.fill_color())
+        } else {
+            let m = ui.ctx.theme.regular;
+            let mut glass = Glass::new(bar, Corner::Capsule, m);
+            let a = ui.ctx.prepare_glass(id, &mut glass, true);
+            glass.brightness = 0.02 * press;
+            glass.glow = gels.iter().filter_map(|g| g.0.glow).max_by(|a, b| a.1.total_cmp(&b.1));
+            let s = a.surface();
+            ui.painter().glass(&glass);
+            (s.text_color(), s.fill_color())
+        };
         let mut p = ui.painter();
-        p.glass(&glass);
         for (i, (g, r)) in gels.iter().enumerate() {
             let icon_col = if i + 1 == self.items.len() {
                 self.accent_last
