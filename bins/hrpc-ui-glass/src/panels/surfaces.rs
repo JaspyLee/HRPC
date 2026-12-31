@@ -537,40 +537,47 @@ impl SurfacesPanel {
                 );
             });
 
-            // Circular Live Preview + Calibration Photo Deck
-            ui.horizontal(|ui| {
-                ui.vertical(232.0, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        ui.styled_text(
-                            "TOP ↑",
-                            TextStyle::new(11.0).weight(Weight::Semibold),
-                            Color::hex(0x38BDF8),
-                        );
-                    });
-                    if let Some(img_id) = self.preview_img {
-                        ui.image(img_id, vec2(220.0, 220.0), 110.0);
-                    } else {
-                        ui.secondary("Waiting for preview frame…");
-                    }
-                    ui.horizontal_centered(|ui| {
-                        ui.caption(&format!(
-                            "{} • {:.0}° • {:.0}%",
-                            current_mode_str, self.mat_rot, self.mat_bright
-                        ));
-                    });
-                    ui.toggle(&mut self.real_pixel_mode, "Real-Pixel Optics");
-                    ui.toggle(&mut self.mesh_overlay, "Case Mesh Texture");
+            // Circular Live Preview + Calibration Photo Deck (side-by-side when wide, stacked when narrow)
+            let avail_w = ui.available_width();
+            let side_by_side = avail_w >= 430.0;
+            let preview_sz = if side_by_side {
+                220.0
+            } else {
+                (avail_w - 12.0).clamp(140.0, 220.0)
+            };
+
+            let active_cal = preview
+                .as_ref()
+                .and_then(|p| p.get("calibration_pattern").and_then(|x| x.as_str()))
+                .unwrap_or("");
+
+            let render_preview = |ui: &mut Ui, panel: &mut SurfacesPanel| {
+                ui.horizontal_centered(|ui| {
+                    ui.styled_text(
+                        "TOP ↑",
+                        TextStyle::new(11.0).weight(Weight::Semibold),
+                        Color::hex(0x38BDF8),
+                    );
                 });
+                if let Some(img_id) = panel.preview_img {
+                    ui.image(img_id, vec2(preview_sz, preview_sz), preview_sz * 0.5);
+                } else {
+                    ui.secondary("Waiting for preview frame…");
+                }
+                ui.horizontal_centered(|ui| {
+                    ui.caption(&format!(
+                        "{} • {:.0}° • {:.0}%",
+                        current_mode_str, panel.mat_rot, panel.mat_bright
+                    ));
+                });
+                ui.toggle(&mut panel.real_pixel_mode, "Real-Pixel Optics");
+                ui.toggle(&mut panel.mesh_overlay, "Case Mesh Texture");
+            };
 
-                ui.space(10.0);
-
-                ui.vertical(ui.available_width().max(180.0), |ui| {
-                    ui.subheading("Calibration Photo Deck");
-                    ui.caption("Project a known pattern for optical measurement:");
-                    let active_cal = preview
-                        .as_ref()
-                        .and_then(|p| p.get("calibration_pattern").and_then(|x| x.as_str()))
-                        .unwrap_or("");
+            let render_cal_deck = |ui: &mut Ui, panel: &mut SurfacesPanel, ctx: &mut PanelContext<'_>| {
+                ui.subheading("Calibration Photo Deck");
+                ui.caption("Project a known pattern for optical measurement:");
+                ui.horizontal_wrap(|ui| {
                     for &(pat_key, label) in CALIBRATION_BUTTONS {
                         let is_cur = current_mode_str.eq_ignore_ascii_case("AlignCalibration")
                             && active_cal.eq_ignore_ascii_case(pat_key);
@@ -580,12 +587,12 @@ impl SurfacesPanel {
                             ui.button(label)
                         };
                         if resp.clicked() {
-                            self.mat_enabled = true;
+                            panel.mat_enabled = true;
                             if let Some(idx) = mat_modes
                                 .iter()
                                 .position(|m| m.eq_ignore_ascii_case("AlignCalibration"))
                             {
-                                self.mat_mode_idx = idx;
+                                panel.mat_mode_idx = idx;
                             }
                             ctx.client.call_rpc(
                                 "surfaces.set_matrix",
@@ -600,13 +607,13 @@ impl SurfacesPanel {
                         }
                     }
                     if current_mode_str.eq_ignore_ascii_case("AlignCalibration")
-                        && let Some(ref restore) = self.prev_non_cal_mode
+                        && let Some(ref restore) = panel.prev_non_cal_mode
                         && ui.button(&format!("Restore {restore}")).clicked()
                     {
                         if let Some(idx) =
                             mat_modes.iter().position(|m| m.eq_ignore_ascii_case(restore))
                         {
-                            self.mat_mode_idx = idx;
+                            panel.mat_mode_idx = idx;
                         }
                         ctx.client.call_rpc(
                             "surfaces.set_matrix",
@@ -615,31 +622,47 @@ impl SurfacesPanel {
                             true,
                         );
                     }
-                    if !active_hooks.is_empty() {
-                        ui.separator();
-                        ui.subheading(&format!("Active Module Hooks ({})", active_hooks.len()));
-                        for hk in active_hooks.iter().take(4) {
-                            let id = hk.get("id").and_then(|v| v.as_str()).unwrap_or("hook");
-                            let blend = hk.get("blend").and_then(|v| v.as_str()).unwrap_or("alpha");
-                            let frames = hk.get("frames").and_then(|v| v.as_u64()).unwrap_or(1);
-                            let ttl = hk
-                                .get("remaining_ms")
-                                .and_then(|v| v.as_u64())
-                                .map(|ms| format!(" • {:.1}s", ms as f32 / 1000.0))
-                                .unwrap_or_default();
-                            ui.caption(&format!("{id} ({blend}, {frames}f{ttl})"));
-                        }
-                        if ui.button("Clear Overlays").clicked() {
-                            ctx.client.call_rpc(
-                                "surfaces.clear_hook",
-                                json!({}),
-                                Some("Cleared surface overlays".into()),
-                                true,
-                            );
-                        }
-                    }
                 });
-            });
+                if !active_hooks.is_empty() {
+                    ui.separator();
+                    ui.subheading(&format!("Active Module Hooks ({})", active_hooks.len()));
+                    for hk in active_hooks.iter().take(4) {
+                        let id = hk.get("id").and_then(|v| v.as_str()).unwrap_or("hook");
+                        let blend = hk.get("blend").and_then(|v| v.as_str()).unwrap_or("alpha");
+                        let frames = hk.get("frames").and_then(|v| v.as_u64()).unwrap_or(1);
+                        let ttl = hk
+                            .get("remaining_ms")
+                            .and_then(|v| v.as_u64())
+                            .map(|ms| format!(" • {:.1}s", ms as f32 / 1000.0))
+                            .unwrap_or_default();
+                        ui.caption(&format!("{id} ({blend}, {frames}f{ttl})"));
+                    }
+                    if ui.button("Clear Overlays").clicked() {
+                        ctx.client.call_rpc(
+                            "surfaces.clear_hook",
+                            json!({}),
+                            Some("Cleared surface overlays".into()),
+                            true,
+                        );
+                    }
+                }
+            };
+
+            if side_by_side {
+                ui.horizontal(|ui| {
+                    ui.vertical(232.0, |ui| {
+                        render_preview(ui, self);
+                    });
+                    ui.space(10.0);
+                    ui.vertical(ui.available_width().max(180.0), |ui| {
+                        render_cal_deck(ui, self, ctx);
+                    });
+                });
+            } else {
+                render_preview(ui, self);
+                ui.space(8.0);
+                render_cal_deck(ui, self, ctx);
+            }
 
             ui.separator();
 
@@ -648,11 +671,12 @@ impl SurfacesPanel {
 
             let mat_refs: Vec<&str> = mat_modes.iter().map(|s| s.as_str()).collect();
             if !mat_refs.is_empty() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     ui.label("Effect Mode");
                     ui.space(8.0);
+                    let cb_w = ui.available_width().min(200.0).max(120.0);
                     if ComboBox::new(&mut self.mat_mode_idx, &mat_refs)
-                        .width(200.0)
+                        .width(cb_w)
                         .show(ui)
                     {
                         changed = true;
@@ -703,7 +727,7 @@ impl SurfacesPanel {
             }
 
             let tw = ctx.display.input_width(ui.available_width(), 0.55);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 ui.add(
                     TextEdit::new(&mut self.mat_text)
                         .hint("Custom scrolling text")
@@ -779,11 +803,12 @@ impl SurfacesPanel {
             let mut changed = false;
             let aura_refs: Vec<&str> = aura_modes.iter().map(|s| s.as_str()).collect();
             if !aura_refs.is_empty() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     ui.label("RGB Mode");
                     ui.space(8.0);
+                    let cb_w = ui.available_width().min(200.0).max(120.0);
                     if ComboBox::new(&mut self.aura_mode_idx, &aura_refs)
-                        .width(200.0)
+                        .width(cb_w)
                         .show(ui)
                     {
                         changed = true;
@@ -794,11 +819,12 @@ impl SurfacesPanel {
             let has_matrix = ctx.snap.has_capability("pixel_matrix");
             if has_matrix {
                 let style_labels: Vec<&str> = AURA_STYLES.iter().map(|(_, l)| *l).collect();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     ui.label("Sync Style");
                     ui.space(8.0);
+                    let cb_w = ui.available_width().min(200.0).max(120.0);
                     if ComboBox::new(&mut self.aura_style_idx, &style_labels)
-                        .width(200.0)
+                        .width(cb_w)
                         .show(ui)
                     {
                         changed = true;

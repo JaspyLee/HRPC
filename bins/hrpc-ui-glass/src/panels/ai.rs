@@ -102,7 +102,7 @@ impl AiPanel {
             }
         });
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             ui.add(
                 TextEdit::new(&mut self.slot_path)
                     .hint("Existing ComfyUI or Data path…")
@@ -158,7 +158,7 @@ impl AiPanel {
         );
         ui.caption(&format!("Models Dir: {models_dir}"));
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             if ui.prominent_button("Open Model Studio ↗").clicked() {
                 let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "local"));
             }

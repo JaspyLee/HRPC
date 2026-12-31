@@ -776,13 +776,17 @@ impl App for HrpcGlassApp {
                 config_dirty: &mut dirty,
             };
             region(ctx, ("page", panel.id()), page_rect, |ui| {
-                ScrollArea::new()
-                    .id(panel.id())
-                    .insets(12.0, if touch { 112.0 } else { 92.0 })
-                    .fade(16.0, 24.0)
-                    .show(ui, |ui| {
-                        panel.render(ui, &mut pctx);
-                    });
+                if panel.manages_own_scroll() {
+                    panel.render(ui, &mut pctx);
+                } else {
+                    ScrollArea::new()
+                        .id(panel.id())
+                        .insets(12.0, if touch { 112.0 } else { 92.0 })
+                        .fade(16.0, 24.0)
+                        .show(ui, |ui| {
+                            panel.render(ui, &mut pctx);
+                        });
+                }
             });
             if dirty {
                 self.config_dirty_since = Some(Instant::now());

@@ -35,6 +35,9 @@ pub trait GlassPanel {
     fn fast_poll_method(&self, _snap: &UiSnapshot) -> Option<&'static str> {
         None
     }
+    fn manages_own_scroll(&self) -> bool {
+        false
+    }
     fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>);
 }
 

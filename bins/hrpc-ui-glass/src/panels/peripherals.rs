@@ -91,7 +91,7 @@ impl PeripheralsPanel {
                 "Connected: {conn}  •  Opus: {opus}  •  {pps} pkt/s  •  Output: {out}"
             ));
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             if ui.button(if enabled { "Disable" } else { "Enable" }).clicked() {
                 ctx.client.toggle_module("ds_bt_mic", !enabled);
             }
@@ -156,10 +156,11 @@ impl PeripheralsPanel {
                 .iter()
                 .position(|m| m.eq_ignore_ascii_case(cur_vrr))
                 .unwrap_or(0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 ui.label("VRR Mode");
                 ui.space(8.0);
-                if ComboBox::new(&mut vrr_idx, &vrr_modes).width(160.0).show(ui) {
+                let cb_w = ui.available_width().min(160.0).max(110.0);
+                if ComboBox::new(&mut vrr_idx, &vrr_modes).width(cb_w).show(ui) {
                     let mode = vrr_modes[vrr_idx];
                     ctx.client.call_rpc(
                         "av.set_vrr",
