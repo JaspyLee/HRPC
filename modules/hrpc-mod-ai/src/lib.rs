@@ -407,10 +407,14 @@ impl HrpcModule for AiModule {
                     model_name: local_item.as_ref().map(|m| m.display_name.clone()),
                     base_model: Some(cached.latest_base_model),
                     preview_url: cached.latest_preview_url,
-                    tags: local_item.map(|m| m.tags).unwrap_or_default(),
+                    tags: local_item.as_ref().map(|m| m.tags.clone()).unwrap_or_default(),
                     nsfw: false,
                     description: None,
                     trained_words: Vec::new(),
+                    model_type: local_item
+                        .as_ref()
+                        .map(|m| m.model_type.clone())
+                        .filter(|s| !s.is_empty()),
                     replace_old_rel: if replace_old { Some(rel.to_string()) } else { None },
                 };
                 let _guard = self.rt.enter();

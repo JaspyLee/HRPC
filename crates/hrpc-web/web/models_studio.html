@@ -447,7 +447,10 @@ nav button.active{
         <select id="mdl-cat">
           <option value="All">All Categories</option>
           <option value="StableDiffusion">Checkpoints / Diffusion</option>
-          <option value="Lora">LoRAs</option>
+          <option value="Lora">LoRAs (incl. LyCORIS &amp; DoRA)</option>
+          <option value="LoraOnly">LoRA Only</option>
+          <option value="LyCORIS">LyCORIS (LoCon / LoHa / LoKr)</option>
+          <option value="DoRA">DoRA</option>
           <option value="VAE">VAE</option>
           <option value="text_encoders">Text Encoders</option>
           <option value="Embeddings">Embeddings</option>
@@ -546,7 +549,9 @@ nav button.active{
           <input id="audit-q" placeholder="Filter proposed moves…" style="min-width:190px" />
           <select id="audit-cat">
             <option value="All">All Categories</option>
-            <option value="Lora">Lora</option>
+            <option value="Lora">LoRA</option>
+            <option value="LyCORIS">LyCORIS</option>
+            <option value="DoRA">DoRA</option>
             <option value="StableDiffusion">StableDiffusion</option>
           </select>
           <button class="btn primary" id="btn-audit">Run Smart Audit</button>
@@ -1117,7 +1122,12 @@ async function loadModels(){
 
       const tags = document.createElement('div');
       tags.className = 'tags';
-      tags.innerHTML = `<span class="tag">${esc(it.category)}</span><span class="tag cyan">${esc(it.base_model || it.arch || '—')}</span><span class="tag">${(it.size_bytes / 1048576).toFixed(0)} MB</span>${updateBadgeHtml(it.update_info)}`;
+      const adapterBadge = it.model_type === 'DoRA'
+        ? `<span class="tag warn">DoRA</span>`
+        : it.model_type === 'LyCORIS'
+          ? `<span class="tag violet">LyCORIS${it.adapter_variant && it.adapter_variant !== 'LyCORIS' ? ' · ' + esc(it.adapter_variant) : ''}</span>`
+          : `<span class="tag">${esc(it.category)}</span>`;
+      tags.innerHTML = `${adapterBadge}<span class="tag cyan">${esc(it.base_model || it.arch || '—')}</span><span class="tag">${(it.size_bytes / 1048576).toFixed(0)} MB</span>${updateBadgeHtml(it.update_info)}`;
 
       body.append(title, rel, tags);
       card.append(wrap, body);
@@ -1406,6 +1416,7 @@ function renderMvVersionControls(card){
           nsfw: !!card.nsfw,
           description: card.description || v.description || '',
           trained_words: v.trained_words || [],
+          model_type: card.model_type || '',
         });
         toast('Download started: ' + f.name);
         if($('mv-status')) $('mv-status').textContent = 'Download queued: ' + f.name;
@@ -1544,6 +1555,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
         <div class="mv-mgmt-sec" id="mv-local-sec">
           <div class="mv-mgmt-lbl">Local Library Management</div>
           ${localItem ? `
+            ${localItem.comfy_loader_hint ? `<div class="sub" style="padding:6px 9px;border-radius:9px;background:rgba(56,189,248,.10);border:1px solid rgba(56,189,248,.28);color:#bae6fd">${esc(localItem.comfy_loader_hint)}</div>` : ''}
             <div class="mv-ctrl-row">
               <select id="mv-flag-sel" class="mv-ctrl-grow">${flagOpts}</select>
               ${resolvedId ? `<button class="btn warn" id="mv-chk-upd" type="button">Check Update</button>` : ''}
@@ -1558,6 +1570,19 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
                 <div class="mv-ctrl-row">
                   <input id="mi-name" placeholder="Display Name" value="${esc(localItem.display_name)}" class="mv-ctrl-grow" />
                   <input id="mi-base" placeholder="Base Model" value="${esc(localItem.base_model || '')}" class="mv-ctrl-grow" />
+                </div>
+                <div class="mv-ctrl-row">
+                  <select id="mi-type" class="mv-ctrl-grow" aria-label="Model Type">
+                    <option value="">Type: Auto / Keep (${esc(localItem.model_type || localItem.category)})</option>
+                    <option value="LORA" ${localItem.model_type === 'LORA' ? 'selected' : ''}>LORA</option>
+                    <option value="LyCORIS" ${localItem.model_type === 'LyCORIS' ? 'selected' : ''}>LyCORIS (LoCon / LoHa / LoKr)</option>
+                    <option value="DoRA" ${localItem.model_type === 'DoRA' ? 'selected' : ''}>DoRA</option>
+                    <option value="Checkpoint" ${localItem.model_type === 'Checkpoint' ? 'selected' : ''}>Checkpoint</option>
+                    <option value="VAE" ${localItem.model_type === 'VAE' ? 'selected' : ''}>VAE</option>
+                    <option value="Embedding" ${localItem.model_type === 'Embedding' ? 'selected' : ''}>Embedding</option>
+                    <option value="ControlNet" ${localItem.model_type === 'ControlNet' ? 'selected' : ''}>ControlNet</option>
+                    <option value="Upscaler" ${localItem.model_type === 'Upscaler' ? 'selected' : ''}>Upscaler</option>
+                  </select>
                 </div>
                 <input id="mi-tags" placeholder="Tags (comma-separated)" value="${esc((localItem.tags || []).join(', '))}" />
                 <div class="mv-ctrl-row" style="justify-content:space-between">
@@ -1688,12 +1713,15 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
     $('mi-save-meta').onclick = async () => {
       try{
         const tags = $('mi-tags').value.split(',').map(s=>s.trim()).filter(Boolean);
-        await rpc('ai.models_set_meta', {
+        const mtypeVal = $('mi-type')?.value || '';
+        const payload = {
           rel_path: localItem.rel_path,
           display_name: $('mi-name').value.trim(),
           base_model: $('mi-base').value.trim(),
           tags,
-        });
+        };
+        if(mtypeVal) payload.model_type = mtypeVal;
+        await rpc('ai.models_set_meta', payload);
         toast('Model metadata saved');
         $('mv-status').textContent = 'Sidecar metadata saved.';
         loadModels();
@@ -2630,7 +2658,14 @@ function renderAudit(){
   const cat = $('audit-cat').value;
   const list = $('audit-list');
   const filtered = auditMoves.map((m, idx) => ({ m, idx })).filter(({ m }) => {
-    if(cat !== 'All' && !m.rel_path.toLowerCase().startsWith(cat.toLowerCase() + '/')) return false;
+    if(cat === 'DoRA'){
+      const rl = m.rel_path.toLowerCase();
+      const dl = (m.dest_folder || '').toLowerCase();
+      if(!(rl.includes('/dora') || rl.startsWith('dora/') || dl.includes('dora'))) return false;
+    }else if(cat !== 'All'){
+      const cl = cat.toLowerCase() + '/';
+      if(!(m.rel_path.toLowerCase().startsWith(cl) || (m.dest_folder || '').toLowerCase().startsWith(cl))) return false;
+    }
     if(q && !`${m.display_name} ${m.rel_path} ${m.dest_folder} ${m.reason}`.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -2742,6 +2777,10 @@ const CIV_BASE_GROUPS = [
   ['SD Classic & SD 3.x', ['SD 1.5','SD 1.5 LCM','SD 1.5 Hyper','SD 2.1','SD 3','SD 3.5 Large','SD 3.5 Large Turbo','SD 3.5 Medium','Stable Cascade']],
 ];
 const CIV_TYPE_LABELS = {
+  LORA: 'LoRA (+ LyCORIS & DoRA)',
+  LORA_ONLY: 'LoRA Only',
+  LoCon: 'LyCORIS (LoCon / LoHa / LoKr)',
+  DoRA: 'DoRA',
   TextualInversion: 'Embedding',
   Controlnet: 'ControlNet',
   ComfyWorkflows: 'ComfyUI Workflows',
@@ -2749,7 +2788,7 @@ const CIV_TYPE_LABELS = {
   TextEncoder: 'Text Encoder',
   CLIPVision: 'CLIP Vision',
 };
-const CIV_DEFAULT_TYPES = ['Checkpoint','LORA','LoCon','DoRA','TextualInversion','VAE','Controlnet','Upscaler','TextEncoder','UNet','CLIPVision','MotionModule','Workflows','ComfyWorkflows','Wildcards','Poses','Detection','Hypernetwork','Other'];
+const CIV_DEFAULT_TYPES = ['Checkpoint','LORA','LORA_ONLY','LoCon','DoRA','TextualInversion','VAE','Controlnet','Upscaler','TextEncoder','UNet','CLIPVision','MotionModule','Workflows','ComfyWorkflows','Wildcards','Poses','Detection','Hypernetwork','Other'];
 
 function populateCivitaiEnums(enums){
   const baseSel = $('civ-base');
@@ -2776,7 +2815,12 @@ function populateCivitaiEnums(enums){
 
   const typeSel = $('civ-type');
   const prevType = typeSel.value || 'All';
-  const types = Array.isArray(enums?.model_types) && enums.model_types.length ? enums.model_types : CIV_DEFAULT_TYPES;
+  const rawTypes = Array.isArray(enums?.model_types) && enums.model_types.length ? enums.model_types.slice() : CIV_DEFAULT_TYPES.slice();
+  const types = [];
+  for(const t of rawTypes){
+    types.push(t);
+    if(t === 'LORA' && !rawTypes.includes('LORA_ONLY')) types.push('LORA_ONLY');
+  }
   typeSel.innerHTML = '<option value="All">All Types</option>' + types.map(t => `<option value="${esc(t)}">${esc(CIV_TYPE_LABELS[t] || t)}</option>`).join('');
   typeSel.value = Array.from(typeSel.options).some(o => o.value === prevType) ? prevType : 'All';
 }
@@ -2789,13 +2833,15 @@ async function loadCivitaiEnums(){
 }
 
 function defaultDestForType(mtype, base){
-  const root = mtype === 'Checkpoint' ? 'StableDiffusion'
-    : mtype === 'VAE' ? 'VAE'
-    : mtype === 'TextualInversion' ? 'Embeddings'
-    : mtype === 'Controlnet' ? 'ControlNet'
-    : mtype === 'Upscaler' ? 'ESRGAN'
-    : mtype === 'TextEncoder' ? 'TextEncoders'
-    : mtype === 'UNet' ? 'DiffusionModels'
+  const mt = String(mtype || '').toLowerCase();
+  const root = mt === 'checkpoint' ? 'StableDiffusion'
+    : mt === 'vae' ? 'VAE'
+    : mt === 'textualinversion' || mt === 'embedding' ? 'Embeddings'
+    : mt === 'controlnet' ? 'ControlNet'
+    : mt === 'upscaler' ? 'ESRGAN'
+    : mt === 'textencoder' ? 'TextEncoders'
+    : mt === 'unet' ? 'DiffusionModels'
+    : (mt === 'locon' || mt === 'lycoris') ? 'LyCORIS'
     : 'Lora';
   const b = (base || '').toLowerCase();
   const arch = b.includes('illustrious') ? 'Illustrious'
@@ -2818,7 +2864,8 @@ function defaultDestForType(mtype, base){
     : b.includes('sd 2') ? 'SD 2.1'
     : b.includes('sd 1') ? 'SD 1.5'
     : '';
-  return arch && (root === 'Lora' || root === 'StableDiffusion' || root === 'VAE' || root === 'Embeddings') ? `${root}/${arch}` : root;
+  if(mt === 'dora') return arch ? `Lora/${arch}/DoRA` : 'Lora/DoRA';
+  return arch && (root === 'Lora' || root === 'LyCORIS' || root === 'StableDiffusion' || root === 'VAE' || root === 'Embeddings') ? `${root}/${arch}` : root;
 }
 
 function syncCivitaiPagers(itemCount = null){

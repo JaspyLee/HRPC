@@ -149,6 +149,12 @@ pub struct LocalModelItem {
     pub description: String,
     #[serde(default)]
     pub trained_words: Vec<String>,
+    #[serde(default)]
+    pub model_type: String,
+    #[serde(default)]
+    pub adapter_variant: Option<String>,
+    #[serde(default)]
+    pub comfy_loader_hint: Option<String>,
 }
 
 fn find_sidecar_json(model_path: &Path) -> Option<Value> {
@@ -189,8 +195,151 @@ fn find_preview_rel(models_root: &Path, model_path: &Path) -> Option<String> {
     None
 }
 
-fn category_matches(folder_cat: &str, filter: &str) -> bool {
+fn has_delimited_token(hay: &str, token: &str) -> bool {
+    let h = hay.as_bytes();
+    let t = token.as_bytes();
+    if t.is_empty() || h.len() < t.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i + t.len() <= h.len() {
+        if &h[i..i + t.len()] == t {
+            let left_ok = i == 0 || !h[i - 1].is_ascii_alphabetic();
+            let right_ok = i + t.len() == h.len() || !h[i + t.len()].is_ascii_alphabetic();
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn detect_filename_adapter(rel_posix: &str, name: &str) -> Option<(&'static str, &'static str)> {
+    let hay = format!("{} {}", rel_posix, name).to_ascii_lowercase();
+    if has_delimited_token(&hay, "dora") {
+        return Some(("DoRA", "DoRA"));
+    }
+    if has_delimited_token(&hay, "loha") {
+        return Some(("LyCORIS", "LoHa"));
+    }
+    if has_delimited_token(&hay, "lokr") || hay.contains("illokr") || hay.contains("_lokr") || hay.contains("-lokr") {
+        return Some(("LyCORIS", "LoKr"));
+    }
+    if has_delimited_token(&hay, "locon") {
+        return Some(("LyCORIS", "LoCon"));
+    }
+    if has_delimited_token(&hay, "dylora") {
+        return Some(("LyCORIS", "DyLoRA"));
+    }
+    if has_delimited_token(&hay, "lycoris") {
+        return Some(("LyCORIS", "LyCORIS"));
+    }
+    if has_delimited_token(&hay, "ia3") {
+        return Some(("LyCORIS", "IA3"));
+    }
+    None
+}
+
+pub fn detect_model_type(
+    category: &str,
+    rel_posix: &str,
+    name: &str,
+    sidecar: Option<&Value>,
+) -> (String, Option<String>) {
+    let fn_hint = detect_filename_adapter(rel_posix, name);
+    let sc_type = sidecar.and_then(|s| {
+        s.get("ModelType")
+            .or_else(|| s.get("model_type"))
+            .or_else(|| s.get("type"))
+            .and_then(|v| v.as_str())
+    });
+    if let Some(raw) = sc_type.map(str::trim).filter(|s| !s.is_empty()) {
+        let low = raw.to_ascii_lowercase();
+        match low.as_str() {
+            "dora" => return ("DoRA".into(), Some("DoRA".into())),
+            "locon" => {
+                let var = fn_hint
+                    .filter(|(t, _)| *t == "LyCORIS")
+                    .map(|(_, v)| v)
+                    .unwrap_or("LoCon");
+                return ("LyCORIS".into(), Some(var.into()));
+            }
+            "lycoris" => {
+                let var = fn_hint
+                    .filter(|(t, _)| *t == "LyCORIS")
+                    .map(|(_, v)| v)
+                    .unwrap_or("LyCORIS");
+                return ("LyCORIS".into(), Some(var.into()));
+            }
+            "loha" => return ("LyCORIS".into(), Some("LoHa".into())),
+            "lokr" => return ("LyCORIS".into(), Some("LoKr".into())),
+            "dylora" => return ("LyCORIS".into(), Some("DyLoRA".into())),
+            "ia3" => return ("LyCORIS".into(), Some("IA3".into())),
+            "lora" => {
+                if let Some((t, v)) = fn_hint {
+                    return (t.into(), Some(v.into()));
+                }
+                return ("LORA".into(), Some("LoRA".into()));
+            }
+            "checkpoint" => return ("Checkpoint".into(), None),
+            "vae" => return ("VAE".into(), None),
+            "textualinversion" | "embedding" => return ("Embedding".into(), None),
+            "controlnet" => return ("ControlNet".into(), None),
+            "upscaler" => return ("Upscaler".into(), None),
+            "textencoder" | "text_encoder" => return ("TextEncoder".into(), None),
+            _ => return (raw.to_string(), None),
+        }
+    }
+
+    let cat = category.to_ascii_lowercase();
+    match cat.as_str() {
+        "lycoris" | "locon" => {
+            let var = fn_hint
+                .filter(|(t, _)| *t == "LyCORIS")
+                .map(|(_, v)| v)
+                .unwrap_or("LyCORIS");
+            ("LyCORIS".into(), Some(var.into()))
+        }
+        "dora" => ("DoRA".into(), Some("DoRA".into())),
+        "lora" | "loras" => {
+            if let Some((t, v)) = fn_hint {
+                (t.into(), Some(v.into()))
+            } else {
+                ("LORA".into(), Some("LoRA".into()))
+            }
+        }
+        "stablediffusion" | "checkpoints" | "diffusion_models" | "diffusionmodels" | "unet" => {
+            ("Checkpoint".into(), None)
+        }
+        "vae" | "approxvae" => ("VAE".into(), None),
+        "embeddings" => ("Embedding".into(), None),
+        "controlnet" => ("ControlNet".into(), None),
+        "esrgan" | "realesrgan" | "upscale_models" | "swinir" | "bsrgan" => {
+            ("Upscaler".into(), None)
+        }
+        "textencoders" | "text_encoders" | "clip" => ("TextEncoder".into(), None),
+        _ => (category.to_string(), None),
+    }
+}
+
+pub fn comfy_loader_hint(model_type: &str, adapter_variant: Option<&str>) -> Option<String> {
+    match model_type {
+        "DoRA" => Some(
+            "ComfyUI LoraLoader (DoRA weight-decomposed adapter; prefer 0.6–0.85 strength, avoid >1.0)".into(),
+        ),
+        "LyCORIS" => Some(format!(
+            "ComfyUI LoraLoader (LyCORIS {}; prefer 0.4–0.8 strength, keep combined stack total ~1.0)",
+            adapter_variant.unwrap_or("LyCORIS")
+        )),
+        "LORA" => Some("ComfyUI LoraLoader (standard LoRA; typical 0.6–1.0 strength)".into()),
+        _ => None,
+    }
+}
+
+fn category_matches(folder_cat: &str, model_type: &str, filter: &str) -> bool {
     let cat = folder_cat.to_ascii_lowercase();
+    let mt = model_type.to_ascii_lowercase();
     let f = filter.to_ascii_lowercase();
     if cat == f {
         return true;
@@ -199,12 +348,22 @@ fn category_matches(folder_cat: &str, filter: &str) -> bool {
         "stablediffusion" | "checkpoints" | "checkpoint" => {
             matches!(
                 cat.as_str(),
-                "stablediffusion" | "checkpoints" | "diffusion_models" | "unet"
+                "stablediffusion" | "checkpoints" | "diffusion_models" | "diffusionmodels" | "unet"
             )
         }
-        "lora" | "loras" => matches!(cat.as_str(), "lora" | "loras"),
+        "lora" | "loras" | "adapters" => {
+            matches!(cat.as_str(), "lora" | "loras" | "lycoris" | "locon" | "dora")
+                || matches!(mt.as_str(), "lora" | "lycoris" | "dora")
+        }
+        "loraonly" | "lora_only" => mt == "lora",
+        "lycoris" | "locon" | "loha" | "lokr" => {
+            matches!(cat.as_str(), "lycoris" | "locon") || mt == "lycoris"
+        }
+        "dora" => cat == "dora" || mt == "dora",
         "esrgan" | "upscale_models" => matches!(cat.as_str(), "esrgan" | "upscale_models"),
-        "text_encoders" | "clip" => matches!(cat.as_str(), "text_encoders" | "clip"),
+        "text_encoders" | "textencoders" | "clip" => {
+            matches!(cat.as_str(), "text_encoders" | "textencoders" | "clip")
+        }
         _ => false,
     }
 }
@@ -255,18 +414,20 @@ pub fn list_models(
         };
         let rel_posix = rel.to_string_lossy().replace('\\', "/");
         let category = rel_posix.split('/').next().unwrap_or("Other").to_string();
-        if let Some(ref cf) = cat_f
-            && !category_matches(&category, cf)
-        {
-            continue;
-        }
-
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_string();
         let sidecar = find_sidecar_json(path);
+        let (model_type, adapter_variant) =
+            detect_model_type(&category, &rel_posix, &name, sidecar.as_ref());
+        let loader_hint = comfy_loader_hint(&model_type, adapter_variant.as_deref());
+        if let Some(ref cf) = cat_f
+            && !category_matches(&category, &model_type, cf)
+        {
+            continue;
+        }
         let display_name = sidecar
             .as_ref()
             .and_then(|s| {
@@ -305,7 +466,11 @@ pub fn list_models(
             continue;
         }
         if let Some(ref q) = q_f {
-            let hay = format!("{display_name} {name} {rel_posix} {base_model}").to_ascii_lowercase();
+            let hay = format!(
+                "{display_name} {name} {rel_posix} {base_model} {model_type} {}",
+                adapter_variant.as_deref().unwrap_or("")
+            )
+            .to_ascii_lowercase();
             if !hay.contains(q) {
                 continue;
             }
@@ -383,6 +548,9 @@ pub fn list_models(
             nsfw,
             description,
             trained_words,
+            model_type,
+            adapter_variant,
+            comfy_loader_hint: loader_hint,
         });
     }
 
@@ -536,6 +704,9 @@ pub fn update_model_meta(models_dir: &str, rel_path: &str, patch: &Value) -> Res
     if let Some(v) = patch.get("base_model").and_then(|x| x.as_str()) {
         obj.insert("BaseModel".into(), Value::String(v.to_string()));
     }
+    if let Some(v) = patch.get("model_type").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        obj.insert("ModelType".into(), Value::String(v.to_string()));
+    }
     if let Some(v) = patch.get("notes").and_then(|x| x.as_str()) {
         obj.insert("Notes".into(), Value::String(v.to_string()));
     }
@@ -567,7 +738,11 @@ pub struct SmartSortMove {
 pub fn classify_theme(item: &LocalModelItem) -> &'static str {
     let text = format!("{} {} {}", item.display_name, item.name, item.tags.join(" "))
         .to_ascii_lowercase();
-    if item.category.eq_ignore_ascii_case("Lora") {
+    let is_adapter = matches!(
+        item.category.to_ascii_lowercase().as_str(),
+        "lora" | "loras" | "lycoris" | "locon" | "dora"
+    ) || matches!(item.model_type.as_str(), "LORA" | "LyCORIS" | "DoRA");
+    if is_adapter {
         if item.nsfw || text.contains("nsfw") || text.contains("hentai") {
             "NSFW Concepts"
         } else if text.contains("style") || text.contains("artist") {
@@ -591,7 +766,11 @@ pub fn classify_theme(item: &LocalModelItem) -> &'static str {
 pub fn smart_audit(models_dir: &str) -> Vec<SmartSortMove> {
     let mut plan = Vec::new();
     for item in list_models(models_dir, None, None, None, Some("name"), false, 0) {
-        if !matches!(item.category.as_str(), "Lora" | "StableDiffusion") {
+        let is_sortable_cat = matches!(
+            item.category.to_ascii_lowercase().as_str(),
+            "lora" | "lycoris" | "dora" | "stablediffusion"
+        ) || matches!(item.model_type.as_str(), "LyCORIS" | "DoRA");
+        if !is_sortable_cat {
             continue;
         }
         let current_folder = item
@@ -608,16 +787,30 @@ pub fn smart_audit(models_dir: &str) -> Vec<SmartSortMove> {
             continue;
         }
         let theme = classify_theme(&item);
-        let dest_folder = format!("{}/{}/{}", item.category, arch_dir, theme);
+        let dest_folder = if item.model_type == "LyCORIS" || item.category.eq_ignore_ascii_case("LyCORIS") {
+            format!("LyCORIS/{arch_dir}/{theme}")
+        } else if item.model_type == "DoRA" {
+            if item.category.eq_ignore_ascii_case("DoRA") {
+                format!("DoRA/{arch_dir}/{theme}")
+            } else {
+                format!("Lora/{arch_dir}/DoRA")
+            }
+        } else {
+            format!("{}/{arch_dir}/{theme}", item.category)
+        };
         if current_folder.eq_ignore_ascii_case(&dest_folder) {
             continue;
         }
+        let reason_type = item
+            .adapter_variant
+            .as_deref()
+            .unwrap_or(if item.model_type.is_empty() { item.category.as_str() } else { item.model_type.as_str() });
         plan.push(SmartSortMove {
             rel_path: item.rel_path,
             display_name: item.display_name,
             current_folder,
             dest_folder,
-            reason: format!("base={} theme={}", item.arch, theme),
+            reason: format!("type={reason_type} base={} theme={theme}", item.arch),
         });
     }
     plan
@@ -663,8 +856,62 @@ mod tests {
             nsfw: false,
             description: String::new(),
             trained_words: vec![],
+            model_type: "LORA".into(),
+            adapter_variant: Some("LoRA".into()),
+            comfy_loader_hint: None,
         };
         assert_eq!(classify_theme(&lora), "Quality Modifiers");
+    }
+
+    #[test]
+    fn detects_dora_and_lycoris_and_guards_false_positives() {
+        let sc_locon = serde_json::json!({ "ModelType": "LoCon" });
+        assert_eq!(
+            detect_model_type("LyCORIS", "LyCORIS/Illustrious/nyalia_loha_v8.safetensors", "nyalia_loha_v8.safetensors", Some(&sc_locon)),
+            ("LyCORIS".into(), Some("LoHa".into()))
+        );
+        assert_eq!(
+            detect_model_type("Lora", "Lora/Illustrious/anmi_lokr_v5.safetensors", "anmi_lokr_v5.safetensors", None),
+            ("LyCORIS".into(), Some("LoKr".into()))
+        );
+        assert_eq!(
+            detect_model_type("Lora", "Lora/Illustrious/my_dora_v1.safetensors", "my_dora_v1.safetensors", None),
+            ("DoRA".into(), Some("DoRA".into()))
+        );
+        // False-positive guards
+        assert_eq!(
+            detect_model_type("Lora", "Lora/Illustrious/pandora_style.safetensors", "pandora_style.safetensors", None),
+            ("LORA".into(), Some("LoRA".into()))
+        );
+        assert_eq!(
+            detect_model_type("Lora", "Lora/Illustrious/adorable_eyes.safetensors", "adorable_eyes.safetensors", None),
+            ("LORA".into(), Some("LoRA".into()))
+        );
+        assert!(category_matches("LyCORIS", "LyCORIS", "Lora"));
+        assert!(category_matches("Lora", "DoRA", "Lora"));
+        assert!(category_matches("Lora", "DoRA", "DoRA"));
+        assert!(!category_matches("Lora", "DoRA", "LoraOnly"));
+        assert!(!category_matches("LyCORIS", "LyCORIS", "LoraOnly"));
+    }
+
+    #[test]
+    fn smart_audit_routes_lycoris_and_dora_safely() {
+        let base = std::env::temp_dir().join(format!("hrpc_smart_adapter_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for rel in [
+            "LyCORIS/Illustrious/test_loha.safetensors",
+            "Lora/Illustrious/test_dora_v1.safetensors",
+        ] {
+            let p = base.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"mock").unwrap();
+        }
+        let moves = smart_audit(&base.to_string_lossy());
+        let loha_mv = moves.iter().find(|m| m.rel_path.contains("test_loha")).unwrap();
+        assert_eq!(loha_mv.dest_folder, "LyCORIS/Illustrious/SFW Concepts");
+        let dora_mv = moves.iter().find(|m| m.rel_path.contains("test_dora_v1")).unwrap();
+        assert_eq!(dora_mv.dest_folder, "Lora/Illustrious/DoRA");
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

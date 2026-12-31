@@ -1000,6 +1000,9 @@ mod tests {
             nsfw: false,
             description: String::new(),
             trained_words: vec![],
+            model_type: "LORA".into(),
+            adapter_variant: Some("LoRA".into()),
+            comfy_loader_hint: None,
         }
     }
 

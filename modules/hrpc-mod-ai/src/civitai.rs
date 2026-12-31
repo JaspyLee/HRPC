@@ -664,6 +664,20 @@ pub(crate) fn extract_next_cursor(meta: Option<&Value>) -> Option<String> {
     None
 }
 
+pub(crate) fn expand_civitai_search_types(model_type: &str) -> Vec<&str> {
+    let trimmed = model_type.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("All") {
+        return Vec::new();
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "lora" => vec!["LORA", "LoCon", "DoRA"],
+        "lora_only" | "loraonly" => vec!["LORA"],
+        "lycoris" | "locon" => vec!["LoCon"],
+        "dora" => vec!["DoRA"],
+        _ => vec![trimmed],
+    }
+}
+
 pub async fn search_models(
     api_key: &str,
     models_dir: &str,
@@ -694,8 +708,10 @@ pub async fn search_models(
         } else if q_trimmed.is_none() && page > 1 {
             qp.append_pair("page", &page.to_string());
         }
-        if let Some(mt) = model_type.filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("All")) {
-            qp.append_pair("types", mt.trim());
+        if let Some(mt) = model_type {
+            for ty in expand_civitai_search_types(mt) {
+                qp.append_pair("types", ty);
+            }
         }
         if let Some(bm) = base_model.filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("All")) {
             qp.append_pair("baseModels", bm.trim());
@@ -1285,6 +1301,8 @@ pub struct DownloadParams {
     #[serde(default)]
     pub trained_words: Vec<String>,
     #[serde(default)]
+    pub model_type: Option<String>,
+    #[serde(default)]
     pub replace_old_rel: Option<String>,
 }
 
@@ -1465,7 +1483,7 @@ pub fn spawn_download(
             .and_then(|s| s.to_str())
             .unwrap_or(&params.filename);
         let sidecar_path = dest_dir.join(format!("{stem}.cm-info.json"));
-        let sidecar = json!({
+        let mut sidecar = json!({
             "ModelId": params.model_id,
             "VersionId": params.version_id,
             "ModelName": params.model_name.unwrap_or_else(|| stem.to_string()),
@@ -1475,6 +1493,11 @@ pub fn spawn_download(
             "ModelDescription": params.description.unwrap_or_default(),
             "TrainedWords": params.trained_words,
         });
+        if let Some(mt) = params.model_type.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Some(obj) = sidecar.as_object_mut()
+        {
+            obj.insert("ModelType".into(), json!(mt));
+        }
         let _ = tokio::fs::write(&sidecar_path, serde_json::to_string_pretty(&sidecar).unwrap_or_default()).await;
 
         // Best-effort preview thumbnail download.
@@ -1772,5 +1795,15 @@ mod tests {
         assert_eq!(out["meta"]["seed"], 92001441500010u64);
         assert_eq!(out["wiring_layout"]["node_count"], 16);
         assert!(out["workflow_json"].as_str().unwrap().contains("KSampler"));
+    }
+
+    #[test]
+    fn expands_lora_search_to_include_locon_and_dora() {
+        assert_eq!(expand_civitai_search_types("LORA"), vec!["LORA", "LoCon", "DoRA"]);
+        assert_eq!(expand_civitai_search_types("lora_only"), vec!["LORA"]);
+        assert_eq!(expand_civitai_search_types("LyCORIS"), vec!["LoCon"]);
+        assert_eq!(expand_civitai_search_types("DoRA"), vec!["DoRA"]);
+        assert_eq!(expand_civitai_search_types("Checkpoint"), vec!["Checkpoint"]);
+        assert!(expand_civitai_search_types("All").is_empty());
     }
 }
