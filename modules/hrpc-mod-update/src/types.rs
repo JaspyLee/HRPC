@@ -99,6 +99,8 @@ pub struct UpdateConfig {
     pub allow_dirty_tree: bool,
     pub sync_both_slots: bool,
     pub edge_url: String,
+    #[serde(default)]
+    pub bin_dir: Option<PathBuf>,
 }
 
 impl Default for UpdateConfig {
@@ -121,6 +123,7 @@ impl Default for UpdateConfig {
             allow_dirty_tree: false,
             sync_both_slots: true,
             edge_url: format!("http://127.0.0.1:{DEFAULT_EDGE_PORT}"),
+            bin_dir: None,
         }
     }
 }
@@ -203,6 +206,12 @@ impl UpdateConfig {
         if let Some(v) = cfg.module_bool("update", "sync_both_slots") {
             out.sync_both_slots = v;
         }
+        if let Some(dir) = cfg.module_str("update", "bin_dir") {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                out.bin_dir = Some(PathBuf::from(trimmed));
+            }
+        }
         out
     }
 }
@@ -225,6 +234,24 @@ pub struct ReleaseArtifact {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanionArtifact {
+    pub target: String,
+    pub name: String,
+    pub binary: String,
+    pub url: String,
+    pub blake3: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanionInstallResult {
+    pub name: String,
+    pub path: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedReleaseManifest {
     pub schema_version: u32,
     pub tag: String,
@@ -232,6 +259,8 @@ pub struct SignedReleaseManifest {
     pub created_at_utc: String,
     pub min_protocol_version: u32,
     pub artifacts: Vec<ReleaseArtifact>,
+    #[serde(default)]
+    pub companions: Vec<CompanionArtifact>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

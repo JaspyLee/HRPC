@@ -47,26 +47,34 @@ jobs:
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
             bin_name: hrpcd.exe
+            ext: ".exe"
             asset_name: hrpcd-x86_64-pc-windows-msvc.exe
             cargo_args: ""
+            with_ui: true
             use_zigbuild: false
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin_name: hrpcd
+            ext: ""
             asset_name: hrpcd-x86_64-unknown-linux-gnu
             cargo_args: ""
+            with_ui: true
             use_zigbuild: false
           - runner: macos-latest
             target: aarch64-apple-darwin
             bin_name: hrpcd
+            ext: ""
             asset_name: hrpcd-aarch64-apple-darwin
             cargo_args: ""
+            with_ui: true
             use_zigbuild: false
           - runner: ubuntu-latest
             target: aarch64-unknown-linux-musl
             bin_name: hrpcd
+            ext: ""
             asset_name: hrpcd-aarch64-unknown-linux-musl
             cargo_args: "--no-default-features --features rpi-minimal,desktop-hw,web"
+            with_ui: false
             use_zigbuild: true
     steps:
       - uses: actions/checkout@v4
@@ -84,21 +92,23 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild
-      - name: Build hrpcd
+      - name: Build hrpcd and companions
         shell: bash
         run: |
+          mkdir -p dist
           if [ "${{ matrix.use_zigbuild }}" = "true" ]; then
             cargo zigbuild --release --target "${{ matrix.target }}" -p hrpcd ${{ matrix.cargo_args }}
-          else
-            cargo build --release --target "${{ matrix.target }}" -p hrpcd ${{ matrix.cargo_args }}
+            cargo zigbuild --release --target "${{ matrix.target }}" -p hrpcctl
+            cp "target/${{ matrix.target }}/release/hrpcd" "dist/${{ matrix.asset_name }}"
+            cp "target/${{ matrix.target }}/release/hrpcctl" "dist/hrpcctl-${{ matrix.target }}"
+          elif [ "${{ matrix.with_ui }}" = "true" ]; then
+            cargo build --release --target "${{ matrix.target }}" -p hrpcd -p hrpcctl -p hrpc-ui-glass -p hrpc-tray
+            EXT="${{ matrix.ext }}"
+            cp "target/${{ matrix.target }}/release/hrpcd${EXT}" "dist/${{ matrix.asset_name }}"
+            cp "target/${{ matrix.target }}/release/hrpcctl${EXT}" "dist/hrpcctl-${{ matrix.target }}${EXT}"
+            cp "target/${{ matrix.target }}/release/hrpc-ui-glass${EXT}" "dist/hrpc-ui-glass-${{ matrix.target }}${EXT}"
+            cp "target/${{ matrix.target }}/release/hrpc-tray${EXT}" "dist/hrpc-tray-${{ matrix.target }}${EXT}"
           fi
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "dist/${{ matrix.asset_name }}"
-      - name: Build Linux hrpcctl signer helper
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          cargo build --release --target "${{ matrix.target }}" -p hrpcctl
-          cp "target/${{ matrix.target }}/release/hrpcctl" dist/hrpcctl-linux-x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.target }}
@@ -122,16 +132,26 @@ jobs:
           SHA="${{ github.sha }}"
           SHORT_SHA="${SHA:0:7}"
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
-          chmod +x artifacts/hrpcctl-linux-x86_64
+          chmod +x artifacts/hrpcctl-x86_64-unknown-linux-gnu
           mkdir -p release
-          cp artifacts/hrpcd-* release/
+          cp artifacts/hrpcd-* artifacts/hrpcctl-* artifacts/hrpc-ui-glass-* artifacts/hrpc-tray-* release/
           if [ -n "$HRPC_RELEASE_SIGNING_KEY" ]; then
-            artifacts/hrpcctl-linux-x86_64 release-sign \
+            artifacts/hrpcctl-x86_64-unknown-linux-gnu release-sign \
               --key-env HRPC_RELEASE_SIGNING_KEY \
               --tag "$TAG" \
               --sha "$SHORT_SHA" \
               --base-url "$BASE_URL" \
               --out-dir release \
+              --companion "x86_64-pc-windows-msvc:hrpcctl:release/hrpcctl-x86_64-pc-windows-msvc.exe" \
+              --companion "x86_64-pc-windows-msvc:hrpc-ui-glass:release/hrpc-ui-glass-x86_64-pc-windows-msvc.exe" \
+              --companion "x86_64-pc-windows-msvc:hrpc-tray:release/hrpc-tray-x86_64-pc-windows-msvc.exe" \
+              --companion "x86_64-unknown-linux-gnu:hrpcctl:release/hrpcctl-x86_64-unknown-linux-gnu" \
+              --companion "x86_64-unknown-linux-gnu:hrpc-ui-glass:release/hrpc-ui-glass-x86_64-unknown-linux-gnu" \
+              --companion "x86_64-unknown-linux-gnu:hrpc-tray:release/hrpc-tray-x86_64-unknown-linux-gnu" \
+              --companion "aarch64-apple-darwin:hrpcctl:release/hrpcctl-aarch64-apple-darwin" \
+              --companion "aarch64-apple-darwin:hrpc-ui-glass:release/hrpc-ui-glass-aarch64-apple-darwin" \
+              --companion "aarch64-apple-darwin:hrpc-tray:release/hrpc-tray-aarch64-apple-darwin" \
+              --companion "aarch64-unknown-linux-musl:hrpcctl:release/hrpcctl-aarch64-unknown-linux-musl" \
               "x86_64-pc-windows-msvc:release/hrpcd-x86_64-pc-windows-msvc.exe" \
               "x86_64-unknown-linux-gnu:release/hrpcd-x86_64-unknown-linux-gnu" \
               "aarch64-apple-darwin:release/hrpcd-aarch64-apple-darwin" \

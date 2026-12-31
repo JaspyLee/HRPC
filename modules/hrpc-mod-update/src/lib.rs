@@ -13,9 +13,9 @@ pub mod types;
 pub mod verify;
 
 pub use types::{
-    BuildIdentity, FleetConsensus, InterlockStatus, PeerVersionRow, PersistedUpdateState,
-    ReleaseArtifact, SignedReleaseManifest, UpdateActionDecision, UpdateChannel, UpdateConfig,
-    UpdateMode,
+    BuildIdentity, CompanionArtifact, CompanionInstallResult, FleetConsensus, InterlockStatus,
+    PeerVersionRow, PersistedUpdateState, ReleaseArtifact, SignedReleaseManifest,
+    UpdateActionDecision, UpdateChannel, UpdateConfig, UpdateMode,
 };
 pub use verify::{
     decode_hex, encode_hex, generate_ed25519_keypair_hex, hash_file_blake3,
@@ -398,7 +398,7 @@ impl UpdateModule {
         Ok(self.status_json())
     }
 
-    fn apply_target(&self, allow_notify_override: bool) -> Result<Value, String> {
+    fn apply_target(&self, allow_notify_override: bool, ignore_interlocks: bool) -> Result<Value, String> {
         // Ensure latest consensus & interlocks are evaluated first.
         let _ = self.check_now(true);
 
@@ -428,7 +428,7 @@ impl UpdateModule {
                     by_peers.join(", ")
                 ));
             }
-            UpdateActionDecision::Blocked { reasons, .. } => {
+            UpdateActionDecision::Blocked { reasons, .. } if !ignore_interlocks => {
                 return Err(format!(
                     "update blocked by safety interlocks: {}",
                     reasons.join(", ")
@@ -451,10 +451,11 @@ impl UpdateModule {
         }
 
         let channel = self.effective_channel(repo_dir.as_ref());
+        let mut verified_manifest: Option<(SignedReleaseManifest, reqwest::blocking::Client)> = None;
         let staged_path = match channel {
             UpdateChannel::SignedRelease => {
                 let client = reqwest::blocking::Client::builder()
-                    .timeout(Duration::from_secs(60))
+                    .timeout(Duration::from_secs(120))
                     .build()
                     .map_err(|e| format!("http client: {e}"))?;
                 let manifest = git_ops::fetch_verified_release_manifest(
@@ -463,12 +464,14 @@ impl UpdateModule {
                     &client,
                 )?;
                 let staging_dir = hrpc_hal::cache_dir().join("updates");
-                git_ops::stage_from_signed_release(
+                let staged = git_ops::stage_from_signed_release(
                     &manifest,
                     &self.identity.build_target,
                     &staging_dir,
                     &client,
-                )?
+                )?;
+                verified_manifest = Some((manifest, client));
+                staged
             }
             UpdateChannel::GitSource | UpdateChannel::Auto => {
                 let Some(ref dir) = repo_dir else {
@@ -487,10 +490,29 @@ impl UpdateModule {
 
         match deploy_res {
             Ok(resp) if resp.ok => {
+                let companion_results = if let Some((manifest, client)) = verified_manifest {
+                    let staging_dir = hrpc_hal::cache_dir().join("updates");
+                    let bin_dir = git_ops::resolve_companion_bin_dir(&self.cfg, repo_dir.as_deref());
+                    git_ops::stage_and_install_companions(
+                        &manifest,
+                        &self.identity.build_target,
+                        &staging_dir,
+                        &bin_dir,
+                        &client,
+                    )
+                } else {
+                    Vec::new()
+                };
+                let all_comp_ok = !companion_results.is_empty()
+                    && companion_results.iter().all(|r| r.ok);
                 let mut rt = self.runtime.lock();
                 rt.persisted.last_attempted_sha = Some(target_sha.clone());
                 rt.persisted.last_deploy_epoch_s = Some(epoch_now());
-                rt.persisted.pending_ui_update_sha = Some(target_sha.clone());
+                rt.persisted.pending_ui_update_sha = if all_comp_ok {
+                    None
+                } else {
+                    Some(target_sha.clone())
+                };
                 rt.last_deploy_message = Some(resp.message.clone());
                 rt.last_error = None;
                 let _ = save_persisted_state(&self.state_path, &rt.persisted);
@@ -498,6 +520,7 @@ impl UpdateModule {
                     "ok": true,
                     "target_sha": target_sha,
                     "deploy": resp,
+                    "companions": companion_results,
                 }))
             }
             Ok(resp) => {
@@ -522,6 +545,44 @@ impl UpdateModule {
                 Err(format!("deploy error and quarantined '{target_sha}': {e}"))
             }
         }
+    }
+
+    fn install_companions_now(&self) -> Result<Value, String> {
+        if self.cfg.release_public_key_hex.trim().is_empty() {
+            return Err("release_public_key_hex not configured".to_string());
+        }
+        let repo_dir = self.runtime.lock().repo_dir.clone();
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|e| format!("http client: {e}"))?;
+        let manifest = git_ops::fetch_verified_release_manifest(
+            &self.cfg.release_manifest_url,
+            &self.cfg.release_public_key_hex,
+            &client,
+        )?;
+        let staging_dir = hrpc_hal::cache_dir().join("updates");
+        let bin_dir = git_ops::resolve_companion_bin_dir(&self.cfg, repo_dir.as_deref());
+        let results = git_ops::stage_and_install_companions(
+            &manifest,
+            &self.identity.build_target,
+            &staging_dir,
+            &bin_dir,
+            &client,
+        );
+        let all_ok = results.iter().all(|r| r.ok);
+        if all_ok && !results.is_empty() {
+            let mut rt = self.runtime.lock();
+            rt.persisted.pending_ui_update_sha = None;
+            let _ = save_persisted_state(&self.state_path, &rt.persisted);
+        }
+        Ok(json!({
+            "ok": all_ok,
+            "tag": manifest.tag,
+            "git_sha": manifest.git_sha,
+            "bin_dir": bin_dir.to_string_lossy(),
+            "companions": results,
+        }))
     }
 
     fn status_json(&self) -> Value {
@@ -581,7 +642,7 @@ impl UpdateModule {
                             UpdateActionDecision::ReadyToStage { .. }
                         );
                         if should_auto {
-                            let _ = me.apply_target(false);
+                            let _ = me.apply_target(false, false);
                         }
                     }
 
@@ -753,8 +814,13 @@ impl HrpcModule for UpdateModule {
                     .get("force")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
-                self.apply_target(force_notify)
+                let ignore_interlocks = params
+                    .get("ignore_interlocks")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                self.apply_target(force_notify, ignore_interlocks)
             }
+            "update.install_companions" => self.install_companions_now(),
             _ => Err(format!("unknown update method '{method}'")),
         }
     }
@@ -786,6 +852,7 @@ mod tests {
                 blake3: "00".repeat(32),
                 size_bytes: 1024,
             }],
+            companions: Vec::new(),
         }
     }
 
@@ -1078,5 +1145,50 @@ release_public_key_hex = "aabbccdd"
         if let Some(repo) = git_ops::detect_repo_dir(None) {
             assert!(git_ops::is_ancestor(&repo, "HEAD", "HEAD"));
         }
+    }
+
+    #[test]
+    fn manifest_with_companions_roundtrips_and_is_backward_compatible() {
+        let old_json = r#"{
+            "schema_version": 1,
+            "tag": "v0.1.1",
+            "git_sha": "c4eebcf",
+            "created_at_utc": "2026-12-30T00:00:00Z",
+            "min_protocol_version": 1,
+            "artifacts": []
+        }"#;
+        let parsed_old: SignedReleaseManifest = serde_json::from_str(old_json).unwrap();
+        assert!(parsed_old.companions.is_empty());
+
+        let (priv_hex, pub_hex) = generate_ed25519_keypair_hex().unwrap();
+        let mut m = sample_manifest("abc1234", PROTOCOL_VERSION);
+        m.companions.push(CompanionArtifact {
+            target: "x86_64-unknown-linux-gnu".into(),
+            name: "hrpcctl".into(),
+            binary: "hrpcctl-x86_64-unknown-linux-gnu".into(),
+            url: "https://example.invalid/hrpcctl".into(),
+            blake3: "001122".into(),
+            size_bytes: 42,
+        });
+        let raw = serde_json::to_vec(&m).unwrap();
+        let sig = sign_manifest_bytes(&raw, &priv_hex).unwrap();
+        assert!(verify_manifest_signature(&raw, &sig, &pub_hex).is_ok());
+    }
+
+    #[test]
+    fn atomic_install_binary_replaces_existing_file_cleanly() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("hrpc_atomic_inst_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("new_bin");
+        let dest = dir.join("hrpcctl");
+        fs::write(&dest, b"old").unwrap();
+        fs::write(&src, b"new-content").unwrap();
+        git_ops::atomic_install_binary(&src, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new-content");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

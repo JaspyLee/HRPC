@@ -2,8 +2,8 @@
 
 use clap::{Parser, Subcommand};
 use hrpc_mod_update::{
-    generate_ed25519_keypair_hex, hash_file_blake3, sign_manifest_bytes, ReleaseArtifact,
-    SignedReleaseManifest,
+    generate_ed25519_keypair_hex, hash_file_blake3, sign_manifest_bytes, CompanionArtifact,
+    ReleaseArtifact, SignedReleaseManifest,
 };
 use hrpc_proto::{
     DeployRequest, DeployResponse, EdgeStatus, ModuleStatus, PeerInfo, PROTOCOL_VERSION,
@@ -79,6 +79,9 @@ enum Cmd {
         base_url: String,
         #[arg(long, default_value = ".")]
         out_dir: String,
+        /// Optional companion binary specs in `<target>:<name>:<path>` format
+        #[arg(long = "companion")]
+        companions: Vec<String>,
         /// Artifact specs in `<target>:<path>` format
         artifacts: Vec<String>,
     },
@@ -112,6 +115,22 @@ enum UpdateCmd {
         target: String,
         #[arg(long, default_value_t = true)]
         force: bool,
+        #[arg(long, default_value_t = false)]
+        ignore_interlocks: bool,
+    },
+    /// Download, verify, and atomically install signed companion binaries (hrpcctl, ui-glass, tray)
+    InstallCompanions {
+        #[arg(long, default_value = "local")]
+        target: String,
+    },
+    /// Check, optionally apply updates/companions, and audit module health across all online fleet nodes
+    FleetRollout {
+        #[arg(long, default_value_t = false)]
+        apply: bool,
+        #[arg(long, default_value_t = false)]
+        companions: bool,
+        #[arg(long, default_value_t = false)]
+        ignore_interlocks: bool,
     },
     /// Mark running (or specified) SHA as verified for peer quorum
     Verify {
@@ -325,6 +344,194 @@ fn main() {
             }
         }
         Cmd::Update { action } => {
+            if let UpdateCmd::FleetRollout {
+                apply,
+                companions,
+                ignore_interlocks,
+            } = action
+            {
+                let long_client = reqwest::blocking::Client::builder()
+                    .timeout(Duration::from_secs(180))
+                    .build()
+                    .expect("build rollout http client");
+                let call_rpc = |target: &str, method: &str, params: Value| -> Result<Value, String> {
+                    long_client
+                        .post(format!("{base}/hrpc/v1/call"))
+                        .json(&json!({ "target": target, "method": method, "params": params }))
+                        .send()
+                        .map_err(|e| format!("http: {e}"))?
+                        .json::<Value>()
+                        .map_err(|e| format!("json: {e}"))
+                };
+
+                let manifest: Value = client
+                    .get(format!("{base}/hrpc/v1/manifest"))
+                    .send()
+                    .expect("manifest failed")
+                    .json()
+                    .expect("bad manifest json");
+                let peers: Vec<PeerInfo> = client
+                    .get(format!("{base}/hrpc/v1/peers"))
+                    .send()
+                    .expect("peers failed")
+                    .json()
+                    .expect("bad peers json");
+                let self_id = manifest.get("node_id").and_then(|v| v.as_str()).unwrap_or("");
+                let self_name = manifest.get("hostname").and_then(|v| v.as_str()).unwrap_or("local");
+
+                let mut targets: Vec<(String, String)> = vec![("local".into(), self_name.into())];
+                for p in peers {
+                    if !p.online || p.modules.is_empty() {
+                        continue;
+                    }
+                    if !self_id.is_empty() && p.node_id.as_deref() == Some(self_id) {
+                        continue;
+                    }
+                    targets.push((p.name.clone(), p.name));
+                }
+
+                let mut any_error = false;
+                let mut applied_any = false;
+                for (tgt, label) in &targets {
+                    let chk = call_rpc(tgt, "update.check", json!({ "fetch": true }));
+                    let mut remote_sha = String::new();
+                    let mut cur_sha = String::new();
+                    match chk {
+                        Ok(ref v) if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) => {
+                            let res = &v["result"];
+                            cur_sha = res.get("git_sha").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            remote_sha = res.get("remote_sha").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            if apply {
+                                let state = res.get("state").and_then(|x| x.as_str()).unwrap_or("");
+                                if state == "up_to_date" {
+                                    println!("[skip] {label}: already up_to_date @ {cur_sha}");
+                                } else {
+                                    println!("[apply] {label}: {cur_sha} -> {remote_sha} ...");
+                                    match call_rpc(
+                                        tgt,
+                                        "update.apply",
+                                        json!({ "force": true, "ignore_interlocks": ignore_interlocks }),
+                                    ) {
+                                        Ok(ar) if ar.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) => {
+                                            applied_any = true;
+                                            println!("[ok] {label}: deployed {}", ar.pointer("/result/target_sha").and_then(|x| x.as_str()).unwrap_or("?"));
+                                        }
+                                        Ok(ar) => {
+                                            any_error = true;
+                                            println!("[ERR] {label}: apply failed: {}", ar.get("error").and_then(|x| x.as_str()).unwrap_or("unknown"));
+                                        }
+                                        Err(e) => {
+                                            any_error = true;
+                                            println!("[ERR] {label}: apply request failed: {e}");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Ok(v) => {
+                            any_error = true;
+                            println!("[ERR] {label}: check failed: {}", v.get("error").and_then(|x| x.as_str()).unwrap_or("unknown"));
+                        }
+                        Err(e) => {
+                            any_error = true;
+                            println!("[ERR] {label}: check request failed: {e}");
+                        }
+                    }
+                    let _ = (cur_sha, remote_sha);
+                }
+
+                if apply && applied_any {
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+
+                if companions {
+                    for (tgt, label) in &targets {
+                        match call_rpc(tgt, "update.install_companions", json!({})) {
+                            Ok(cr) if cr.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) => {
+                                let inner_ok = cr.pointer("/result/ok").and_then(|x| x.as_bool()).unwrap_or(false);
+                                let cnt = cr.pointer("/result/companions").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                                if inner_ok {
+                                    println!("[companions] {label}: OK ({cnt} installed)");
+                                } else {
+                                    any_error = true;
+                                    println!("[companions] {label}: PARTIAL/ERR {}", cr["result"]);
+                                }
+                            }
+                            Ok(cr) => {
+                                any_error = true;
+                                println!("[companions] {label}: ERR {}", cr.get("error").and_then(|x| x.as_str()).unwrap_or("unknown"));
+                            }
+                            Err(e) => {
+                                any_error = true;
+                                println!("[companions] {label}: ERR {e}");
+                            }
+                        }
+                    }
+                }
+
+                println!("\n{:<20} {:<8} {:<10} {:<12} {:<10} {}", "NODE", "OS", "SHA", "MODE", "DEGRADED", "RESULT");
+                println!("{}", "-".repeat(78));
+                for (tgt, label) in &targets {
+                    let st = call_rpc(tgt, "update.status", json!({}));
+                    let mods = call_rpc(tgt, "modules.list", json!({}));
+                    let sha = st.as_ref().ok().and_then(|v| v.pointer("/result/git_sha")).and_then(|x| x.as_str()).unwrap_or("?");
+                    let mode = st.as_ref().ok().and_then(|v| v.pointer("/result/mode")).and_then(|x| x.as_str()).unwrap_or("?");
+                    let os_tgt = st.as_ref().ok().and_then(|v| v.pointer("/result/build_target")).and_then(|x| x.as_str()).unwrap_or("?");
+                    let os_short = if os_tgt.contains("windows") {
+                        "windows"
+                    } else if os_tgt.contains("apple") {
+                        "macos"
+                    } else if os_tgt.contains("musl") {
+                        "rpi"
+                    } else {
+                        "linux"
+                    };
+                    let mut issues = Vec::new();
+                    if let Ok(ref v) = st {
+                        if let Some(err) = v.pointer("/result/last_error").and_then(|x| x.as_str())
+                            && !err.is_empty()
+                        {
+                            issues.push(format!("upd:{err}"));
+                        }
+                        if let Some(q) = v.pointer("/result/quarantined_shas").and_then(|x| x.as_object())
+                            && !q.is_empty()
+                        {
+                            issues.push(format!("quarantine:{}", q.len()));
+                        }
+                    } else {
+                        issues.push("update.status unreachable".into());
+                    }
+                    let mut degraded = 0usize;
+                    if let Ok(ref mv) = mods
+                        && let Some(arr) = mv.get("result").and_then(|x| x.as_array())
+                    {
+                        for m in arr {
+                            let ms = m.get("state").and_then(|x| x.as_str()).unwrap_or("");
+                            let mid = m.get("id").and_then(|x| x.as_str()).unwrap_or("?");
+                            if ms == "degraded" {
+                                degraded += 1;
+                                issues.push(format!("mod:{mid}=degraded"));
+                            }
+                            if let Some(err) = m.get("last_error").and_then(|x| x.as_str())
+                                && !err.is_empty()
+                            {
+                                issues.push(format!("{mid}:{err}"));
+                            }
+                        }
+                    }
+                    let result_str = if issues.is_empty() {
+                        "OK".to_string()
+                    } else {
+                        any_error = true;
+                        issues.join("; ")
+                    };
+                    println!("{:<20} {:<8} {:<10} {:<12} {:<10} {}", label, os_short, sha, mode, degraded, result_str);
+                }
+                if any_error {
+                    std::process::exit(1);
+                }
+                return;
+            }
             let (target, method, params) = match action {
                 UpdateCmd::Status { target } => (target, "update.status", json!({})),
                 UpdateCmd::Check { target, no_fetch } => {
@@ -333,8 +540,17 @@ fn main() {
                 UpdateCmd::Mode { mode, target } => {
                     (target, "update.set_mode", json!({ "mode": mode }))
                 }
-                UpdateCmd::Apply { target, force } => {
-                    (target, "update.apply", json!({ "force": force }))
+                UpdateCmd::Apply {
+                    target,
+                    force,
+                    ignore_interlocks,
+                } => (
+                    target,
+                    "update.apply",
+                    json!({ "force": force, "ignore_interlocks": ignore_interlocks }),
+                ),
+                UpdateCmd::InstallCompanions { target } => {
+                    (target, "update.install_companions", json!({}))
                 }
                 UpdateCmd::Verify { sha, target } => {
                     let p = match sha {
@@ -350,8 +566,13 @@ fn main() {
                     };
                     (target, "update.clear_quarantine", p)
                 }
+                UpdateCmd::FleetRollout { .. } => unreachable!(),
             };
-            let v: Value = client
+            let rpc_client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(180))
+                .build()
+                .expect("build http client");
+            let v: Value = rpc_client
                 .post(format!("{base}/hrpc/v1/call"))
                 .json(&json!({ "target": target, "method": method, "params": params }))
                 .send()
@@ -380,7 +601,7 @@ fn main() {
                 std::process::exit(1);
             }
             if method == "oem_updates.status"
-                && let Some(data) = v.get("data")
+                && let Some(data) = v.get("result")
             {
                 let plat = data.get("platform");
                 let vendor = plat.and_then(|p| p.get("vendor")).and_then(|x| x.as_str()).unwrap_or("—");
@@ -435,6 +656,7 @@ fn main() {
             sha,
             base_url,
             out_dir,
+            companions,
             artifacts,
         } => {
             let key_hex = if let Some(env_name) = key_env {
@@ -471,6 +693,36 @@ fn main() {
                     size_bytes,
                 });
             }
+            let mut companion_entries = Vec::new();
+            for spec in companions {
+                let mut parts = spec.splitn(3, ':');
+                let (Some(target), Some(name), Some(path_str)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    eprintln!(
+                        "invalid companion spec '{spec}' (expected <target>:<name>:<path>)"
+                    );
+                    std::process::exit(2);
+                };
+                let path = PathBuf::from(path_str);
+                let size_bytes = fs::metadata(&path)
+                    .unwrap_or_else(|e| panic!("stat {}: {e}", path.display()))
+                    .len();
+                let blake3 = hash_file_blake3(&path).expect("hash companion artifact");
+                let filename = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(name)
+                    .to_string();
+                companion_entries.push(CompanionArtifact {
+                    target: target.to_string(),
+                    name: name.to_string(),
+                    binary: filename.clone(),
+                    url: format!("{base_clean}/{filename}"),
+                    blake3,
+                    size_bytes,
+                });
+            }
             let manifest = SignedReleaseManifest {
                 schema_version: 1,
                 tag,
@@ -478,6 +730,7 @@ fn main() {
                 created_at_utc: chrono::Utc::now().to_rfc3339(),
                 min_protocol_version: PROTOCOL_VERSION,
                 artifacts: entries,
+                companions: companion_entries,
             };
             let bytes =
                 serde_json::to_vec_pretty(&manifest).expect("serialize release manifest");

@@ -301,3 +301,185 @@ pub fn deploy_via_edge(
         .json::<DeployResponse>()
         .map_err(|e| format!("invalid edge deploy response: {e}"))
 }
+
+/// Resolves the target directory where companion binaries (`hrpcctl`, `hrpc-ui-glass`, `hrpc-tray`)
+/// are atomically installed on this node.
+pub fn resolve_companion_bin_dir(cfg: &crate::types::UpdateConfig, repo_dir: Option<&Path>) -> PathBuf {
+    if let Some(ref explicit) = cfg.bin_dir {
+        return explicit.clone();
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home).join(".local").join("bin");
+        }
+        hrpc_hal::data_dir().join("bin")
+    }
+    #[cfg(windows)]
+    {
+        if let Some(repo) = repo_dir {
+            let rel = repo.join("target").join("release");
+            if rel.is_dir() {
+                return rel;
+            }
+        }
+        hrpc_hal::data_dir().join("bin")
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = repo_dir;
+        hrpc_hal::data_dir().join("bin")
+    }
+}
+
+/// Installs `src` to `dest` atomically, handling running-binary replacement on both Unix
+/// and Windows (rename running `.exe` to `.exe.old` before moving the new binary into place).
+pub fn atomic_install_binary(src: &Path, dest: &Path) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create bin dir {}: {e}", parent.display()))?;
+    }
+    let tmp_name = format!(
+        "{}.new",
+        dest.file_name().and_then(|n| n.to_str()).unwrap_or("bin")
+    );
+    let tmp_path = dest.with_file_name(tmp_name);
+    fs::copy(src, &tmp_path).map_err(|e| format!("copy temp binary: {e}"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(&tmp_path) {
+            let mut perm = meta.permissions();
+            perm.set_mode(0o755);
+            let _ = fs::set_permissions(&tmp_path, perm);
+        }
+        fs::rename(&tmp_path, dest).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("atomic rename to {}: {e}", dest.display())
+        })?;
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    {
+        if fs::rename(&tmp_path, dest).is_ok() {
+            return Ok(());
+        }
+        // On Windows, a running .exe cannot be overwritten directly, but it can be renamed aside.
+        let old_name = format!(
+            "{}.old",
+            dest.file_name().and_then(|n| n.to_str()).unwrap_or("bin.exe")
+        );
+        let old_path = dest.with_file_name(old_name);
+        let _ = fs::remove_file(&old_path);
+        if dest.exists() {
+            fs::rename(dest, &old_path).map_err(|e| {
+                let _ = fs::remove_file(&tmp_path);
+                format!("rename running binary aside ({}): {e}", dest.display())
+            })?;
+        }
+        if let Err(e) = fs::rename(&tmp_path, dest) {
+            // Best-effort restore of previous binary if final move fails.
+            let _ = fs::rename(&old_path, dest);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("finalize binary at {}: {e}", dest.display()));
+        }
+        return Ok(());
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        fs::rename(&tmp_path, dest).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("atomic rename to {}: {e}", dest.display())
+        })
+    }
+}
+
+/// Downloads, BLAKE3-verifies, and atomically installs all companion binaries matching `build_target`
+/// from an already Ed25519-verified `SignedReleaseManifest`.
+pub fn stage_and_install_companions(
+    manifest: &SignedReleaseManifest,
+    build_target: &str,
+    staging_dir: &Path,
+    bin_dir: &Path,
+    client: &reqwest::blocking::Client,
+) -> Vec<crate::types::CompanionInstallResult> {
+    let mut results = Vec::new();
+    let matching: Vec<_> = manifest
+        .companions
+        .iter()
+        .filter(|c| c.target == build_target)
+        .collect();
+    if matching.is_empty() {
+        return results;
+    }
+    if let Err(e) = fs::create_dir_all(staging_dir) {
+        for c in matching {
+            results.push(crate::types::CompanionInstallResult {
+                name: c.name.clone(),
+                path: bin_dir.join(&c.name).to_string_lossy().into_owned(),
+                ok: false,
+                message: format!("create staging dir: {e}"),
+            });
+        }
+        return results;
+    }
+
+    for comp in matching {
+        let local_name = if cfg!(target_os = "windows") && !comp.name.ends_with(".exe") {
+            format!("{}.exe", comp.name)
+        } else {
+            comp.name.clone()
+        };
+        let dest_path = bin_dir.join(&local_name);
+        let dl_path = staging_dir.join(format!("{local_name}.download"));
+
+        let res = (|| -> Result<String, String> {
+            let bytes = client
+                .get(&comp.url)
+                .send()
+                .map_err(|e| format!("download failed: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("HTTP error: {e}"))?
+                .bytes()
+                .map_err(|e| format!("read body failed: {e}"))?;
+            if comp.size_bytes > 0 && bytes.len() as u64 != comp.size_bytes {
+                return Err(format!(
+                    "size mismatch: expected {}, got {}",
+                    comp.size_bytes,
+                    bytes.len()
+                ));
+            }
+            fs::write(&dl_path, &bytes).map_err(|e| format!("write staging file: {e}"))?;
+            if let Err(e) = verify_file_blake3(&dl_path, &comp.blake3) {
+                let _ = fs::remove_file(&dl_path);
+                return Err(e);
+            }
+            atomic_install_binary(&dl_path, &dest_path)?;
+            let _ = fs::remove_file(&dl_path);
+            Ok(format!("installed {} bytes", bytes.len()))
+        })();
+
+        match res {
+            Ok(msg) => results.push(crate::types::CompanionInstallResult {
+                name: comp.name.clone(),
+                path: dest_path.to_string_lossy().into_owned(),
+                ok: true,
+                message: msg,
+            }),
+            Err(err) => {
+                let _ = fs::remove_file(&dl_path);
+                results.push(crate::types::CompanionInstallResult {
+                    name: comp.name.clone(),
+                    path: dest_path.to_string_lossy().into_owned(),
+                    ok: false,
+                    message: err,
+                });
+            }
+        }
+    }
+    results
+}
