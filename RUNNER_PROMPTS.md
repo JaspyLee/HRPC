@@ -34,49 +34,51 @@ First task:
 
 ---
 
-## 2. `pc-i7-8700-4060` (Windows 11 / Linux — Secondary GPU, Vault Mirror & WoL Burst Worker)
+## 2. `pc-i7-8700-4060` (Bazzite / Linux x86_64 — Secondary GPU, Vault Mirror & WoL Burst Worker)
 
-> First clone/sync on the **i7-8700 + RTX 4060** PC (`git clone https://github.com/JaspyLee/HRPC.git C:\hrpc` or `~/hrpc` on Linux), open that folder in Antigravity, and paste the block below.
+> First clone on the **i7-8700 + RTX 4060** PC running **Bazzite** (`git clone https://github.com/JaspyLee/HRPC.git ~/hrpc`), open `~/hrpc` in Antigravity, and paste the block below.
 
 ```text
-You are the secondary GPU worker runner for HRPC (node: `pc-i7-8700-4060`, Tailscale peer e.g. `player-2`).
-Goal: Set up, verify, and run an ultra-lightweight, dual-slot HRPC node on this Intel Core i7-8700 + NVIDIA RTX 4060 (8 GB) PC as a Wake-on-LAN burst worker, backup vault mirror, and client-only save-sync peer — cleanly genericized so it runs with zero AMD/ASUS/RYUO errors.
+You are the secondary GPU worker runner for HRPC on Bazzite (node: `pc-i7-8700-4060`, Tailscale peer e.g. `player-2`).
+Goal: Set up, verify, and run an ultra-lightweight, dual-slot HRPC node on this Intel Core i7-8700 + NVIDIA RTX 4060 (8 GB) PC running Bazzite (immutable Fedora Atomic Linux) as a Wake-on-LAN burst worker, backup vault mirror, and client-only save-sync peer — cleanly genericized with zero AMD/ASUS/RYUO errors.
 
 Read first:
 - `AGENTS.md` (especially §3 "Concurrent Multi-Runner Git Sync Protocol"), `PROJECT.md`, `subprojects/nodes/pc-i7-8700-4060/PROJECT.md`, and `subprojects/nodes/pc-i7-8700-4060/hrpc.node.example.toml`.
-- Inspect `modules/hrpc-mod-x3d-hw`, `modules/hrpc-mod-power`, and `bins/hrpc-ui-glass` (`src/panels/`) to keep vendor/OS code strictly isolated and `hrpc-ui-glass` hardware-agnostic.
+- Inspect `crates/hrpc-hal`, `modules/hrpc-mod-x3d-hw`, `modules/hrpc-mod-power`, and `bins/hrpc-ui-glass` (`src/platform/`, `src/panels/`) to keep vendor/OS code strictly isolated and `hrpc-ui-glass` hardware-agnostic.
 
-Step 1 — Sync & Hardware Inventory (non-destructive):
+Step 1 — Bazzite Sync & Hardware Inventory (immutable-OS safe):
 1. Verify `origin` is `https://github.com/JaspyLee/HRPC.git`, ensure Git `user.name`/`user.email` are set, and run `git pull --rebase --autostash origin main`.
-2. Check OS (`Windows 11` or `Linux`), Tailscale status, NVIDIA driver / NVML availability, PSU wattage, and NIC Wake-on-LAN (Magic Packet) settings. Record the active LAN MAC address for WoL coordination (do NOT commit personal MACs, IPs, or configs).
+2. Remember Bazzite is immutable Fedora Atomic (`rpm-ostree`): do NOT `dnf install` onto `/usr`. Use user-space `rustup` in `$HOME`, or a `distrobox` build container if Linux build headers (`pkg-config`, `openssl-devel`, `wayland-devel`, `libxkbcommon-devel`, etc.) are missing, and keep all installed binaries/configs strictly in user space (`~/.local/bin/`, `~/.config/hrpc/`, `~/.local/share/hrpc/`).
+3. Inspect Tailscale status, Bazzite NVIDIA driver / NVML (`nvidia-smi`), Intel `hwmon`/RAPL sysfs, PSU wattage, and NIC Wake-on-LAN settings (check `ethtool` / `nmcli`). Record the LAN MAC address locally for WoL coordination (do NOT commit personal MACs, IPs, or configs).
 
-Step 2 — Generic Intel / NVIDIA Desktop Compatibility:
-- Ensure `hrpcd` detects non-AMD / non-ASUS hardware gracefully and NEVER errors, crashes, or logs spam looking for AMD Ryzen SMU (`RyzenSMU.bin`), ASUS B650E-I WMI fans, or ROG RYUO III USB HID.
-- Feed NVIDIA NVML GPU power/temp/VRAM/clock + CPU utilization/temp telemetry into `hrpc-mod-power` using the `GenericDesktop` preset (`supply_mode = "atx_80plus_gold"`, `psu_rated_w = 650.0`, `wall_path = "surge_protector"`, `allow_fuzzy_inference = true`).
-- Support NVML GPU power-limit caps + OS power plans (`silent` / `balanced` / `turbo`) cleanly inside hardware-gated code without requiring AMD/ASUS drivers.
+Step 2 — Generic Intel / NVIDIA Linux Compatibility:
+- Ensure `hrpcd` detects non-AMD / non-ASUS hardware gracefully and NEVER errors, crashes, or logs spam looking for AMD Ryzen SMU, ASUS WMI/fans, or ROG RYUO III USB HID.
+- Feed Linux NVIDIA NVML / `nvidia-smi` GPU power/temp/VRAM/clock + Intel `hwmon`/RAPL CPU telemetry into `hrpc-mod-power` using the `GenericDesktop` preset (`supply_mode = "atx_80plus_gold"`, `psu_rated_w = 650.0`, `wall_path = "surge_protector"`, `allow_fuzzy_inference = true`).
+- Support NVML power-limit caps / power profiles (`silent` / `balanced` / `turbo`) cleanly inside `#[cfg(target_os = "linux")]` gated code without breaking Windows/macOS builds or fighting existing Bazzite services.
+- Note: cooperate with `rog-ally-x` (also Bazzite) so shared Linux HAL improvements (`crates/hrpc-hal`, `hrpc-ui-glass/src/platform/linux.rs`) stay generic and cleanly separated from handheld-only (`hhd` / Ally X) code.
 
 Step 3 — Minimal Footprint & Capability-Driven UI:
 - Keep this node ultra-lightweight (`< 15–25 MB` active daemon RSS): keep `surfaces`, `ds_bt_mic`, `av`, and `ai` disabled by default (enable `ai` only if explicitly opted in for 8 GB burst inference).
 - Enable only `telemetry`, `power`, `tuning`, `ops`, and client-only `library` / `assets`.
-- Confirm `bins/hrpc-ui-glass` capability-driven panels automatically hide absent X3D/RYUO/AI modules when targeting this node.
+- Confirm `bins/hrpc-ui-glass` capability-driven panels automatically hide absent X3D/RYUO/AI/handheld modules when targeting this node (create `~/.local/share/applications/hrpc-ui-glass.desktop` only if using the local glass panel).
 
-Step 4 — Config, Dual-Slot Service & Verification:
-1. Copy `subprojects/nodes/pc-i7-8700-4060/hrpc.node.example.toml` to `%APPDATA%\HRPC\hrpc.toml` (or `~/.config/hrpc/hrpc.toml` on Linux). Keep `role = "client"`, `library_host = false`, `host_peer = "pc-9800x3d-5070"`, `host_config_isolation = true`, and `exclude_shader_caches = true`.
-2. Run HRPC tests and `cargo build --release -p hrpc-edge -p hrpcd -p hrpcctl -p hrpc-tray` (add `-p hrpc-ui-glass` if using the local glass panel).
-3. Stage both A/B slots (`%APPDATA%\HRPC\slots\{a,b}\hrpcd.exe` or `~/.local/share/hrpc/slots/{a,b}/hrpcd`).
-4. On Windows: register & start `\HRPC-Edge` (at logon, headless) and optional `\HRPC-Tray` + Start Menu shortcut (`packaging/windows/install-start-menu-shortcut.ps1`). On Linux: install `systemd --user` `hrpc-edge.service` with lingering enabled.
-5. Verify live:
-   - `hrpcctl status`, `hrpcctl modules`, and `hrpcctl peers` (confirm discovery of `jaspers-pc`, `rog-flow`, `ally-x`, and `jaspers-mac-mini` over Tailscale).
+Step 4 — Config, `systemd --user` Dual-Slot Service & Verification:
+1. Copy `subprojects/nodes/pc-i7-8700-4060/hrpc.node.example.toml` to `~/.config/hrpc/hrpc.toml`. Keep `role = "client"`, `library_host = false`, `host_peer = "pc-9800x3d-5070"`, `host_config_isolation = true`, and `exclude_shader_caches = true`.
+2. Run HRPC tests and `cargo build --release -p hrpc-edge -p hrpcd -p hrpcctl` (add `-p hrpc-ui-glass` if using the local glass panel; keep `hrpc-tray` optional on Gaming Mode).
+3. Install binaries to `~/.local/bin/` and stage both A/B slots (`~/.local/share/hrpc/slots/{a,b}/hrpcd`).
+4. Install and enable `~/.config/systemd/user/hrpc-edge.service` with `loginctl enable-linger "$USER"` so `hrpc-edge` survives Gaming Mode <-> Desktop Mode switches and stays reachable headless.
+5. Configure/verify persistent Wake-on-LAN via NetworkManager (`nmcli connection modify <eth-conn> 802-3-ethernet.wake-on-lan magic`) if not already enabled (verify with `ethtool`), and check expected wake-to-rejoin latency (`< 10 s`).
+6. Verify live:
+   - `systemctl --user status hrpc-edge`, idle RSS, `hrpcctl status`, `hrpcctl modules`, and `hrpcctl peers` (confirm discovery of `jaspers-pc`, `rog-flow`, `ally-x`, and `jaspers-mac-mini` over Tailscale).
    - `hrpcctl call local telemetry.snapshot` and `hrpcctl call local power.status` return clean RTX 4060 / power data with zero AMD/ASUS errors.
-   - `hrpcctl deploy --from target/release/hrpcd.exe --sync-both` (drop `.exe` on Linux) succeeds cleanly without dropping connections.
-   - Report WoL readiness (NIC Magic Packet enabled + expected wake-to-rejoin latency `< 10 s`).
+   - `hrpcctl deploy --from target/release/hrpcd --sync-both` succeeds cleanly without dropping connections.
 
 Strict invariants:
 - NEVER set `library_host = true` or expose game library catalogs from this machine.
-- Save-sync safety: enforce `min_sync_peers = 2`, `require_quorum_agreement = true`, `progress_guard = true`, `first_boot_monitor = true`, `first_boot_bkp_archive = true`, and `auto_redirect_new_saves = true` (leaf title folders only, after clean exit). Isolate RTX 4060 graphics configs and never sync GPU shader caches.
+- Save-sync safety: enforce `min_sync_peers = 2`, `require_quorum_agreement = true`, `progress_guard = true`, `first_boot_monitor = true`, `first_boot_bkp_archive = true`, and `auto_redirect_new_saves = true` using POSIX symlinks ONLY after verifying Flatpak / Steam Pressure-Vessel (`STEAM_COMPAT_MOUNTS`) sandbox visibility (fall back to `copy_only` when sandboxed). Never redirect shared roots (`$XDG_DATA_HOME`, `Documents`, etc.). Isolate RTX 4060 / Linux graphics configs and never sync GPU shader caches across dissimilar GPUs/drivers.
 - Off-grid behavior: stay asleep/off by default when on Bluetti Elite 300 battery; wake via WoL only for Tier 1 Solar Surplus burst work; gracefully sleep first on Tier 2 (`40–80%` SoC).
-- Follow `AGENTS.md` §3: put any Intel/NVIDIA fixes in isolated modules/stubs, inspect `git status -s` / `git diff --cached --stat`, NEVER commit ComfyUI, models, media, `hrpc.toml`, keys, saves, or binaries, run `git pull --rebase origin main` + re-test before pushing, and NEVER force-push `main`.
-- NEVER kill `hrpc-edge` or `hrpcd` directly to upgrade — always use `hrpcctl deploy --from <hrpcd> --sync-both`.
+- Follow `AGENTS.md` §3: put any Intel/NVIDIA/Linux fixes in isolated modules/stubs, inspect `git status -s` / `git diff --cached --stat`, NEVER commit ComfyUI, models, media, `hrpc.toml`, keys, saves, or binaries, run `git pull --rebase origin main` + re-test before pushing, and NEVER force-push `main`.
+- NEVER kill `hrpc-edge` or `hrpcd` directly to upgrade — always use `hrpcctl deploy --from target/release/hrpcd --sync-both`.
 ```
 
 ---
