@@ -1,0 +1,2 @@
+# Minimal least-privilege sudoers entry for HRPC-OS Setup & Auth WebUI
+hrpc ALL=(root) NOPASSWD: /usr/local/sbin/hrpc-os-ctl

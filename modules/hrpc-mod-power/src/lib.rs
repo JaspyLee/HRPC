@@ -22,6 +22,7 @@ pub enum PlatformPreset {
     RogFlowZ13,
     GenericDesktop,
     AppleSiliconDesktop,
+    ArmSbc,
 }
 
 impl PlatformPreset {
@@ -32,6 +33,7 @@ impl PlatformPreset {
             PlatformPreset::RogFlowZ13 => PlatformProfile::rog_flow_z13(),
             PlatformPreset::GenericDesktop => PlatformProfile::generic_desktop(),
             PlatformPreset::AppleSiliconDesktop => PlatformProfile::apple_silicon_desktop(),
+            PlatformPreset::ArmSbc => PlatformProfile::arm_sbc(),
         };
         if psu_rated_w > 0.0 {
             p.psu_rated_w = psu_rated_w;
@@ -77,6 +79,7 @@ fn parse_preset(s: &str) -> Option<PlatformPreset> {
         "apple_silicon_desktop" | "applesilicondesktop" | "mac_mini" | "apple_silicon" => {
             Some(PlatformPreset::AppleSiliconDesktop)
         }
+        "arm_sbc" | "armsbc" | "sbc" | "rpi" => Some(PlatformPreset::ArmSbc),
         _ => None,
     }
 }
@@ -112,7 +115,10 @@ impl PowerModuleConfig {
         let mut out = Self {
             preset: default_preset,
             psu_rated_w: default_preset.to_profile(0.0).psu_rated_w,
-            peripherals_w: if default_preset == PlatformPreset::AppleSiliconDesktop {
+            peripherals_w: if matches!(
+                default_preset,
+                PlatformPreset::AppleSiliconDesktop | PlatformPreset::ArmSbc
+            ) {
                 0.0
             } else {
                 8.0

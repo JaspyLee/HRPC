@@ -1,0 +1,993 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>HRPC-OS — Setup &amp; Auth</title>
+<style>
+:root{
+  --bg0:#050811;--bg1:#0b1224;--glass:rgba(255,255,255,.06);--glass-hi:rgba(255,255,255,.11);
+  --border:rgba(255,255,255,.14);--border-hi:rgba(125,211,252,.42);
+  --txt:#eef2ff;--muted:rgba(218,228,255,.64);
+  --cyan:#38bdf8;--violet:#a78bfa;--emerald:#34d399;--amber:#fbbf24;--rose:#fb7185;
+  --r:18px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+  color:var(--txt);background:
+    radial-gradient(960px 620px at 8% -12%, rgba(56,189,248,.24), transparent 60%),
+    radial-gradient(840px 600px at 92% 6%, rgba(167,139,250,.22), transparent 58%),
+    radial-gradient(760px 540px at 50% 108%, rgba(52,211,153,.16), transparent 60%),
+    linear-gradient(160deg,var(--bg0),var(--bg1));
+  min-height:100vh;padding:14px;line-height:1.45;
+}
+.shell{max-width:1320px;margin:0 auto;display:flex;flex-direction:column;gap:14px;padding-bottom:32px}
+.glass{
+  background:var(--glass);backdrop-filter:blur(22px) saturate(150%);-webkit-backdrop-filter:blur(22px) saturate(150%);
+  border:1px solid var(--border);border-radius:var(--r);
+  box-shadow:0 12px 36px rgba(0,0,0,.40),inset 0 1px 0 rgba(255,255,255,.14);
+}
+header{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
+  padding:12px 16px;position:sticky;top:10px;z-index:25;
+}
+.brand{display:flex;align-items:center;gap:11px;font-weight:700;letter-spacing:.3px}
+.logo{
+  width:36px;height:36px;border-radius:12px;
+  background:linear-gradient(135deg,#38bdf8,#8b5cf6 60%,#34d399);
+  display:grid;place-items:center;font-size:13px;font-weight:800;color:#fff;
+  box-shadow:0 6px 20px rgba(56,189,248,.35);flex-shrink:0;
+}
+.sub{font-size:12px;color:var(--muted)}
+.pills{display:flex;flex-wrap:wrap;align-items:center;gap:7px;font-size:12px}
+.pill{
+  padding:5px 10px;border-radius:999px;background:rgba(255,255,255,.07);
+  border:1px solid rgba(255,255,255,.13);color:var(--txt);white-space:nowrap;
+  display:inline-flex;align-items:center;gap:6px;
+}
+.pill .dot{width:7px;height:7px;border-radius:50%;background:rgba(148,163,184,.7)}
+.pill.ok{border-color:rgba(52,211,153,.48);color:#a7f3d0}
+.pill.ok .dot{background:var(--emerald);box-shadow:0 0 8px var(--emerald)}
+.pill.warn{border-color:rgba(251,191,36,.48);color:#fde68a}
+.pill.warn .dot{background:var(--amber);box-shadow:0 0 8px var(--amber)}
+.pill.err{border-color:rgba(251,113,133,.48);color:#fecdd3}
+.pill.err .dot{background:var(--rose);box-shadow:0 0 8px var(--rose)}
+.pill.info{border-color:rgba(56,189,248,.48);color:#bae6fd}
+.pill.info .dot{background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
+
+.stepper{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;padding:10px;
+}
+.step{
+  display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:13px;
+  background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);cursor:pointer;
+  transition:.16s;
+}
+.step:hover{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.2)}
+.step .orb{
+  width:28px;height:28px;border-radius:50%;display:grid;place-items:center;
+  font-size:12px;font-weight:800;flex-shrink:0;
+  background:rgba(148,163,184,.18);color:#cbd5e1;border:1px solid rgba(148,163,184,.3);
+}
+.step.ok .orb{background:rgba(52,211,153,.22);color:#6ee7b7;border-color:rgba(52,211,153,.55);box-shadow:0 0 14px rgba(52,211,153,.28)}
+.step.warn .orb{background:rgba(251,191,36,.2);color:#fde68a;border-color:rgba(251,191,36,.5);box-shadow:0 0 14px rgba(251,191,36,.2)}
+.step .st-t{font-size:12.5px;font-weight:650}
+.step .st-s{font-size:11px;color:var(--muted)}
+
+.unlock-bar{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
+  padding:11px 16px;
+}
+.unlock-bar.locked{border-color:rgba(251,191,36,.42);background:rgba(251,191,36,.06)}
+.unlock-bar.unlocked{border-color:rgba(52,211,153,.42);background:rgba(52,211,153,.05)}
+
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(370px,1fr));gap:14px}
+@media(max-width:460px){.grid{grid-template-columns:1fr}}
+.card{padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+.card.span-2{grid-column:span 2}
+@media(max-width:900px){.card.span-2{grid-column:span 1}}
+.card h3{font-size:15px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.col{display:flex;flex-direction:column;gap:7px}
+.btn{
+  padding:8px 13px;border-radius:11px;border:1px solid rgba(255,255,255,.16);cursor:pointer;
+  background:rgba(255,255,255,.08);color:var(--txt);font-weight:600;font-size:12.5px;transition:.14s;
+  text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;
+}
+.btn:hover:not(:disabled){background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.28)}
+.btn:disabled{opacity:.42;cursor:not-allowed}
+.btn.primary{background:linear-gradient(135deg,rgba(56,189,248,.42),rgba(139,92,246,.38));border-color:rgba(125,211,252,.55)}
+.btn.good{background:rgba(52,211,153,.20);border-color:rgba(52,211,153,.50);color:#a7f3d0}
+.btn.warn{background:rgba(251,191,36,.18);border-color:rgba(251,191,36,.48);color:#fde68a}
+.btn.danger{background:rgba(251,113,133,.18);border-color:rgba(251,113,133,.48);color:#fecdd3}
+.btn.sm{padding:5px 9px;font-size:11.5px;border-radius:9px}
+
+input,select,textarea{
+  width:100%;padding:8px 11px;border-radius:10px;border:1px solid rgba(255,255,255,.16);
+  background:rgba(5,9,20,.72);color:var(--txt);font-size:13px;outline:none;font-family:inherit;
+}
+input:focus,select:focus,textarea:focus{border-color:var(--border-hi);box-shadow:0 0 0 2px rgba(56,189,248,.16)}
+textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;resize:vertical;min-height:66px}
+label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px;flex:1 1 130px}
+label.chk{flex-direction:row;align-items:center;gap:8px;cursor:pointer;color:var(--txt);font-size:12.5px;flex:0 1 auto}
+label.chk input[type=checkbox]{width:16px;height:16px;accent-color:var(--cyan)}
+.input-grp{display:flex;gap:6px;align-items:stretch}
+.input-grp input{flex:1}
+
+.kv{display:grid;grid-template-columns:135px 1fr;gap:5px 12px;font-size:12.5px;align-items:baseline}
+.kv .k{color:var(--muted)}
+.kv .v{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all}
+.badge{font-size:10.5px;font-weight:750;padding:2px 8px;border-radius:999px;text-transform:uppercase;letter-spacing:.45px}
+.badge.ok{background:rgba(52,211,153,.2);color:#6ee7b7;border:1px solid rgba(52,211,153,.42)}
+.badge.info{background:rgba(56,189,248,.18);color:#7dd3fc;border:1px solid rgba(56,189,248,.40)}
+.badge.warn{background:rgba(251,191,36,.18);color:#fde68a;border:1px solid rgba(251,191,36,.42)}
+.badge.off{background:rgba(148,163,184,.16);color:#cbd5e1;border:1px solid rgba(148,163,184,.28)}
+.badge.err{background:rgba(251,113,133,.2);color:#fda4af;border:1px solid rgba(251,113,133,.42)}
+
+.callout{
+  padding:10px 12px;border-radius:12px;font-size:12px;line-height:1.45;
+  border:1px solid rgba(251,191,36,.36);background:rgba(251,191,36,.08);color:#fef3c7;
+}
+.callout.info{border-color:rgba(56,189,248,.40);background:rgba(56,189,248,.09);color:#e0f2fe}
+.callout.danger{border-color:rgba(251,113,133,.42);background:rgba(251,113,133,.09);color:#ffe4e6}
+.callout.ok{border-color:rgba(52,211,153,.42);background:rgba(52,211,153,.09);color:#d1fae5}
+
+.list{display:flex;flex-direction:column;gap:6px;max-height:190px;overflow-y:auto}
+.list-item{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:8px 10px;border-radius:11px;background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.09);font-size:12px;
+}
+.list-item.clickable{cursor:pointer;transition:.12s}
+.list-item.clickable:hover{background:rgba(56,189,248,.12);border-color:rgba(56,189,248,.38)}
+.list-item .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;color:#cbd5e1}
+
+.meter{height:8px;border-radius:999px;background:rgba(255,255,255,.09);overflow:hidden}
+.meter > div{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--emerald),var(--cyan));transition:.3s}
+.meter > div.warn{background:linear-gradient(90deg,var(--amber),var(--rose))}
+
+.bus-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.bus-chip{
+  padding:8px 10px;border-radius:11px;border:1px solid rgba(255,255,255,.1);
+  background:rgba(255,255,255,.04);display:flex;flex-direction:column;gap:2px;font-size:11.5px;
+}
+.bus-chip.on{border-color:rgba(52,211,153,.45);background:rgba(52,211,153,.07)}
+.bus-chip .bn{font-weight:700;display:flex;align-items:center;gap:6px}
+.bus-chip .bd{width:7px;height:7px;border-radius:50%;background:rgba(148,163,184,.5)}
+.bus-chip.on .bd{background:var(--emerald);box-shadow:0 0 8px var(--emerald)}
+
+.fuses{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px;font-size:11.5px}
+.fuse{padding:6px 9px;border-radius:9px;background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.08)}
+
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid rgba(255,255,255,.08)}
+th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.4px}
+td.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}
+
+#toast{
+  position:fixed;bottom:16px;right:16px;max-width:420px;padding:11px 15px;border-radius:13px;
+  font-size:12.5px;background:rgba(8,14,30,.94);border:1px solid rgba(56,189,248,.5);
+  box-shadow:0 12px 32px rgba(0,0,0,.5);display:none;z-index:60;backdrop-filter:blur(16px);
+}
+#toast.err{border-color:rgba(251,113,133,.65);color:#fecdd3}
+#toast.ok{border-color:rgba(52,211,153,.65);color:#a7f3d0}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="glass">
+    <div class="brand">
+      <div class="logo">OS</div>
+      <div>
+        <div style="font-size:16px">HRPC-OS Setup &amp; Auth</div>
+        <div class="sub" id="hdr-sub">Loading hardware &amp; network telemetry…</div>
+      </div>
+    </div>
+    <div class="pills">
+      <span class="pill" id="pill-net"><span class="dot"></span>Net —</span>
+      <span class="pill" id="pill-ts"><span class="dot"></span>Tailscale —</span>
+      <span class="pill info" id="pill-slot"><span class="dot"></span>Slot —</span>
+      <span class="pill warn" id="pill-lock"><span class="dot"></span>Locked</span>
+      <a class="btn sm" href="/">Dashboard</a>
+      <button class="btn sm primary" onclick="edgeSwap()">Swap A↔B</button>
+      <button class="btn sm danger write-ctrl" onclick="rebootNode()" disabled>Reboot</button>
+    </div>
+  </header>
+
+  <section class="glass stepper">
+    <div class="step" id="step-net" onclick="scrollToCard('card-net')">
+      <div class="orb">1</div>
+      <div><div class="st-t">Wi-Fi / LAN</div><div class="st-s" id="step-net-s">Checking…</div></div>
+    </div>
+    <div class="step" id="step-ts" onclick="scrollToCard('card-ts')">
+      <div class="orb">2</div>
+      <div><div class="st-t">Tailscale Mesh</div><div class="st-s" id="step-ts-s">Checking…</div></div>
+    </div>
+    <div class="step" id="step-ssh" onclick="scrollToCard('card-ssh')">
+      <div class="orb">3</div>
+      <div><div class="st-t">SSH Keys</div><div class="st-s" id="step-ssh-s">Checking…</div></div>
+    </div>
+    <div class="step" id="step-energy" onclick="scrollToCard('card-energy')">
+      <div class="orb">4</div>
+      <div><div class="st-t">Bluetti Energy</div><div class="st-s" id="step-energy-s">Optional</div></div>
+    </div>
+    <div class="step" id="step-lora" onclick="scrollToCard('card-lora')">
+      <div class="orb">5</div>
+      <div><div class="st-t">Station G3 LoRa</div><div class="st-s" id="step-lora-s">Optional</div></div>
+    </div>
+  </section>
+
+  <section class="glass unlock-bar locked" id="unlock-bar">
+    <div style="font-size:12.5px">
+      <strong id="unlock-title">Read-Only Mode</strong> —
+      <span class="sub" id="unlock-desc">Enter your Setup Unlock Token (<code>/data/hrpc/state/setup_token</code>) to authorize Wi-Fi, Tailscale, SSH, and hardware writes.</span>
+    </div>
+    <div class="row" style="flex:0 1 auto">
+      <input id="tok-input" type="password" placeholder="HRPC-XXXX-XXXX" style="width:190px" onkeydown="if(event.key==='Enter')unlock()" />
+      <button class="btn primary sm" id="btn-unlock" onclick="unlock()">Unlock</button>
+      <button class="btn sm" id="btn-lock" onclick="lockSession()" style="display:none">Lock</button>
+      <button class="btn sm" onclick="refreshStatus()">Refresh</button>
+    </div>
+  </section>
+
+  <div class="grid">
+    <!-- 1. TAILSCALE MESH & SSH -->
+    <section class="glass card" id="card-ts">
+      <h3>Tailscale Mesh &amp; SSH <span class="badge off" id="ts-badge">—</span></h3>
+      <div class="kv">
+        <span class="k">Backend State</span><span class="v" id="ts-state">—</span>
+        <span class="k">Tailscale IP</span><span class="v" id="ts-ip">—</span>
+        <span class="k">MagicDNS</span><span class="v" id="ts-dns">—</span>
+        <span class="k">Tailnet Peers</span><span class="v" id="ts-peers">—</span>
+      </div>
+      <div id="ts-auth-box" class="callout info" style="display:none">
+        <div style="margin-bottom:6px"><strong>Browser Sign-In Ready:</strong> Approve this HRPC-OS node in your Tailscale account.</div>
+        <div class="row">
+          <a class="btn primary sm" id="ts-auth-link" href="#" target="_blank" rel="noopener">Open Tailscale Login →</a>
+          <button class="btn sm" onclick="copyText(lastAuthUrl,'Tailscale login URL copied')">Copy URL</button>
+        </div>
+      </div>
+      <div class="row" id="ts-install-row" style="display:none">
+        <button class="btn primary write-ctrl" onclick="tsInstall()" disabled>Install Tailscale</button>
+      </div>
+      <div class="col">
+        <div class="row">
+          <button class="btn primary write-ctrl" onclick="tsLogin(false)" disabled>Sign in with Browser</button>
+          <label class="chk"><input type="checkbox" id="ts-ssh" checked class="write-ctrl" disabled /> Enable Tailscale SSH</label>
+        </div>
+        <label>Or Join with Single-Use Auth Key
+          <div class="input-grp">
+            <input id="ts-key" type="password" placeholder="tskey-auth-..." class="write-ctrl" disabled />
+            <button class="btn sm" type="button" onclick="togglePass('ts-key')">Show</button>
+            <button class="btn good sm write-ctrl" onclick="tsLogin(true)" disabled>Join</button>
+          </div>
+        </label>
+        <div class="row">
+          <button class="btn danger sm write-ctrl" id="btn-ts-down" onclick="tsLogout()" style="display:none" disabled>Disconnect Tailscale</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. WI-FI DEFAULT & LAN FALLBACK -->
+    <section class="glass card" id="card-net">
+      <h3>Wi-Fi (Default) &amp; LAN Fallback <span class="badge info" id="net-badge">—</span></h3>
+      <div class="kv">
+        <span class="k">Default Route</span><span class="v" id="net-route">—</span>
+        <span class="k">Wi-Fi SSID</span><span class="v" id="net-ssid">—</span>
+        <span class="k">Wi-Fi IP</span><span class="v" id="net-wifi-ip">—</span>
+        <span class="k">LAN IP</span><span class="v" id="net-lan-ip">—</span>
+        <span class="k">mDNS Local</span><span class="v" id="net-mdns">—</span>
+      </div>
+      <div class="row">
+        <button class="btn sm write-ctrl" onclick="wifiScan()" disabled>Scan Wi-Fi</button>
+        <span class="sub">Route priority: Wi-Fi metric 100 → Ethernet metric 200</span>
+      </div>
+      <div class="list" id="wifi-list" style="display:none"></div>
+      <div class="row">
+        <label style="flex:2 1 170px">Wi-Fi SSID
+          <input id="wifi-ssid" placeholder="Select from scan or type SSID" class="write-ctrl" disabled />
+        </label>
+        <label style="flex:0 1 82px">Country
+          <input id="wifi-country" value="US" maxlength="2" style="text-transform:uppercase" class="write-ctrl" disabled />
+        </label>
+      </div>
+      <label>Wi-Fi Password
+        <div class="input-grp">
+          <input id="wifi-pass" type="password" placeholder="WPA2 / WPA3 passphrase" class="write-ctrl" disabled />
+          <button class="btn sm" type="button" onclick="togglePass('wifi-pass')">Show</button>
+        </div>
+      </label>
+      <div class="row" style="justify-content:space-between">
+        <label class="chk"><input type="checkbox" id="wifi-prefer" checked class="write-ctrl" disabled /> Prefer Wi-Fi (LAN Fallback)</label>
+        <button class="btn good write-ctrl" onclick="wifiConnect()" disabled>Connect &amp; Save Wi-Fi</button>
+      </div>
+    </section>
+
+    <!-- 3. SSH KEYS & HOST IDENTITY -->
+    <section class="glass card" id="card-ssh">
+      <h3>SSH Keys &amp; Host Identity <span class="badge ok" id="ssh-badge">Key-Only Hardened</span></h3>
+      <label>Node Hostname (mDNS + HRPC Name)
+        <div class="input-grp">
+          <input id="node-hostname" placeholder="hrpc-rpi" class="write-ctrl" disabled />
+          <button class="btn primary sm write-ctrl" onclick="saveHostname()" disabled>Apply Hostname</button>
+        </div>
+      </label>
+      <div class="sub">Authorized Keys (<span id="ssh-count">0</span>)</div>
+      <div class="list" id="ssh-list"></div>
+      <label>Authorize Additional SSH Public Key
+        <textarea id="ssh-new-key" placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... operator@host" class="write-ctrl" disabled></textarea>
+      </label>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn good sm write-ctrl" onclick="addSshKey()" disabled>Authorize SSH Key</button>
+      </div>
+    </section>
+
+    <!-- 4. HRPC FLEET & DUAL-SLOT -->
+    <section class="glass card" id="card-fleet">
+      <h3>HRPC Fleet &amp; Dual-Slot Control <span class="badge ok" id="slot-badge">—</span></h3>
+      <div class="kv">
+        <span class="k">Node ID</span><span class="v" id="node-id">—</span>
+        <span class="k">Total RSS Budget</span><span class="v" id="rss-text">—</span>
+      </div>
+      <div class="meter"><div id="rss-bar" style="width:12%"></div></div>
+      <div class="row" style="justify-content:space-between">
+        <label style="flex:0 1 170px">Standby Slot Mode
+          <select id="cfg-standby" class="write-ctrl" disabled>
+            <option value="cold">cold (low RAM — Zero 2 W)</option>
+            <option value="warm">warm (instant — RPi 4/5)</option>
+          </select>
+        </label>
+        <div class="row" style="padding-top:14px">
+          <button class="btn sm write-ctrl" onclick="saveFleetCfg()" disabled>Save Mode</button>
+          <button class="btn primary sm" onclick="edgeSwap()">A↔B Swap</button>
+        </div>
+      </div>
+      <div class="sub">Discovered Fleet Peers (<span id="fleet-count">0</span>)</div>
+      <div style="overflow-x:auto;max-height:175px;overflow-y:auto">
+        <table>
+          <thead><tr><th>Host</th><th>OS</th><th>Address</th><th>RTT</th><th>Caps</th></tr></thead>
+          <tbody id="fleet-tbody"><tr><td colspan="5" class="sub">Waiting for Tailscale/mesh discovery…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 5. BLUETTI ELITE 300 & 12V DC ENERGY -->
+    <section class="glass card" id="card-energy">
+      <h3>Bluetti Elite 300 &amp; 12V DC Energy <span class="badge off" id="en-badge">Standby</span></h3>
+      <div class="callout">
+        <strong>Anti-Brick Interlock:</strong> Keep <code>self_powered_rail = true</code> whenever this Pi rides the Bluetti 12V XT90 rail. Output switching defaults OFF.
+      </div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="en-enabled" class="write-ctrl" disabled /> Enable Module Config</label>
+        <label style="flex:1 1 130px">Transport
+          <select id="en-transport" class="write-ctrl" disabled>
+            <option value="auto">auto (Modbus → BLE)</option>
+            <option value="modbus_tcp">modbus_tcp</option>
+            <option value="ble">ble</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label style="flex:2 1 150px">Modbus TCP Host
+          <input id="en-host" placeholder="192.168.0.x (optional)" class="write-ctrl" disabled />
+        </label>
+        <label style="flex:0 1 82px">Port
+          <input id="en-port" type="number" value="502" class="write-ctrl" disabled />
+        </label>
+      </div>
+      <label>BLE MAC Address
+        <div class="input-grp">
+          <input id="en-ble" placeholder="AA:BB:CC:DD:EE:FF" class="write-ctrl" disabled />
+          <button class="btn sm write-ctrl" type="button" onclick="bleScan()" disabled>Scan BLE</button>
+        </div>
+      </label>
+      <div class="list" id="ble-list" style="display:none"></div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="en-self-rail" checked class="write-ctrl" disabled /> self_powered_rail (safe)</label>
+        <label class="chk"><input type="checkbox" id="en-allow-switch" class="write-ctrl" disabled /> allow_output_switching</label>
+      </div>
+      <div class="fuses">
+        <div class="fuse"><strong>3A</strong> fuse → RPi 12V→5V buck</div>
+        <div class="fuse"><strong>3A</strong> fuse → Fiber ONT</div>
+        <div class="fuse"><strong>5A</strong> fuse → C4000XG (12V 4A DC5521, center+)</div>
+        <div class="fuse"><strong>5A</strong> fuse → Station G3</div>
+      </div>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn good sm write-ctrl" onclick="saveEnergyCfg()" disabled>Save Energy Config</button>
+      </div>
+    </section>
+
+    <!-- 6. B&Q STATION G3 LORA MESH -->
+    <section class="glass card" id="card-lora">
+      <h3>B&amp;Q Station G3 LoRa Mesh <span class="badge off" id="lora-badge">RF Gated</span></h3>
+      <div class="callout danger">
+        <strong>RF Safety Gate:</strong> Never key the 35 dBm PA without a matched external SMA antenna. Supply: <strong>9V–19V DC5521</strong> (never &gt;19V) or <strong>15V USB-C PD</strong>.
+      </div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="lora-enabled" class="write-ctrl" disabled /> Enable Module Config</label>
+        <label style="flex:1 1 130px">Protocol
+          <select id="lora-proto" class="write-ctrl" disabled>
+            <option value="meshtastic">meshtastic</option>
+            <option value="meshcore">meshcore</option>
+          </select>
+        </label>
+        <label style="flex:1 1 150px">Mode / Transport
+          <select id="lora-transport" class="write-ctrl" disabled>
+            <option value="serial">serial (USB ESP32-S3)</option>
+            <option value="local_daemon">local_daemon (40-pin GPIO)</option>
+            <option value="tcp">tcp</option>
+            <option value="ble">ble</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label style="flex:2 1 170px">Endpoint
+          <input id="lora-endpoint" placeholder="/dev/ttyACM0 or 127.0.0.1:4403" class="write-ctrl" disabled />
+        </label>
+        <label style="flex:0 1 110px">Max Util (%)
+          <input id="lora-util" type="number" min="1" max="100" step="1" value="20" class="write-ctrl" disabled />
+        </label>
+      </div>
+      <div class="sub" id="lora-detected">Detected USB serial: scanning…</div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="lora-microrpc" class="write-ctrl" disabled /> micro_rpc_enabled</label>
+        <label class="chk"><input type="checkbox" id="lora-ant" class="write-ctrl" disabled /> antenna_confirmed (SMA attached)</label>
+      </div>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn good sm write-ctrl" onclick="saveLoraCfg()" disabled>Save LoRa Config</button>
+      </div>
+    </section>
+
+    <!-- 7. HARDWARE BUSES, STORAGE & WATCHDOG -->
+    <section class="glass card span-2" id="card-ext">
+      <h3>RPi-Exclusive <code>Ext.</code> Fleet Services <span class="badge info" id="ext-badge">5 modules</span></h3>
+      <div class="sub">Always-on low-power capabilities exposed across your HRPC mesh for sleeping desktops, laptops, handhelds, and mobile clients.</div>
+      <div class="bus-grid" id="ext-grid"></div>
+      <div class="row">
+        <button class="btn sm" onclick="extCall('net_sentinel.probe',{},'WAN probe complete')">Probe WAN</button>
+        <button class="btn sm" onclick="extCall('wake_broker.scan_arp',{},'LAN ARP refreshed')">Scan LAN ARP</button>
+        <button class="btn sm" onclick="extCall('gpio_bridge.led_signal',{pattern:'blink'},'ACT LED blinking!')">Pulse ACT LED</button>
+        <button class="btn sm" onclick="extCall('gpio_bridge.led_signal',{pattern:'heartbeat'},'ACT LED set to heartbeat')">Heartbeat LED</button>
+        <button class="btn sm" onclick="extCall('fleet_beacon.clipboard_get',{},'Clipboard fetched')">Check Clipboard</button>
+      </div>
+      <pre id="ext-out" style="display:none;background:rgba(2,5,12,.72);border:1px solid rgba(255,255,255,.1);border-radius:11px;padding:9px;max-height:140px;overflow:auto;font-size:11px;color:#cbd5e1;white-space:pre-wrap"></pre>
+    </section>
+
+    <!-- 8. HARDWARE BUSES, STORAGE & WATCHDOG -->
+    <section class="glass card span-2" id="card-hw">
+      <h3>Hardware Buses, Storage &amp; Watchdog <span class="badge info" id="hw-temp">—</span></h3>
+      <div class="bus-grid" id="bus-grid"></div>
+      <div class="row" style="justify-content:space-between;font-size:12.5px">
+        <span class="sub" id="hw-mem">RAM: —</span>
+        <span class="sub" id="hw-disk">SD Free: —</span>
+        <span class="sub" id="hw-os">OS: —</span>
+        <span class="sub" id="hw-tmpfs">tmpfs: —</span>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const TOK_KEY = 'hrpc_setup_token';
+let token = sessionStorage.getItem(TOK_KEY) || '';
+let lastAuthUrl = '';
+let tsPollTimer = null;
+let lastStatus = null;
+
+function esc(s){
+  return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function toast(msg, kind='info'){
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = kind==='err'?'err':(kind==='ok'?'ok':'');
+  t.style.display = 'block';
+  clearTimeout(toast._t);
+  toast._t = setTimeout(()=>{ t.style.display='none'; }, 4200);
+}
+function scrollToCard(id){
+  const el = document.getElementById(id);
+  if(el) el.scrollIntoView({behavior:'smooth', block:'start'});
+}
+function togglePass(id){
+  const el = document.getElementById(id);
+  el.type = el.type === 'password' ? 'text' : 'password';
+}
+async function copyText(txt, okMsg){
+  try { await navigator.clipboard.writeText(txt); toast(okMsg,'ok'); }
+  catch(_) { toast('Copy failed — select link manually','err'); }
+}
+
+function setUnlocked(ok){
+  const bar = document.getElementById('unlock-bar');
+  const pill = document.getElementById('pill-lock');
+  document.querySelectorAll('.write-ctrl').forEach(el=>{ el.disabled = !ok; });
+  document.getElementById('btn-unlock').style.display = ok ? 'none' : '';
+  document.getElementById('tok-input').style.display = ok ? 'none' : '';
+  document.getElementById('btn-lock').style.display = ok ? '' : 'none';
+  if(ok){
+    bar.className = 'glass unlock-bar unlocked';
+    document.getElementById('unlock-title').textContent = 'Authenticated';
+    document.getElementById('unlock-desc').textContent = 'Write controls unlocked for this browser session (stored in sessionStorage only).';
+    pill.className = 'pill ok';
+    pill.innerHTML = '<span class="dot"></span>Unlocked';
+  } else {
+    bar.className = 'glass unlock-bar locked';
+    document.getElementById('unlock-title').textContent = 'Read-Only Mode';
+    document.getElementById('unlock-desc').innerHTML = 'Enter your Setup Unlock Token (<code>/data/hrpc/state/setup_token</code>) to authorize Wi-Fi, Tailscale, SSH, and hardware writes.';
+    pill.className = 'pill warn';
+    pill.innerHTML = '<span class="dot"></span>Locked';
+  }
+}
+
+async function api(path, opts={}){
+  const headers = Object.assign({'Content-Type':'application/json'}, opts.headers||{});
+  if(token) headers['x-hrpc-setup-token'] = token;
+  const r = await fetch(path, Object.assign({}, opts, {headers}));
+  let data = null;
+  try { data = await r.json(); } catch(_) { data = {ok:false, error:'HTTP '+r.status}; }
+  if(!r.ok) throw new Error(data.error || ('HTTP '+r.status));
+  return data;
+}
+
+async function unlock(){
+  const raw = document.getElementById('tok-input').value.trim();
+  if(!raw){ toast('Enter the Setup Unlock Token first','err'); return; }
+  token = raw;
+  try{
+    await api('/hrpc/v1/setup/verify', {method:'POST', body:'{}'});
+    sessionStorage.setItem(TOK_KEY, token);
+    document.getElementById('tok-input').value = '';
+    setUnlocked(true);
+    toast('Setup controls unlocked','ok');
+  }catch(e){
+    token = '';
+    sessionStorage.removeItem(TOK_KEY);
+    setUnlocked(false);
+    toast('Unlock rejected: '+e.message,'err');
+  }
+}
+
+function lockSession(){
+  token = '';
+  sessionStorage.removeItem(TOK_KEY);
+  setUnlocked(false);
+  toast('Session locked','info');
+}
+
+function setStep(id, status, sub){
+  const el = document.getElementById(id);
+  el.className = 'step ' + (status==='ok'?'ok':status==='warn'?'warn':'');
+  document.getElementById(id+'-s').textContent = sub;
+}
+
+function renderStatus(d){
+  lastStatus = d;
+  const sys = d.system || {}, net = d.network || {}, ts = d.tailscale || {};
+  const ssh = d.ssh || {}, buses = d.buses || {}, cfg = d.config || {};
+  const en = cfg.energy || {}, lora = cfg.lora_mesh || {};
+  const man = d.manifest || {}, peers = d.peers || [];
+
+  document.getElementById('hdr-sub').textContent =
+    `${sys.model||'Raspberry Pi'} · ${sys.hostname||man.hostname||'hrpc-rpi'} · ${man.arch||'aarch64'}`;
+
+  // Network pills & card
+  const wifiOn = !!net.wifi_ip;
+  const lanOn = !!net.lan_ip;
+  const netPill = document.getElementById('pill-net');
+  if(wifiOn){
+    netPill.className = 'pill ok';
+    netPill.innerHTML = `<span class="dot"></span>Wi-Fi ${esc(net.wifi_ssid||'')}`;
+    setStep('step-net','ok',`Wi-Fi · ${net.wifi_ip}`);
+    document.getElementById('net-badge').className = 'badge ok';
+    document.getElementById('net-badge').textContent = 'Wi-Fi Active';
+  } else if(lanOn){
+    netPill.className = 'pill info';
+    netPill.innerHTML = `<span class="dot"></span>LAN Fallback`;
+    setStep('step-net','warn',`LAN · ${net.lan_ip}`);
+    document.getElementById('net-badge').className = 'badge warn';
+    document.getElementById('net-badge').textContent = 'LAN Fallback';
+  } else {
+    netPill.className = 'pill err';
+    netPill.innerHTML = `<span class="dot"></span>Offline`;
+    setStep('step-net','','No IP yet');
+    document.getElementById('net-badge').className = 'badge err';
+    document.getElementById('net-badge').textContent = 'Disconnected';
+  }
+  document.getElementById('net-route').textContent = net.default_route || '—';
+  document.getElementById('net-ssid').textContent = net.wifi_ssid ? `${net.wifi_ssid}${net.wifi_signal!=null?' ('+net.wifi_signal+'%)':''}` : 'Not connected';
+  document.getElementById('net-wifi-ip').textContent = net.wifi_ip || '—';
+  document.getElementById('net-lan-ip').textContent = net.lan_ip || '—';
+  document.getElementById('net-mdns').textContent = `${sys.hostname||'hrpc-rpi'}.local`;
+  if(net.wifi_ssid && !document.getElementById('wifi-ssid').value) document.getElementById('wifi-ssid').value = net.wifi_ssid;
+
+  // Tailscale pill & card
+  const tsPill = document.getElementById('pill-ts');
+  const tsBadge = document.getElementById('ts-badge');
+  const tsInstRow = document.getElementById('ts-install-row');
+  const tsAuthBox = document.getElementById('ts-auth-box');
+  const tsDownBtn = document.getElementById('btn-ts-down');
+  if(!ts.installed){
+    tsPill.className = 'pill warn'; tsPill.innerHTML = '<span class="dot"></span>TS Missing';
+    tsBadge.className = 'badge warn'; tsBadge.textContent = 'Not Installed';
+    tsInstRow.style.display = ''; tsDownBtn.style.display = 'none'; tsAuthBox.style.display = 'none';
+    setStep('step-ts','warn','Needs install');
+  } else if(ts.backend_state === 'Running' && ts.tailscale_ip){
+    tsPill.className = 'pill ok'; tsPill.innerHTML = `<span class="dot"></span>TS ${esc(ts.tailscale_ip)}`;
+    tsBadge.className = 'badge ok'; tsBadge.textContent = 'Connected';
+    tsInstRow.style.display = 'none'; tsDownBtn.style.display = ''; tsAuthBox.style.display = 'none';
+    setStep('step-ts','ok',ts.tailscale_ip);
+    if(tsPollTimer){ clearInterval(tsPollTimer); tsPollTimer=null; }
+  } else {
+    tsPill.className = 'pill warn'; tsPill.innerHTML = '<span class="dot"></span>TS Login';
+    tsBadge.className = 'badge warn'; tsBadge.textContent = ts.backend_state || 'NeedsLogin';
+    tsInstRow.style.display = 'none'; tsDownBtn.style.display = 'none';
+    setStep('step-ts','warn','Needs sign-in');
+    if(ts.auth_url){
+      lastAuthUrl = ts.auth_url;
+      document.getElementById('ts-auth-link').href = ts.auth_url;
+      tsAuthBox.style.display = '';
+    }
+  }
+  document.getElementById('ts-state').textContent = ts.installed ? (ts.backend_state||'Unknown') : 'Not installed';
+  document.getElementById('ts-ip').textContent = ts.tailscale_ip || '—';
+  document.getElementById('ts-dns').textContent = ts.magic_dns || '—';
+  document.getElementById('ts-peers').textContent = ts.peer_count != null ? `${ts.peer_count} online` : '—';
+
+  // SSH keys & hostname
+  const keys = ssh.keys || [];
+  document.getElementById('ssh-count').textContent = keys.length;
+  setStep('step-ssh', keys.length>0 ? 'ok' : 'warn', keys.length>0 ? `${keys.length} key${keys.length>1?'s':''}` : 'No keys');
+  if(!document.activeElement || document.activeElement.id !== 'node-hostname'){
+    document.getElementById('node-hostname').value = sys.hostname || man.hostname || 'hrpc-rpi';
+  }
+  const sl = document.getElementById('ssh-list');
+  sl.innerHTML = keys.length ? keys.map(k=>`
+    <div class="list-item">
+      <div style="min-width:0">
+        <div><strong>${esc(k.type)}</strong> · ${esc(k.comment||'unnamed')}</div>
+        <div class="mono">${esc(k.fingerprint||'')}</div>
+      </div>
+      <span class="badge ok">Active</span>
+    </div>`).join('') : '<div class="sub">No authorized keys found yet.</div>';
+
+  // Fleet & Dual-Slot
+  const slotLbl = `Slot ${String(man.slot||'a').toUpperCase()} (${cfg.standby_mode||'cold'})`;
+  const rssMb = ((man.rss_bytes||0)/(1024*1024));
+  const edgeBudget = (sys.mem_total_mb||512) < 1500 ? 18 : 25;
+  document.getElementById('pill-slot').innerHTML = `<span class="dot"></span>${esc(slotLbl)} · ${rssMb.toFixed(1)} MB`;
+  document.getElementById('slot-badge').textContent = slotLbl;
+  document.getElementById('node-id').textContent = man.node_id || '—';
+  document.getElementById('rss-text').textContent = `${rssMb.toFixed(1)} MB daemon / ${edgeBudget} MB target`;
+  const bar = document.getElementById('rss-bar');
+  const pct = Math.min(100, Math.max(4, (rssMb / edgeBudget) * 100));
+  bar.style.width = pct+'%';
+  bar.className = rssMb > edgeBudget ? 'warn' : '';
+  if(!document.activeElement || document.activeElement.id !== 'cfg-standby'){
+    document.getElementById('cfg-standby').value = cfg.standby_mode || 'cold';
+  }
+  document.getElementById('fleet-count').textContent = peers.length;
+  const ft = document.getElementById('fleet-tbody');
+  ft.innerHTML = peers.length ? peers.map(p=>`
+    <tr>
+      <td><strong>${esc(p.hostname||p.node_id||'peer')}</strong></td>
+      <td>${esc(p.os||'—')}</td>
+      <td class="mono">${esc(p.address||'—')}</td>
+      <td>${p.rtt_ms!=null?p.rtt_ms+'ms':'—'}</td>
+      <td>${(p.capabilities||[]).length}</td>
+    </tr>`).join('') : '<tr><td colspan="5" class="sub">No HRPC peers discovered yet. Join Tailscale above.</td></tr>';
+
+  // Energy card
+  document.getElementById('en-badge').className = 'badge ' + (en.enabled ? 'ok' : 'off');
+  document.getElementById('en-badge').textContent = en.enabled ? 'Configured' : 'Standby';
+  setStep('step-energy', en.enabled ? 'ok' : '', en.enabled ? (en.transport||'auto') : 'Optional');
+  if(!['en-host','en-port','en-ble','en-transport'].includes((document.activeElement||{}).id)){
+    document.getElementById('en-enabled').checked = !!en.enabled;
+    document.getElementById('en-transport').value = en.transport || 'auto';
+    document.getElementById('en-host').value = en.host || '';
+    document.getElementById('en-port').value = en.port || 502;
+    document.getElementById('en-ble').value = en.ble_address || '';
+    document.getElementById('en-self-rail').checked = en.self_powered_rail !== false;
+    document.getElementById('en-allow-switch').checked = !!en.allow_output_switching;
+  }
+
+  // LoRa card
+  const serials = buses.serial_usb || [];
+  document.getElementById('lora-detected').textContent = serials.length
+    ? 'Detected USB serial: ' + serials.join(', ')
+    : 'Detected USB serial: none attached';
+  const ant = !!lora.antenna_confirmed;
+  document.getElementById('lora-badge').className = 'badge ' + (ant ? 'ok' : 'warn');
+  document.getElementById('lora-badge').textContent = ant ? 'SMA Confirmed' : 'RF Gated';
+  setStep('step-lora', lora.enabled ? (ant ? 'ok' : 'warn') : '', lora.enabled ? (lora.transport||'serial') : 'Optional');
+  if(!['lora-endpoint','lora-util','lora-proto','lora-transport'].includes((document.activeElement||{}).id)){
+    document.getElementById('lora-enabled').checked = !!lora.enabled;
+    document.getElementById('lora-proto').value = lora.protocol || 'meshtastic';
+    document.getElementById('lora-transport').value = lora.transport || 'serial';
+    document.getElementById('lora-endpoint').value = lora.endpoint || (serials[0]||'');
+    document.getElementById('lora-util').value = lora.max_channel_util_pct || 20;
+    document.getElementById('lora-microrpc').checked = !!lora.micro_rpc_enabled;
+    document.getElementById('lora-ant').checked = ant;
+  }
+
+  // Hardware buses & health
+  document.getElementById('hw-temp').textContent = sys.cpu_temp_c != null ? `${sys.cpu_temp_c.toFixed(1)} °C` : '—';
+  document.getElementById('hw-mem').textContent = `RAM: ${sys.mem_used_mb||0} / ${sys.mem_total_mb||0} MB`;
+  document.getElementById('hw-disk').textContent = `SD Free: ${sys.disk_free_mb!=null ? (sys.disk_free_mb/1024).toFixed(1)+' GB' : '—'}`;
+  document.getElementById('hw-os').textContent = `OS: ${sys.os_pretty||'Linux'}`;
+  document.getElementById('hw-tmpfs').textContent = `tmpfs: /tmp ${buses.tmpfs_tmp?'ON':'off'} · /var/log ${buses.tmpfs_log?'ON':'off'}`;
+
+  const chips = [
+    ['SPI', buses.spi, buses.spi?'/dev/spidev*':'off'],
+    ['I2C', buses.i2c, buses.i2c?'/dev/i2c-*':'off'],
+    ['UART', buses.uart, buses.uart?'/dev/serial0':'off'],
+    ['BLE', buses.ble, buses.ble?'hci0 ready':'none'],
+    ['Watchdog', buses.watchdog, buses.watchdog?'15s HW':'off'],
+    ['USB Serial', serials.length>0, serials.length?serials.length+' dev':'none'],
+    ['tmpfs /tmp', buses.tmpfs_tmp, buses.tmpfs_tmp?'RAM-backed':'disk'],
+    ['tmpfs /var/log', buses.tmpfs_log, buses.tmpfs_log?'RAM-backed':'disk'],
+  ];
+  document.getElementById('bus-grid').innerHTML = chips.map(([n,on,sub])=>`
+    <div class="bus-chip ${on?'on':''}">
+      <div class="bn"><span class="bd"></span>${esc(n)}</div>
+      <div class="sub">${esc(sub)}</div>
+    </div>`).join('');
+
+  // RPi-Exclusive Ext. Fleet Services
+  const mods = (man.modules || []);
+  const extIds = [
+    ['wake_broker','Wake-on-LAN Broker','L2 magic packet & ARP'],
+    ['net_sentinel','Net Sentinel','WAN watchdog & RTT'],
+    ['ble_beacon','BLE Radar','Bluetti/G3 presence'],
+    ['gpio_bridge','GPIO/I2C Bridge','Sensors, LED & brownout'],
+    ['fleet_beacon','Fleet Beacon','Clipboard, alerts, quorum'],
+  ];
+  let extOn = 0;
+  document.getElementById('ext-grid').innerHTML = extIds.map(([id,name,desc])=>{
+    const m = mods.find(x=>x.id===id);
+    const on = m && (m.state==='active' || m.state==='standby');
+    if(on) extOn++;
+    return `<div class="bus-chip ${on?'on':''}">
+      <div class="bn"><span class="bd"></span>${esc(name)}</div>
+      <div class="sub">${esc(desc)}</div>
+    </div>`;
+  }).join('');
+  document.getElementById('ext-badge').textContent = `${extOn}/${extIds.length} live`;
+}
+
+async function extCall(method, params, okMsg){
+  try{
+    const r = await fetch('/hrpc/v1/call', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({target:'local', method, params})
+    });
+    const d = await r.json();
+    const out = document.getElementById('ext-out');
+    out.style.display = 'block';
+    out.textContent = JSON.stringify(d, null, 2);
+    toast(d.ok ? okMsg : (d.error||'RPC error'), d.ok?'ok':'err');
+  }catch(e){ toast('RPC failed: '+e.message,'err'); }
+}
+
+async function refreshStatus(){
+  try{
+    const d = await api('/hrpc/v1/setup/status');
+    renderStatus(d);
+  }catch(e){
+    toast('Status error: '+e.message,'err');
+  }
+}
+
+async function wifiScan(){
+  toast('Scanning Wi-Fi networks…');
+  try{
+    const r = await api('/hrpc/v1/setup/wifi/scan', {method:'POST', body:'{}'});
+    const list = document.getElementById('wifi-list');
+    const nets = r.networks || [];
+    list.style.display = '';
+    list.innerHTML = nets.length ? nets.map(n=>`
+      <div class="list-item clickable" onclick="document.getElementById('wifi-ssid').value=${JSON.stringify(n.ssid)};document.getElementById('wifi-pass').focus()">
+        <div><strong>${esc(n.ssid)}</strong> <span class="sub">${esc(n.security||'OPEN')}</span></div>
+        <span class="badge ${n.signal>=60?'ok':n.signal>=35?'warn':'off'}">${esc(n.signal)}%</span>
+      </div>`).join('') : '<div class="sub">No networks found.</div>';
+    toast(`Found ${nets.length} Wi-Fi network(s)`,'ok');
+  }catch(e){ toast('Wi-Fi scan failed: '+e.message,'err'); }
+}
+
+async function wifiConnect(){
+  const ssid = document.getElementById('wifi-ssid').value.trim();
+  const password = document.getElementById('wifi-pass').value;
+  const country = document.getElementById('wifi-country').value.trim().toUpperCase() || 'US';
+  const prefer_wifi = document.getElementById('wifi-prefer').checked;
+  if(!ssid){ toast('Enter a Wi-Fi SSID','err'); return; }
+  toast(`Connecting to ${ssid}…`);
+  try{
+    await api('/hrpc/v1/setup/wifi/connect', {
+      method:'POST',
+      body: JSON.stringify({ssid, password, country, prefer_wifi})
+    });
+    document.getElementById('wifi-pass').value = '';
+    toast(`Wi-Fi "${ssid}" saved & connected (metric ${prefer_wifi?'100, LAN fallback 200':'200'})`,'ok');
+    setTimeout(refreshStatus, 2500);
+  }catch(e){ toast('Wi-Fi connect failed: '+e.message,'err'); }
+}
+
+async function tsInstall(){
+  toast('Installing Tailscale (may take 30–60s)…');
+  try{
+    await api('/hrpc/v1/setup/tailscale/install', {method:'POST', body:'{}'});
+    toast('Tailscale installed','ok');
+    refreshStatus();
+  }catch(e){ toast('Tailscale install failed: '+e.message,'err'); }
+}
+
+async function tsLogin(useKey){
+  const auth_key = useKey ? document.getElementById('ts-key').value.trim() : '';
+  if(useKey && !auth_key){ toast('Paste a Tailscale auth key first','err'); return; }
+  const enable_ssh = document.getElementById('ts-ssh').checked;
+  const hostname = document.getElementById('node-hostname').value.trim();
+  toast(useKey ? 'Joining Tailscale with auth key…' : 'Requesting Tailscale browser sign-in link…');
+  try{
+    const r = await api('/hrpc/v1/setup/tailscale/login', {
+      method:'POST',
+      body: JSON.stringify({auth_key, hostname, enable_ssh})
+    });
+    if(useKey) document.getElementById('ts-key').value = '';
+    if(r.auth_url){
+      lastAuthUrl = r.auth_url;
+      document.getElementById('ts-auth-link').href = r.auth_url;
+      document.getElementById('ts-auth-box').style.display = '';
+      toast('Browser sign-in link ready! Click "Open Tailscale Login →"','ok');
+      if(!tsPollTimer) tsPollTimer = setInterval(refreshStatus, 4000);
+    } else if(r.tailscale_ip){
+      toast(`Tailscale connected: ${r.tailscale_ip}`,'ok');
+    } else {
+      toast(`Tailscale state: ${r.backend_state||'updated'}`,'ok');
+    }
+    refreshStatus();
+  }catch(e){ toast('Tailscale login failed: '+e.message,'err'); }
+}
+
+async function tsLogout(){
+  if(!confirm('Disconnect this node from Tailscale? Make sure you have LAN access first.')) return;
+  try{
+    await api('/hrpc/v1/setup/tailscale/logout', {method:'POST', body:'{}'});
+    toast('Tailscale disconnected','ok');
+    refreshStatus();
+  }catch(e){ toast('Disconnect failed: '+e.message,'err'); }
+}
+
+async function addSshKey(){
+  const key = document.getElementById('ssh-new-key').value.trim();
+  if(!key){ toast('Paste an SSH public key','err'); return; }
+  try{
+    await api('/hrpc/v1/setup/ssh/add-key', {method:'POST', body:JSON.stringify({public_key:key})});
+    document.getElementById('ssh-new-key').value = '';
+    toast('SSH public key authorized','ok');
+    refreshStatus();
+  }catch(e){ toast('SSH key rejected: '+e.message,'err'); }
+}
+
+async function saveHostname(){
+  const hostname = document.getElementById('node-hostname').value.trim().toLowerCase();
+  if(!hostname){ toast('Enter a valid hostname','err'); return; }
+  try{
+    await api('/hrpc/v1/setup/hostname', {method:'POST', body:JSON.stringify({hostname})});
+    toast(`Hostname updated to ${hostname} (${hostname}.local)`,'ok');
+    refreshStatus();
+  }catch(e){ toast('Hostname update failed: '+e.message,'err'); }
+}
+
+async function bleScan(){
+  toast('Scanning BLE devices (6s)…');
+  try{
+    const r = await api('/hrpc/v1/setup/ble/scan', {method:'POST', body:'{}'});
+    const list = document.getElementById('ble-list');
+    const devs = r.devices || [];
+    list.style.display = '';
+    list.innerHTML = devs.length ? devs.map(d=>`
+      <div class="list-item clickable" onclick="document.getElementById('en-ble').value=${JSON.stringify(d.mac)}">
+        <div><strong>${esc(d.name||'Unnamed')}</strong> <span class="mono">${esc(d.mac)}</span></div>
+        ${/bluetti|el300|elite|meshtastic|station/i.test(d.name||'')?'<span class="badge ok">Match</span>':'<span class="badge off">BLE</span>'}
+      </div>`).join('') : '<div class="sub">No BLE devices found nearby.</div>';
+    toast(`Found ${devs.length} BLE device(s)`,'ok');
+  }catch(e){ toast('BLE scan failed: '+e.message,'err'); }
+}
+
+async function saveFleetCfg(){
+  const standby_mode = document.getElementById('cfg-standby').value;
+  try{
+    await api('/hrpc/v1/setup/config/save', {method:'POST', body:JSON.stringify({standby_mode})});
+    toast(`Standby mode saved (${standby_mode}). Restart/reboot to apply.`,'ok');
+    refreshStatus();
+  }catch(e){ toast('Save failed: '+e.message,'err'); }
+}
+
+async function saveEnergyCfg(){
+  const allow = document.getElementById('en-allow-switch').checked;
+  const selfRail = document.getElementById('en-self-rail').checked;
+  if(allow && !selfRail && !confirm('WARNING: Disabling self_powered_rail while allow_output_switching is ON can let the Pi cut its own 12V power. Continue?')) return;
+  try{
+    await api('/hrpc/v1/setup/config/save', {
+      method:'POST',
+      body:JSON.stringify({
+        energy:{
+          enabled: document.getElementById('en-enabled').checked,
+          transport: document.getElementById('en-transport').value,
+          host: document.getElementById('en-host').value.trim(),
+          port: +document.getElementById('en-port').value || 502,
+          ble_address: document.getElementById('en-ble').value.trim(),
+          allow_output_switching: allow,
+          self_powered_rail: selfRail,
+        }
+      })
+    });
+    toast('Energy config saved to hrpc.toml','ok');
+    refreshStatus();
+  }catch(e){ toast('Save failed: '+e.message,'err'); }
+}
+
+async function saveLoraCfg(){
+  const ant = document.getElementById('lora-ant').checked;
+  if(ant && !confirm('Confirm a properly matched external SMA antenna is physically attached to Station G3? Keying the 35 dBm PA unloaded damages the RF stage.')) return;
+  try{
+    await api('/hrpc/v1/setup/config/save', {
+      method:'POST',
+      body:JSON.stringify({
+        lora_mesh:{
+          enabled: document.getElementById('lora-enabled').checked,
+          protocol: document.getElementById('lora-proto').value,
+          transport: document.getElementById('lora-transport').value,
+          endpoint: document.getElementById('lora-endpoint').value.trim(),
+          max_channel_util_pct: +document.getElementById('lora-util').value || 20,
+          micro_rpc_enabled: document.getElementById('lora-microrpc').checked,
+          antenna_confirmed: ant,
+        }
+      })
+    });
+    toast('LoRa Mesh config saved to hrpc.toml','ok');
+    refreshStatus();
+  }catch(e){ toast('Save failed: '+e.message,'err'); }
+}
+
+async function edgeSwap(){
+  toast('Triggering zero-downtime A↔B slot swap…');
+  try{
+    const r = await fetch('/edge/v1/swap', {method:'POST'});
+    const d = await r.json();
+    toast(d.message || (d.ok?'Swap complete':'Swap failed'), d.ok?'ok':'err');
+    setTimeout(refreshStatus, 1000);
+  }catch(e){ toast('Swap failed: '+e.message,'err'); }
+}
+
+async function rebootNode(){
+  if(!confirm('Reboot this Raspberry Pi cleanly now?')) return;
+  try{
+    await api('/hrpc/v1/setup/reboot', {method:'POST', body:'{}'});
+    toast('Rebooting… reconnect in ~30–60s','ok');
+  }catch(e){ toast('Reboot failed: '+e.message,'err'); }
+}
+
+(async function init(){
+  if(token){
+    try{
+      await api('/hrpc/v1/setup/verify', {method:'POST', body:'{}'});
+      setUnlocked(true);
+    }catch(_){
+      token = '';
+      sessionStorage.removeItem(TOK_KEY);
+      setUnlocked(false);
+    }
+  } else {
+    setUnlocked(false);
+  }
+  await refreshStatus();
+  setInterval(refreshStatus, 10000);
+})();
+</script>
+</body>
+</html>

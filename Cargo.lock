@@ -1815,6 +1815,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpc-mod-rpi-ext"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hrpc-core",
+ "hrpc-hal",
+ "hrpc-proto",
+ "parking_lot",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hrpc-mod-update"
 version = "0.1.0"
 dependencies = [
@@ -1940,6 +1953,7 @@ dependencies = [
  "hrpc-mod-lmrunner",
  "hrpc-mod-macos-hw",
  "hrpc-mod-power",
+ "hrpc-mod-rpi-ext",
  "hrpc-mod-update",
  "hrpc-mod-x3d-hw",
  "hrpc-mod-z13-hw",

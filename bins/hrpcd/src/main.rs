@@ -3,6 +3,7 @@
 //! Ultra-light headless HRPC background service daemon (`slot-a` or `slot-b`).
 
 mod client_modules;
+mod setup;
 
 #[cfg(feature = "ai")]
 use axum::extract::Query;
@@ -52,24 +53,24 @@ struct Args {
     check: bool,
 }
 
-struct DaemonState {
-    node_id: String,
-    hostname: String,
-    slot: SlotId,
-    role_tags: Vec<String>,
-    hardware: HardwareSummary,
-    modules: Arc<ModuleManager>,
+pub(crate) struct DaemonState {
+    pub(crate) node_id: String,
+    pub(crate) hostname: String,
+    pub(crate) slot: SlotId,
+    pub(crate) role_tags: Vec<String>,
+    pub(crate) hardware: HardwareSummary,
+    pub(crate) modules: Arc<ModuleManager>,
     #[cfg(feature = "ai")]
-    ai_mod: Arc<AiModule>,
+    pub(crate) ai_mod: Arc<AiModule>,
     #[cfg(feature = "update")]
-    update_mod: Arc<UpdateModule>,
-    peers: PeerTable,
-    web_enabled: bool,
-    started_at: Instant,
+    pub(crate) update_mod: Arc<UpdateModule>,
+    pub(crate) peers: PeerTable,
+    pub(crate) web_enabled: bool,
+    pub(crate) started_at: Instant,
 }
 
 impl DaemonState {
-    fn manifest(&self) -> NodeManifest {
+    pub(crate) fn manifest(&self) -> NodeManifest {
         NodeManifest {
             protocol_version: PROTOCOL_VERSION,
             node_id: self.node_id.clone(),
@@ -382,7 +383,13 @@ async fn main() {
     let peers = hrpc_mesh::new_peer_table();
 
     // Register cross-platform Wall Power Estimator module.
-    let default_preset = if cfg!(target_os = "macos") {
+    #[cfg(feature = "rpi-ext")]
+    let is_rpi = hrpc_mod_rpi_ext::is_rpi_hardware();
+    #[cfg(not(feature = "rpi-ext"))]
+    let is_rpi = false;
+    let default_preset = if is_rpi || cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        PlatformPreset::ArmSbc
+    } else if cfg!(target_os = "macos") {
         PlatformPreset::AppleSiliconDesktop
     } else if cfg!(not(target_os = "windows")) || cfg.module_table("power").is_some() {
         PlatformPreset::GenericDesktop
@@ -487,6 +494,10 @@ async fn main() {
         );
     }
 
+    // Register Raspberry Pi-exclusive Ext. fleet modules when running on RPi or configured.
+    #[cfg(feature = "rpi-ext")]
+    hrpc_mod_rpi_ext::register_rpi_ext_modules(&modules, &cfg);
+
     // Register cross-platform AI / ComfyUI & CivitAI module (opt-in when [modules] is configured).
     #[cfg(feature = "ai")]
     let ai_mod = {
@@ -563,9 +574,22 @@ async fn main() {
 
     let app = Router::new()
         .route("/", get(serve_index))
+        .route("/setup", get(setup::serve_setup))
         .route("/models", get(serve_smart_sorter))
         .route("/smart-sorter", get(serve_smart_sorter))
         .route("/hrpc/v1/manifest", get(get_manifest))
+        .route("/hrpc/v1/setup/status", get(setup::get_setup_status))
+        .route("/hrpc/v1/setup/verify", post(setup::post_setup_verify))
+        .route("/hrpc/v1/setup/wifi/scan", post(setup::post_wifi_scan))
+        .route("/hrpc/v1/setup/wifi/connect", post(setup::post_wifi_connect))
+        .route("/hrpc/v1/setup/tailscale/install", post(setup::post_tailscale_install))
+        .route("/hrpc/v1/setup/tailscale/login", post(setup::post_tailscale_login))
+        .route("/hrpc/v1/setup/tailscale/logout", post(setup::post_tailscale_logout))
+        .route("/hrpc/v1/setup/ssh/add-key", post(setup::post_ssh_add_key))
+        .route("/hrpc/v1/setup/hostname", post(setup::post_set_hostname))
+        .route("/hrpc/v1/setup/ble/scan", post(setup::post_ble_scan))
+        .route("/hrpc/v1/setup/config/save", post(setup::post_config_save))
+        .route("/hrpc/v1/setup/reboot", post(setup::post_reboot))
         .route("/hrpc/v1/peers", get(get_peers))
         .route("/hrpc/v1/modules", get(get_modules))
         .route("/hrpc/v1/modules/{id}/toggle", post(post_toggle_module))

@@ -5,8 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["desktop-hw", "ai", "lmrunner", "library", "energy", "update", "web"]
-rpi-minimal = ["energy", "update"]
+default = ["desktop-hw", "ai", "lmrunner", "library", "energy", "update", "web", "rpi-ext"]
+rpi-minimal = ["energy", "update", "rpi-ext"]
 desktop-hw = [
     "dep:hrpc-mod-x3d-hw",
     "dep:hrpc-mod-ally-hw",
@@ -19,6 +19,7 @@ library = ["dep:hrpc-mod-library"]
 energy = ["dep:hrpc-mod-energy"]
 update = ["dep:hrpc-mod-update"]
 web = ["dep:hrpc-web"]
+rpi-ext = ["dep:hrpc-mod-rpi-ext"]
 
 [dependencies]
 hrpc-proto.workspace = true
@@ -36,6 +37,7 @@ hrpc-mod-macos-hw = { workspace = true, optional = true }
 hrpc-mod-ai = { workspace = true, optional = true }
 hrpc-mod-lmrunner = { workspace = true, optional = true }
 hrpc-mod-library = { workspace = true, optional = true }
+hrpc-mod-rpi-ext = { workspace = true, optional = true }
 tokio.workspace = true
 axum.workspace = true
 clap.workspace = true

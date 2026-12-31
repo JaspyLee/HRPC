@@ -246,6 +246,27 @@ impl PlatformProfile {
             thermal_load_c: 92.0,
         }
     }
+
+    pub fn arm_sbc() -> Self {
+        Self {
+            id: "arm-sbc",
+            name: "ARM64 SBC (Raspberry Pi)",
+            base_board_w: 1.2,
+            vrm_efficiency: 0.90,
+            psu_rated_w: 15.0,
+            psu_quiescent_w: 0.25,
+            dc_harness_ohm: 0.12,
+            default_supply: SupplyMode::UsbCPd,
+            display_base_w: 0.0,
+            display_hz_extra_w: 0.0,
+            fan_max_rpm: 3000.0,
+            fan_max_w_each: 0.8,
+            idle_apu_w: 1.1,
+            typical_tdp_w: 4.5,
+            thermal_idle_c: 42.0,
+            thermal_load_c: 75.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]

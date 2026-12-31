@@ -551,6 +551,11 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let setup_token = req
+        .headers()
+        .get("x-hrpc-setup-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
 
     let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
         Ok(b) => b,
@@ -562,6 +567,9 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
     let mut out_req = state.client.request(method, &target_url);
     if let Some(ct) = content_type {
         out_req = out_req.header(reqwest::header::CONTENT_TYPE, ct);
+    }
+    if let Some(tok) = setup_token {
+        out_req = out_req.header("x-hrpc-setup-token", tok);
     }
     if !body_bytes.is_empty() {
         out_req = out_req.body(body_bytes);

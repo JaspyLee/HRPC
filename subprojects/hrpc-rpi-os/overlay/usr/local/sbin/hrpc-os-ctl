@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# Privileged onboarding helper for hrpc-rpi-os (invoked exclusively by hrpcd via sudoers).
+# Sensitive payloads (Wi-Fi passwords, Tailscale auth keys) arrive via STDIN JSON only — NEVER argv.
+set -euo pipefail
+
+CMD="${1:-}"
+
+read_stdin_json() {
+  python3 -c '
+import json, sys
+raw = sys.stdin.read().strip()
+data = json.loads(raw) if raw else {}
+if not isinstance(data, dict):
+    raise SystemExit("stdin JSON must be an object")
+print(json.dumps(data))
+'
+}
+
+json_field() {
+  python3 -c '
+import json, sys
+data = json.loads(sys.argv[1])
+key = sys.argv[2]
+val = data.get(key, "")
+if isinstance(val, bool):
+    print("true" if val else "false")
+elif val is None:
+    print("")
+else:
+    print(str(val))
+' "$1" "$2"
+}
+
+emit_err() {
+  python3 -c 'import json, sys; print(json.dumps({"ok": False, "error": sys.argv[1]}))' "$1"
+  exit 1
+}
+
+case "$CMD" in
+  wifi-scan)
+    command -v nmcli >/dev/null 2>&1 || emit_err "nmcli not available"
+    rfkill unblock wifi 2>/dev/null || true
+    nmcli device wifi rescan 2>/dev/null || true
+    nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list --rescan auto 2>/dev/null | python3 -c '
+import json, sys
+seen = {}
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    parts = line.split(":")
+    if len(parts) < 4:
+        continue
+    in_use = parts[0] == "*"
+    sec = parts[-1]
+    sig_raw = parts[-2]
+    ssid = ":".join(parts[1:-2]).replace("\\:", ":").strip()
+    if not ssid:
+        continue
+    try:
+        sig = int(sig_raw)
+    except ValueError:
+        sig = 0
+    prev = seen.get(ssid)
+    if prev is None or sig > prev["signal"]:
+        seen[ssid] = {"ssid": ssid, "signal": sig, "security": sec or "OPEN", "in_use": in_use}
+nets = sorted(seen.values(), key=lambda x: (not x["in_use"], -x["signal"]))
+print(json.dumps({"ok": True, "networks": nets}))
+'
+    ;;
+
+  wifi-connect)
+    PAYLOAD="$(read_stdin_json)"
+    SSID="$(json_field "$PAYLOAD" ssid)"
+    PASS="$(json_field "$PAYLOAD" password)"
+    COUNTRY="$(json_field "$PAYLOAD" country | tr '[:lower:]' '[:upper:]')"
+    PREFER_WIFI="$(json_field "$PAYLOAD" prefer_wifi)"
+
+    [[ -n "$SSID" ]] || emit_err "SSID is required"
+    [[ "${#SSID}" -le 64 ]] || emit_err "SSID too long"
+    [[ "$COUNTRY" =~ ^[A-Z]{2}$ ]] || COUNTRY="US"
+    command -v nmcli >/dev/null 2>&1 || emit_err "nmcli not available"
+
+    rfkill unblock wifi 2>/dev/null || true
+    if command -v iw >/dev/null 2>&1; then
+      iw reg set "$COUNTRY" 2>/dev/null || true
+    fi
+    if command -v raspi-config >/dev/null 2>&1; then
+      raspi-config nonint do_wifi_country "$COUNTRY" 2>/dev/null || true
+    fi
+
+    WIFI_METRIC=200
+    WIFI_PRIO=0
+    ETH_METRIC=100
+    if [[ "$PREFER_WIFI" != "false" ]]; then
+      WIFI_METRIC=100
+      WIFI_PRIO=10
+      ETH_METRIC=200
+    fi
+
+    # Pass password via temporary 0600 nmcli keyfile instead of argv when possible
+    WIFI_DEV="$(nmcli -t -f DEVICE,TYPE device status | awk -F: '$2=="wifi"{print $1; exit}')"
+    [[ -n "$WIFI_DEV" ]] || emit_err "No Wi-Fi interface detected"
+
+    CON_NAME="hrpc-wifi"
+    nmcli connection delete "$CON_NAME" >/dev/null 2>&1 || true
+    nmcli connection add type wifi ifname "$WIFI_DEV" con-name "$CON_NAME" ssid "$SSID" >/dev/null
+    nmcli connection modify "$CON_NAME" \
+      connection.autoconnect yes \
+      connection.autoconnect-priority "$WIFI_PRIO" \
+      ipv4.route-metric "$WIFI_METRIC" \
+      ipv6.route-metric "$WIFI_METRIC" \
+      ipv4.method auto >/dev/null
+
+    if [[ -n "$PASS" ]]; then
+      nmcli connection modify "$CON_NAME" wifi-sec.key-mgmt wpa-psk >/dev/null
+      # Feed psk via stdin passwd-file so it never appears on argv
+      PASSFILE="$(mktemp)"
+      chmod 600 "$PASSFILE"
+      trap 'rm -f "$PASSFILE"' EXIT
+      printf '802-11-wireless-security.psk:%s\n' "$PASS" > "$PASSFILE"
+      nmcli connection up "$CON_NAME" passwd-file "$PASSFILE" >/dev/null 2>&1 || emit_err "Failed to connect to Wi-Fi SSID '$SSID'"
+      rm -f "$PASSFILE"
+    else
+      nmcli connection up "$CON_NAME" >/dev/null 2>&1 || emit_err "Failed to connect to open Wi-Fi SSID '$SSID'"
+    fi
+
+    # Lower priority of Ethernet connections so Wi-Fi stays default with automatic LAN fallback
+    while IFS=: read -r cname ctype; do
+      if [[ "$ctype" == "802-3-ethernet" && -n "$cname" ]]; then
+        nmcli connection modify "$cname" ipv4.route-metric "$ETH_METRIC" ipv6.route-metric "$ETH_METRIC" >/dev/null 2>&1 || true
+      fi
+    done < <(nmcli -t -f NAME,TYPE connection show)
+
+    python3 -c 'import json, sys; print(json.dumps({"ok": True, "ssid": sys.argv[1], "wifi_metric": int(sys.argv[2]), "eth_metric": int(sys.argv[3])}))' \
+      "$SSID" "$WIFI_METRIC" "$ETH_METRIC"
+    ;;
+
+  tailscale-install)
+    if ! command -v tailscale >/dev/null 2>&1; then
+      curl -fsSL --max-time 60 https://tailscale.com/install.sh | sh >/dev/null 2>&1 || emit_err "Tailscale install script failed (check internet connectivity)"
+    fi
+    systemctl enable --now tailscaled >/dev/null 2>&1 || true
+    echo '{"ok": true, "installed": true}'
+    ;;
+
+  tailscale-login)
+    command -v tailscale >/dev/null 2>&1 || emit_err "Tailscale is not installed"
+    systemctl enable --now tailscaled >/dev/null 2>&1 || true
+
+    PAYLOAD="$(read_stdin_json)"
+    AUTH_KEY="$(json_field "$PAYLOAD" auth_key)"
+    HOSTNAME="$(json_field "$PAYLOAD" hostname)"
+    ENABLE_SSH="$(json_field "$PAYLOAD" enable_ssh)"
+
+    ARGS=(up --accept-dns=true)
+    if [[ "$ENABLE_SSH" != "false" ]]; then
+      ARGS+=(--ssh)
+    fi
+    if [[ -n "$HOSTNAME" ]]; then
+      if [[ "$HOSTNAME" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+        ARGS+=(--hostname="$HOSTNAME")
+      fi
+    fi
+
+    AUTH_URL=""
+    if [[ -n "$AUTH_KEY" ]]; then
+      KEYFILE="$(mktemp)"
+      chmod 600 "$KEYFILE"
+      trap 'rm -f "$KEYFILE"' EXIT
+      printf '%s' "$AUTH_KEY" > "$KEYFILE"
+      ARGS+=(--auth-key="file:${KEYFILE}")
+      if ! OUT="$(timeout 45 tailscale "${ARGS[@]}" 2>&1)"; then
+        rm -f "$KEYFILE"
+        emit_err "tailscale up failed: ${OUT}"
+      fi
+      rm -f "$KEYFILE"
+    else
+      # Non-blocking interactive login URL request
+      TMP_LOG="$(mktemp)"
+      chmod 600 "$TMP_LOG"
+      trap 'rm -f "$TMP_LOG"' EXIT
+      tailscale "${ARGS[@]}" >"$TMP_LOG" 2>&1 &
+      TS_PID=$!
+      for _ in $(seq 1 20); do
+        if grep -qE 'https://login\.tailscale\.com/' "$TMP_LOG" 2>/dev/null; then
+          AUTH_URL="$(grep -oE 'https://login\.tailscale\.com/[^[:space:]]+' "$TMP_LOG" | head -n1)"
+          break
+        fi
+        if ! kill -0 "$TS_PID" 2>/dev/null; then
+          break
+        fi
+        sleep 0.5
+      done
+      rm -f "$TMP_LOG"
+    fi
+
+    tailscale status --json 2>/dev/null | python3 -c '
+import json, sys
+auth_url = sys.argv[1]
+raw = sys.stdin.read().strip()
+d = json.loads(raw) if raw else {}
+self_node = d.get("Self") or {}
+ips = self_node.get("TailscaleIPs") or []
+ip4 = next((x for x in ips if "." in x), "")
+url = auth_url or d.get("AuthURL") or ""
+print(json.dumps({
+    "ok": True,
+    "backend_state": d.get("BackendState", "Unknown"),
+    "auth_url": url,
+    "tailscale_ip": ip4,
+    "magic_dns": (self_node.get("DNSName") or "").rstrip(".")
+}))
+' "$AUTH_URL"
+    ;;
+
+  tailscale-down)
+    command -v tailscale >/dev/null 2>&1 || emit_err "Tailscale is not installed"
+    tailscale logout >/dev/null 2>&1 || tailscale down >/dev/null 2>&1 || emit_err "Failed to disconnect Tailscale"
+    echo '{"ok": true}'
+    ;;
+
+  set-hostname)
+    PAYLOAD="$(read_stdin_json)"
+    HN="$(json_field "$PAYLOAD" hostname)"
+    [[ "$HN" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || emit_err "Invalid hostname"
+    hostnamectl set-hostname "$HN" >/dev/null 2>&1 || {
+      echo "$HN" > /etc/hostname
+      hostname "$HN" >/dev/null 2>&1 || true
+    }
+    if grep -q '^127\.0\.1\.1' /etc/hosts; then
+      sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t${HN}/" /etc/hosts
+    else
+      printf '127.0.1.1\t%s\n' "$HN" >> /etc/hosts
+    fi
+    systemctl restart avahi-daemon >/dev/null 2>&1 || true
+    python3 -c 'import json, sys; print(json.dumps({"ok": True, "hostname": sys.argv[1]}))' "$HN"
+    ;;
+
+  ble-scan)
+    command -v bluetoothctl >/dev/null 2>&1 || emit_err "bluetoothctl not available"
+    rfkill unblock bluetooth 2>/dev/null || true
+    timeout 6 bluetoothctl --timeout 5 scan on >/dev/null 2>&1 || true
+    bluetoothctl devices 2>/dev/null | python3 -c '
+import json, re, sys
+devs = []
+for line in sys.stdin:
+    m = re.match(r"^Device\s+([0-9A-Fa-f:]{17})\s*(.*)$", line.strip())
+    if m:
+        devs.append({"mac": m.group(1).upper(), "name": m.group(2).strip()})
+print(json.dumps({"ok": True, "devices": devs}))
+'
+    ;;
+
+  reboot)
+    (sleep 1 && systemctl reboot) >/dev/null 2>&1 &
+    echo '{"ok": true, "message": "Reboot scheduled"}'
+    ;;
+
+  led-signal)
+    TRIGGER="${2:-heartbeat}"
+    case "$TRIGGER" in
+      heartbeat|timer|default-on|none) ;;
+      *) emit_err "Invalid LED trigger: ${TRIGGER}" ;;
+    esac
+    for base in /sys/class/leds/ACT /sys/class/leds/led0; do
+      if [[ -w "${base}/trigger" ]]; then
+        printf '%s' "$TRIGGER" > "${base}/trigger"
+        python3 -c 'import json, sys; print(json.dumps({"ok": True, "trigger": sys.argv[1]}))' "$TRIGGER"
+        exit 0
+      fi
+    done
+    emit_err "No writable ACT LED trigger found"
+    ;;
+
+  *)
+    emit_err "Unknown command: ${CMD}"
+    ;;
+esac

@@ -19,8 +19,12 @@ impl LinuxSystemInfo {
             read_trimmed("/sys/devices/virtual/dmi/id/sys_vendor").unwrap_or_else(|| "Generic".into());
         let product = read_trimmed("/sys/devices/virtual/dmi/id/product_name");
         let board = read_trimmed("/sys/devices/virtual/dmi/id/board_name");
+        let dt_model = read_trimmed("/proc/device-tree/model")
+            .map(|s| s.trim_end_matches('\0').trim().to_string())
+            .filter(|s| !s.is_empty());
         let model = product
             .or(board)
+            .or(dt_model)
             .unwrap_or_else(|| format!("{} host", hrpc_hal::os_name()));
         let bios_version =
             read_trimmed("/sys/devices/virtual/dmi/id/bios_version").unwrap_or_default();

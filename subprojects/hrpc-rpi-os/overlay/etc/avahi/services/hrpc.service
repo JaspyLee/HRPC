@@ -1,0 +1,10 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">HRPC on %h</name>
+  <service>
+    <type>_hrpc._tcp</type>
+    <port>7472</port>
+    <txt-record>proto=1</txt-record>
+  </service>
+</service-group>

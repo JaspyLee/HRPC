@@ -180,6 +180,31 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             lifecycle: if exclusive_hw { lifecycle_excl } else { lifecycle_std },
             surface_hint: "Keeps transmit gated until antenna confirmation is explicitly set in node configuration.",
         },
+        "wake_broker" => ModuleOverview {
+            summary: "Always-on Layer-2 Wake-on-LAN broker and LAN ARP scanner hosted on the low-power Raspberry Pi so sleeping desktops can be woken remotely over Tailscale or Wi-Fi.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Invoke `wake_broker.wake`, `wake_broker.register`, or `wake_broker.scan_arp` from any peer.",
+        },
+        "net_sentinel" => ModuleOverview {
+            summary: "24/7 WAN liveness watchdog tracking upstream TCP reachability, rolling RTT latency history, outage transitions, and active Wi-Fi/LAN uplink route metric.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Query `net_sentinel.status`, `net_sentinel.probe`, or `net_sentinel.history` remotely.",
+        },
+        "ble_beacon" => ModuleOverview {
+            summary: "Bluetooth LE radar and presence watchlist that scans nearby Bluetti power stations, Station G3 radios, and field beacons without keeping desktop radios awake.",
+            lifecycle: lifecycle_excl,
+            surface_hint: "Invoke `ble_beacon.scan` or `ble_beacon.presence` from any fleet peer.",
+        },
+        "gpio_bridge" => ModuleOverview {
+            summary: "Raspberry Pi hardware bus bridge providing I2C/SPI/GPIO inventory, I2C chip ID scanning, onboard ACT LED signaling, and undervoltage/brownout diagnostics.",
+            lifecycle: lifecycle_excl,
+            surface_hint: "Query `gpio_bridge.status`, `gpio_bridge.i2c_scan`, or `gpio_bridge.led_signal`.",
+        },
+        "fleet_beacon" => ModuleOverview {
+            summary: "Persistent 24/7 mesh dead-drop hosting a universal fleet clipboard (64 KB), bounded alert feed, and save-sync quorum witness ledger for sleeping PCs.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Call `fleet_beacon.clipboard_set/get`, `fleet_beacon.notify`, or `fleet_beacon.quorum_heartbeat`.",
+        },
         "workloads" => ModuleOverview {
             summary: "Supervises arbitrary local background services with health URL checks and dynamic capability advertisement (such as MLX, Ollama, or custom APIs) across the HRPC mesh.",
             lifecycle: "Detached process supervision keeps long-running services alive across HRPC slot updates and restarts.",
