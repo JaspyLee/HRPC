@@ -3,13 +3,17 @@
 //! Core UI logic reads `PlatformCapabilities` and calls `PlatformHost` methods
 //! without any OS-specific conditionals or Win32/Wayland/Metal types.
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod generic;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 use generic as imp;
+#[cfg(target_os = "linux")]
+use linux as imp;
 #[cfg(target_os = "windows")]
 use windows as imp;
 

@@ -29,7 +29,7 @@ struct Args {
     url: String,
     #[arg(long, default_value = "local")]
     target: String,
-    #[arg(long, default_value = "auto")]
+    #[arg(long, alias = "form-factor", default_value = "auto")]
     profile: String,
     #[arg(long)]
     scale: Option<f32>,

@@ -1,0 +1,153 @@
+use super::{DesktopLensFrame, PlatformCapabilities};
+use crate::config::{has_handheld_session_env, OsBackdropMode};
+use rust_glass::winit::window::Window;
+use rust_glass::Waker;
+use std::fs::{File, OpenOptions};
+use std::os::unix::io::AsRawFd;
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+
+static SINGLE_INSTANCE_LOCK: OnceLock<File> = OnceLock::new();
+
+fn command_exists(bin: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| dir.join(bin).is_file())
+}
+
+pub struct PlatformHost {
+    has_file_picker: bool,
+}
+
+impl PlatformHost {
+    pub fn new() -> Arc<Self> {
+        let has_file_picker = command_exists("kdialog") || command_exists("zenity");
+        Arc::new(Self { has_file_picker })
+    }
+
+    pub fn capabilities(&self) -> PlatformCapabilities {
+        PlatformCapabilities {
+            supports_os_backdrop: false,
+            supports_desktop_lens: false,
+            supports_native_file_picker: self.has_file_picker,
+        }
+    }
+
+    pub fn attach_window(&self, _window: &Window) {}
+
+    pub fn attach_waker(&self, _waker: Option<Waker>) {}
+
+    pub fn apply_os_backdrop(&self, _mode: OsBackdropMode, _dark: bool) {}
+
+    pub fn set_always_on_top(&self, _topmost: bool) {}
+
+    pub fn sync_desktop_lens(&self, _enabled: bool) -> bool {
+        false
+    }
+
+    pub fn take_lens_frame(&self) -> Option<DesktopLensFrame> {
+        None
+    }
+
+    pub fn client_screen_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+
+    pub fn notify_window_moved(&self) {}
+
+    pub fn shutdown(&self) {}
+}
+
+pub fn single_instance_or_focus() -> bool {
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+
+    let lock_path = hrpc_hal::runtime_dir().join("hrpc-ui-glass.lock");
+    if let Some(parent) = lock_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(file) = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+    else {
+        return true;
+    };
+
+    let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+    if rc != 0 {
+        return false;
+    }
+    let _ = SINGLE_INSTANCE_LOCK.set(file);
+    true
+}
+
+pub fn pick_image_file() -> Option<String> {
+    if command_exists("kdialog") {
+        let out = Command::new("kdialog")
+            .args([
+                "--getopenfilename",
+                ".",
+                "*.png *.jpg *.jpeg *.bmp|Image Files",
+            ])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(p);
+            }
+        }
+        return None;
+    }
+    if command_exists("zenity") {
+        let out = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Select Liquid Glass Backdrop Image",
+                "--file-filter=Images | *.png *.jpg *.jpeg *.bmp",
+            ])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn ensure_tray_running() {
+    // Keep SteamOS / Gamescope Gaming Mode clean without spawning a desktop tray icon.
+    if has_handheld_session_env() {
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let tray = dir.join("hrpc-tray");
+        if tray.exists() {
+            let already_running = std::fs::read_dir("/proc")
+                .ok()
+                .map(|entries| {
+                    entries.flatten().any(|e| {
+                        std::fs::read_to_string(e.path().join("comm"))
+                            .map(|c| c.trim() == "hrpc-tray")
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            if !already_running {
+                let _ = Command::new(tray).spawn();
+            }
+        }
+    }
+}

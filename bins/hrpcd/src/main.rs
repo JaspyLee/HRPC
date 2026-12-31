@@ -280,8 +280,13 @@ async fn main() {
     let power_mod = PowerModule::new(PowerModuleConfig::from_hrpc_config(&cfg, default_preset));
     modules.register(power_mod.clone(), cfg.default_module_enabled("power", true));
 
-    // Register platform hardware modules (auto-gated by OS and CPU/board vendor).
-    let hardware = hrpc_mod_x3d_hw::register_platform_modules(&modules, power_mod, &cfg);
+    // Auto-detect Linux handheld hardware first; otherwise fall back to platform desktop/stub modules.
+    let hardware = hrpc_mod_ally_hw::register_linux_handheld_modules(
+        &modules,
+        power_mod.clone(),
+        &cfg,
+    )
+    .unwrap_or_else(|| hrpc_mod_x3d_hw::register_platform_modules(&modules, power_mod, &cfg));
 
     // Register optional lightweight client-only vault mirror & save-sync modules when configured.
     if cfg.module_table("assets").is_some() {

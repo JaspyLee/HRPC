@@ -143,6 +143,33 @@ impl PowerModuleConfig {
         }
         out
     }
+
+    pub fn from_toml_strings(
+        preset: PlatformPreset,
+        supply_mode: &str,
+        wall_path: &str,
+        psu_rated_w: f32,
+    ) -> Self {
+        let mut cfg = Self {
+            preset,
+            allow_fuzzy_inference: true,
+            ..Default::default()
+        };
+        if let Some(s) = parse_supply_mode(supply_mode) {
+            cfg.supply = s;
+        } else {
+            cfg.supply = preset.to_profile(0.0).default_supply;
+        }
+        if let Some(w) = parse_wall_path(wall_path) {
+            cfg.wall_path = w;
+        }
+        cfg.psu_rated_w = if psu_rated_w > 0.0 {
+            psu_rated_w
+        } else {
+            preset.to_profile(0.0).psu_rated_w
+        };
+        cfg
+    }
 }
 
 struct PowerInner {
@@ -194,6 +221,12 @@ impl PowerModule {
         let mut inner = self.inner.lock();
         inner.tracker = WallPowerTracker::new(cfg.preset.to_profile(cfg.psu_rated_w));
         inner.cfg = cfg;
+    }
+
+    /// Updates live supply source (e.g. `UsbCPd` <-> `Battery`) without resetting session Wh.
+    pub fn set_supply(&self, supply: SupplyMode) {
+        let mut inner = self.inner.lock();
+        inner.cfg.supply = supply;
     }
 
     pub fn status_json(&self) -> Value {
@@ -406,5 +439,36 @@ allow_fuzzy_inference = true
         assert_eq!(est.breakdown.dgpu_w, 55.0);
         assert!(est.wall_w > est.breakdown.dgpu_w);
         assert!(est.wall_high_w > est.wall_low_w);
+    }
+
+    #[test]
+    fn set_supply_preserves_session_wh() {
+        let m = PowerModule::new(PowerModuleConfig::from_toml_strings(
+            PlatformPreset::RogAllyX,
+            "usb_c_pd",
+            "direct_outlet",
+            100.0,
+        ));
+        m.start(SlotRole::Active).unwrap();
+        let e1 = m
+            .ingest(PowerTelemetryInput {
+                apu_package_w: Some(20.0),
+                cpu_temp_c: Some(60.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(e1.wall_w > 0.0);
+        let wh_before = e1.session_wh;
+
+        m.set_supply(SupplyMode::Battery);
+        let e2 = m
+            .ingest(PowerTelemetryInput {
+                apu_package_w: Some(15.0),
+                cpu_temp_c: Some(55.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(e2.wall_w, 0.0);
+        assert!(e2.session_wh >= wh_before);
     }
 }

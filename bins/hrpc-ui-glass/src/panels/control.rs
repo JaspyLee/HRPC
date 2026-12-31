@@ -43,6 +43,7 @@ pub struct ControlPanel {
     max_perf_pct: f32,
     max_perf_min: f32,
     no_turbo: bool,
+    charge_limit_pct: f32,
     synced_limits: bool,
     synced_thermal: bool,
     supply_idx: usize,
@@ -267,6 +268,33 @@ impl ControlPanel {
                 }
             }
 
+            if ctx.snap.has_capability("battery_charge_limit") {
+                let lim_label = if self.charge_limit_pct <= 1.0 {
+                    "Battery Charge Ceiling: 100% (Unlimited)".to_string()
+                } else {
+                    format!("Battery Charge Ceiling: {:.0}%", self.charge_limit_pct)
+                };
+                ui.label(&lim_label);
+                if ui
+                    .add(
+                        Slider::new(&mut self.charge_limit_pct, 40.0..=100.0)
+                            .step(5.0)
+                            .width(slider_w),
+                    )
+                    .released
+                {
+                    ctx.client.call_rpc(
+                        "tuning.set_charge_limit",
+                        json!({ "percent": self.charge_limit_pct.round() as u32 }),
+                        Some(format!(
+                            "Charge ceiling -> {:.0}%",
+                            self.charge_limit_pct
+                        )),
+                        true,
+                    );
+                }
+            }
+
             if ctx.snap.has_capability("fan_pwm_experimental") {
                 ui.horizontal(|ui| {
                     if ui.button("Probe SMM Fan").clicked() {
@@ -447,6 +475,11 @@ impl GlassPanel for ControlPanel {
                 .pointer("/profile/co_all_core")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(-15.0) as f32;
+            let raw_lim = t
+                .get("charge_limit_pct")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(100.0) as f32;
+            self.charge_limit_pct = if raw_lim <= 0.0 { 100.0 } else { raw_lim.clamp(40.0, 100.0) };
             self.synced_limits = true;
         }
 
@@ -658,6 +691,64 @@ impl GlassPanel for ControlPanel {
                 if has_fans {
                     render_fans(ui);
                 }
+            }
+
+            if let Some(bat) = tel.get("battery").filter(|b| {
+                b.get("present").and_then(|v| v.as_bool()).unwrap_or(false)
+            }) {
+                ui.card(|ui| {
+                    let soc = bat
+                        .get("capacity_pct")
+                        .and_then(|v| v.as_u64())
+                        .map(|c| format!("{c}%"))
+                        .unwrap_or_else(|| "—".into());
+                    let status = bat
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Unknown");
+                    let power_w = bat
+                        .get("power_w")
+                        .and_then(|v| v.as_f64())
+                        .map(|w| format!("{w:.1} W"))
+                        .unwrap_or_else(|| "—".into());
+                    let ac_on = bat
+                        .get("ac_online")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let pd_on = bat
+                        .get("usb_pd_online")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let src_label = if pd_on {
+                        "USB-C PD"
+                    } else if ac_on {
+                        "AC Power"
+                    } else {
+                        "Battery"
+                    };
+                    ui.horizontal(|ui| {
+                        ui.subheading("Battery & Supply");
+                        ui.space(8.0);
+                        badge_pill(
+                            ui,
+                            src_label,
+                            if ac_on || pd_on {
+                                Color::hex(0x34D399)
+                            } else {
+                                Color::hex(0xFBBF24)
+                            },
+                        );
+                    });
+                    ui.heading(&soc);
+                    ui.secondary(&format!("{status}  •  {power_w}"));
+                    if let (Some(e), Some(ef)) = (
+                        bat.get("energy_wh").and_then(|v| v.as_f64()),
+                        bat.get("energy_full_wh").and_then(|v| v.as_f64()),
+                    ) {
+                        ui.caption(&format!("Energy: {e:.1} / {ef:.1} Wh"));
+                        ui.progress((e / ef.max(1.0)).clamp(0.0, 1.0) as f32);
+                    }
+                });
             }
         }
     }

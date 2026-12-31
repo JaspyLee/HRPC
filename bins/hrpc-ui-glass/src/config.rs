@@ -114,6 +114,7 @@ pub struct DisplayMetrics {
 }
 
 impl DisplayMetrics {
+    #[allow(dead_code)]
     pub fn is_dense(&self) -> bool {
         self.density == EffectiveDensity::Compact
     }
@@ -139,6 +140,7 @@ impl DisplayMetrics {
         (avail_w * frac).clamp(140.0, 360.0)
     }
 
+    #[allow(dead_code)]
     pub fn list_limit(&self, dense: usize, balanced: usize, spacious: usize) -> usize {
         match self.density {
             EffectiveDensity::Compact => dense,
@@ -391,6 +393,7 @@ pub fn resolve_display_metrics(
 pub fn has_handheld_session_env() -> bool {
     std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
         || std::env::var_os("SteamDeck").is_some()
+        || std::env::var_os("STEAM_DECK").is_some()
         || std::env::var_os("STEAM_GAMEPADUI").is_some()
 }
 

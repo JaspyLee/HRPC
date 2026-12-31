@@ -426,6 +426,7 @@ async fn edge_deploy(
             message: format!("copy into slot {} failed: {e}", target.as_str()),
         });
     }
+    set_executable_if_unix(&target_bin);
 
     // 2. Launch standby slot and wait for health check.
     {
@@ -649,5 +650,61 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&cfg.listen)
         .await
         .expect("bind hrpc-edge listen addr");
-    let _ = axum::serve(listener, app).await;
+
+    #[cfg(unix)]
+    let unix_sock_path = {
+        use std::os::unix::fs::PermissionsExt;
+        let sock_path = hrpc_hal::ipc_socket_path();
+        if let Some(parent) = sock_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::remove_file(&sock_path);
+        match tokio::net::UnixListener::bind(&sock_path) {
+            Ok(ul) => {
+                let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
+                let app_unix = app.clone();
+                tokio::spawn(async move {
+                    let _ = axum::serve(ul, app_unix).await;
+                });
+                Some(sock_path)
+            }
+            Err(_) => None,
+        }
+    };
+
+    #[cfg(unix)]
+    {
+        let st_sig = Arc::clone(&state);
+        let sock_cleanup = unix_sock_path.clone();
+        let shutdown_fut = async move {
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = async {
+                    if let Some(ref mut s) = sigterm {
+                        s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+            }
+            st_sig.stop_slot(SlotId::A).await;
+            st_sig.stop_slot(SlotId::B).await;
+            if let Some(p) = sock_cleanup {
+                let _ = fs::remove_file(p);
+            }
+        };
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_fut)
+            .await;
+        if let Some(p) = unix_sock_path {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = axum::serve(listener, app).await;
+    }
 }

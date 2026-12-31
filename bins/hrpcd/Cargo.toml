@@ -12,6 +12,7 @@ hrpc-mesh.workspace = true
 hrpc-web.workspace = true
 hrpc-mod-power.workspace = true
 hrpc-mod-x3d-hw.workspace = true
+hrpc-mod-ally-hw.workspace = true
 hrpc-mod-ai.workspace = true
 tokio.workspace = true
 axum.workspace = true

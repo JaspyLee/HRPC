@@ -62,6 +62,7 @@ pub fn parse_tailscale_peers(raw_json: &str) -> Vec<PeerInfo> {
             os,
             online,
             source: "tailscale".to_string(),
+            aliases: Vec::new(),
             node_id: None,
             port: DEFAULT_EDGE_PORT,
             rtt_ms: None,
@@ -89,6 +90,48 @@ fn discover_tailscale_candidates() -> Vec<PeerInfo> {
     parse_tailscale_peers(&raw)
 }
 
+fn push_unique_alias(peer: &mut PeerInfo, candidate: &str) {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || peer.name.eq_ignore_ascii_case(trimmed) {
+        return;
+    }
+    if !peer.aliases.iter().any(|a| a.eq_ignore_ascii_case(trimmed)) {
+        peer.aliases.push(trimmed.to_string());
+    }
+}
+
+pub fn merge_static_peers(candidates: &mut Vec<PeerInfo>, static_peers: &[StaticPeerConfig]) {
+    for sp in static_peers {
+        if let Some(existing) = candidates
+            .iter_mut()
+            .find(|p| p.address == sp.address && p.port == sp.port)
+        {
+            push_unique_alias(existing, &sp.name);
+            for alias in &sp.aliases {
+                push_unique_alias(existing, alias);
+            }
+        } else {
+            let mut peer = PeerInfo {
+                name: sp.name.clone(),
+                address: sp.address.clone(),
+                os: "unknown".into(),
+                online: false,
+                source: "static".into(),
+                aliases: Vec::new(),
+                node_id: None,
+                port: sp.port,
+                rtt_ms: None,
+                capabilities: Vec::new(),
+                last_seen_epoch_s: None,
+            };
+            for alias in &sp.aliases {
+                push_unique_alias(&mut peer, alias);
+            }
+            candidates.push(peer);
+        }
+    }
+}
+
 pub fn spawn_discovery_loop(
     peers: PeerTable,
     enable_tailscale: bool,
@@ -109,25 +152,7 @@ pub fn spawn_discovery_loop(
                 Vec::new()
             };
 
-            for sp in &static_peers {
-                if !candidates
-                    .iter()
-                    .any(|p| p.address == sp.address && p.port == sp.port)
-                {
-                    candidates.push(PeerInfo {
-                        name: sp.name.clone(),
-                        address: sp.address.clone(),
-                        os: "unknown".into(),
-                        online: false,
-                        source: "static".into(),
-                        node_id: None,
-                        port: sp.port,
-                        rtt_ms: None,
-                        capabilities: Vec::new(),
-                        last_seen_epoch_s: None,
-                    });
-                }
-            }
+            merge_static_peers(&mut candidates, &static_peers);
 
             if let Some(ref c) = client {
                 for peer in &mut candidates {
@@ -142,6 +167,7 @@ pub fn spawn_discovery_loop(
                     {
                         peer.online = true;
                         peer.rtt_ms = Some(t0.elapsed().as_millis() as u64);
+                        push_unique_alias(peer, &manifest.hostname);
                         peer.node_id = Some(manifest.node_id);
                         peer.os = manifest.os;
                         peer.last_seen_epoch_s = Some(epoch_now());
@@ -173,6 +199,7 @@ pub fn select_peer(peers: &[PeerInfo], target: &str) -> Option<PeerInfo> {
         .find(|p| {
             p.online
                 && (p.name.eq_ignore_ascii_case(target)
+                    || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(target))
                     || p.node_id.as_deref() == Some(target)
                     || p.address == target)
         })
@@ -246,5 +273,45 @@ mod tests {
             "edge-mac"
         );
         assert!(select_peer(&peers, "handheld").is_none());
+    }
+
+    #[test]
+    fn merges_static_peer_aliases_and_matches_manifest_hostname() {
+        let mut peers = vec![PeerInfo {
+            name: "jaspers-pc".into(),
+            address: "100.89.33.22".into(),
+            os: "windows".into(),
+            online: true,
+            source: "tailscale".into(),
+            aliases: Vec::new(),
+            node_id: Some("hrpc_abc".into()),
+            port: DEFAULT_EDGE_PORT,
+            rtt_ms: Some(2),
+            capabilities: Vec::new(),
+            last_seen_epoch_s: None,
+        }];
+        merge_static_peers(
+            &mut peers,
+            &[StaticPeerConfig {
+                name: "pc-9800x3d-5070".into(),
+                address: "100.89.33.22".into(),
+                port: DEFAULT_EDGE_PORT,
+                aliases: vec!["x3d-host".into()],
+            }],
+        );
+        push_unique_alias(&mut peers[0], "JASPERS_PC");
+        assert_eq!(peers.len(), 1);
+        assert_eq!(
+            select_peer(&peers, "pc-9800x3d-5070").unwrap().address,
+            "100.89.33.22"
+        );
+        assert_eq!(
+            select_peer(&peers, "jaspers_pc").unwrap().address,
+            "100.89.33.22"
+        );
+        assert_eq!(
+            select_peer(&peers, "x3d-host").unwrap().address,
+            "100.89.33.22"
+        );
     }
 }

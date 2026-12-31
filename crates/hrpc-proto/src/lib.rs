@@ -206,6 +206,8 @@ pub struct PeerInfo {
     pub online: bool,
     pub source: String,
     #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
     pub node_id: Option<String>,
     #[serde(default)]
     pub port: u16,

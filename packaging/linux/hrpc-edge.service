@@ -1,5 +1,5 @@
 [Unit]
-Description=HRPC Edge Router & Dual-Slot Supervisor
+Description=HRPC Edge Router & Dual-Slot (A/B) Daemon Supervisor
 After=network-online.target
 Wants=network-online.target
 
@@ -9,6 +9,9 @@ ExecStart=%h/.local/bin/hrpc-edge
 Restart=on-failure
 RestartSec=3
 Environment=RUST_LOG=info
+Environment=XDG_RUNTIME_DIR=%t
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+NoNewPrivileges=true
 
 [Install]
 WantedBy=default.target

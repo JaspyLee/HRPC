@@ -43,6 +43,8 @@ pub struct StaticPeerConfig {
     pub address: String,
     #[serde(default = "default_edge_port")]
     pub port: u16,
+    #[serde(default)]
+    pub aliases: Vec<String>,
 }
 
 fn default_edge_port() -> u16 {
@@ -884,5 +886,28 @@ tailscale_discovery = false
         assert!(!cfg.has_module_config());
         assert!(cfg.default_module_enabled("ai", true));
         assert!(!cfg.default_module_enabled("ds_bt_mic", false));
+    }
+
+    #[test]
+    fn parses_rog_ally_x_node_example_toml() {
+        let raw = include_str!("../../../subprojects/nodes/rog-ally-x/hrpc.node.example.toml");
+        let cfg = HrpcConfig::from_toml_str(raw).unwrap();
+        assert_eq!(cfg.node_name, "rog-ally-x");
+        assert!(cfg.tags.iter().any(|t| t == "handheld"));
+        assert_eq!(cfg.module_u64("telemetry", "idle_interval_ms"), Some(10_000));
+        assert_eq!(cfg.module_str("power", "supply_mode"), Some("usb_c_pd"));
+        assert_eq!(cfg.module_f64("power", "psu_rated_w"), Some(100.0));
+        assert_eq!(cfg.module_str("library", "role"), Some("client"));
+        assert_eq!(cfg.module_bool("library", "library_host"), Some(false));
+        assert_eq!(cfg.module_str("library", "host_peer"), Some("pc-9800x3d-5070"));
+        let skip = cfg
+            .module_table("library")
+            .and_then(|t| t.get("overlays"))
+            .and_then(|v| v.get("skip_tags"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(skip.len(), 1);
+        assert_eq!(skip[0].as_str(), Some("hd_textures"));
     }
 }

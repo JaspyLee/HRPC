@@ -1,0 +1,19 @@
+# Optional unprivileged udev rules for HRPC on ROG Ally X (RC72LA) / AMD handhelds.
+# Grants active seat user (uaccess) / wheel group write access without requiring a root daemon.
+# On Bazzite, skip installing if an equivalent ruleset (e.g. 99-g-helper-allyx.rules) already exists.
+
+# ASUS ROG Ally X N-KEY / RGB HIDRAW endpoints
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1b4c", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1abe", MODE="0660", TAG+="uaccess"
+
+# asus-armoury firmware attributes (PPT/TDP limits)
+SUBSYSTEM=="firmware-attributes", KERNEL=="asus-armoury", ACTION=="add|change", RUN+="/bin/sh -c 'chmod 0664 /sys/class/firmware-attributes/asus-armoury/attributes/*/current_value 2>/dev/null || true; chgrp wheel /sys/class/firmware-attributes/asus-armoury/attributes/*/current_value 2>/dev/null || true'"
+
+# ACPI platform_profile (quiet / balanced / performance)
+SUBSYSTEM=="platform-profile", ACTION=="add|change", RUN+="/bin/sh -c 'chmod 0664 /sys%p/profile 2>/dev/null || true; chgrp wheel /sys%p/profile 2>/dev/null || true'"
+
+# Battery charge ceiling (charge_control_end_threshold)
+SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Battery", ACTION=="add|change", RUN+="/bin/sh -c 'chmod 0664 /sys%p/charge_control_end_threshold 2>/dev/null || true; chgrp wheel /sys%p/charge_control_end_threshold 2>/dev/null || true'"
+
+# amd_pstate EPP
+SUBSYSTEM=="cpu", ACTION=="add|change", RUN+="/bin/sh -c 'chmod 0664 /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference 2>/dev/null || true; chgrp wheel /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference 2>/dev/null || true'"

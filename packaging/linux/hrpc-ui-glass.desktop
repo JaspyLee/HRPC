@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=HRPC Liquid Glass
+Comment=On-demand Liquid Glass fleet & handheld control panel for HRPC
+Exec=hrpc-ui-glass --form-factor handheld --no-tray
+Icon=hrpc-ui-glass
+Terminal=false
+Categories=Utility;System;Monitor;
+StartupNotify=false
+Keywords=hrpc;telemetry;power;handheld;tailscale;
