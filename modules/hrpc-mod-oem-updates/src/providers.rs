@@ -62,11 +62,24 @@ struct CmdResult {
 
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos", target_os = "windows")), allow(dead_code))]
 fn run_cmd_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<CmdResult> {
+    run_cmd_timeout_env(program, args, &[], timeout)
+}
+
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos", target_os = "windows")), allow(dead_code))]
+fn run_cmd_timeout_env(
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+) -> Option<CmdResult> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -110,9 +123,11 @@ fn run_cmd_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<Cm
         }
     };
 
+    // Check timeout/status before joining reader threads so orphaned grandchildren
+    // holding stdout/stderr pipes open cannot stall the worker indefinitely.
+    let status = status?;
     let stdout = out_handle.join().unwrap_or_default();
     let stderr = err_handle.join().unwrap_or_default();
-    let status = status?;
     Some(CmdResult {
         status_code: status.code(),
         stdout,
@@ -1468,7 +1483,15 @@ fn run_macos_updates(ctx: &ProviderContext<'_>) -> Option<(Vec<OemUpdateItem>, P
             .into_iter()
             .find(|p| *p == "brew" || std::path::Path::new(p).exists());
         if let Some(bin) = brew_bin
-            && let Some(br) = run_cmd_timeout(bin, &["outdated", "--json=v2"], Duration::from_secs(12))
+            && let Some(br) = run_cmd_timeout_env(
+                bin,
+                &["outdated", "--json=v2"],
+                &[
+                    ("HOMEBREW_NO_AUTO_UPDATE", "1"),
+                    ("HOMEBREW_NO_ENV_HINTS", "1"),
+                ],
+                Duration::from_secs(12),
+            )
             && br.status_code == Some(0)
             && let Some((fc, cc, samples)) = parse_brew_outdated_json(&br.stdout)
         {
@@ -1608,4 +1631,22 @@ pub fn run_all_providers(
     });
 
     (all_items, summaries, links)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_cmd_timeout_env_passes_env_vars() {
+        let res = run_cmd_timeout_env(
+            "sh",
+            &["-c", "printf %s \"$HRPC_TEST_ENV\""],
+            &[("HRPC_TEST_ENV", "no_auto_update")],
+            Duration::from_secs(5),
+        )
+        .expect("sh command should succeed");
+        assert_eq!(res.status_code, Some(0));
+        assert_eq!(res.stdout, "no_auto_update");
+    }
 }
