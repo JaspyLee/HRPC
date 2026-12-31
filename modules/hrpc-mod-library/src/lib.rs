@@ -1,15 +1,33 @@
-//! Client-only save-sync invariants, encrypted BLAKE3 save-relay spool, and quorum witness.
+//! Generic HRPC Game Catalog, Sandboxed First-Boot Priming, Save-Sync Vault & Relay Spool.
 
+pub mod bundle;
+pub mod catalog;
+pub mod config;
+pub mod metadata;
+pub mod primer;
+pub mod profiles;
+pub mod redirect;
 pub mod spool;
 
+use catalog::{CatalogData, GameEntry, ReadinessStage};
+use config::{GameRootConfig, LibraryConfig, MemberStoragePolicy, NodeLibraryRole};
 use hrpc_core::{HrpcConfig, HrpcModule};
+use hrpc_mesh::PeerTable;
 use hrpc_proto::{ModuleDescriptor, ModuleState, SlotRole};
+use parking_lot::{Mutex as FastMutex, RwLock};
+use primer::{PrimingMode, PrimingSession};
 use serde_json::{json, Value};
-use spool::{GetDeltaRequest, PutDeltaRequest, QuorumAttestRequest, SaveRelaySpool, SpoolConfig};
+use spool::{
+    GetDeltaRequest, PutDeltaRequest, QuorumAttestRequest, SaveRelaySpool, SpoolConfig,
+    validate_id,
+};
+use std::collections::BTreeMap;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Backwards-compatible view of `[modules.library]` invariants.
 #[derive(Debug, Clone)]
 pub struct LibraryInvariants {
     pub role: String,
@@ -38,90 +56,34 @@ pub struct LibraryInvariants {
 
 impl LibraryInvariants {
     pub fn from_config(cfg: &HrpcConfig) -> Self {
-        let lib = cfg.module_table("library");
-        let save_sync = lib
-            .and_then(|t| t.get("save_sync"))
-            .and_then(|v| v.as_table());
-        let emu = lib
-            .and_then(|t| t.get("emulators"))
-            .and_then(|v| v.as_table());
+        let lc = LibraryConfig::from_hrpc_config(cfg);
+        Self::from_library_config(&lc)
+    }
 
-        let raw_role = lib
-            .and_then(|t| t.get("role"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("client")
-            .to_ascii_lowercase();
-        // Safety invariant: library_host is permitted ONLY when role == "host".
-        let requested_host = lib
-            .and_then(|t| t.get("library_host"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let library_host = requested_host && raw_role == "host";
-        let role = if library_host {
-            "host".to_string()
-        } else {
-            "client".to_string()
-        };
-
-        let get_bool = |tbl: Option<&toml::map::Map<String, toml::Value>>, k: &str, def: bool| {
-            tbl.and_then(|t| t.get(k))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(def)
-        };
-        let get_u64 = |tbl: Option<&toml::map::Map<String, toml::Value>>, k: &str, def: u64| {
-            tbl.and_then(|t| t.get(k))
-                .and_then(|v| v.as_integer())
-                .and_then(|n| u64::try_from(n).ok())
-                .unwrap_or(def)
-        };
-        let get_f64 = |tbl: Option<&toml::map::Map<String, toml::Value>>, k: &str, def: f64| {
-            tbl.and_then(|t| t.get(k))
-                .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64)))
-                .unwrap_or(def)
-        };
-
-        let spool_dir = save_sync
-            .and_then(|t| t.get("spool_dir"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
-
+    pub fn from_library_config(lc: &LibraryConfig) -> Self {
         Self {
-            role,
-            library_host,
-            host_peer: lib
-                .and_then(|t| t.get("host_peer"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            default_profile: lib
-                .and_then(|t| t.get("default_profile"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("owner")
-                .to_string(),
-            skip_verified_steam_cloud: get_bool(lib, "skip_verified_steam_cloud", true),
-            corruption_guard: get_bool(save_sync, "corruption_guard", true),
-            min_sync_peers: get_u64(save_sync, "min_sync_peers", 2).max(2),
-            require_quorum_agreement: get_bool(save_sync, "require_quorum_agreement", true),
-            progress_guard: get_bool(save_sync, "progress_guard", true),
-            first_boot_monitor: get_bool(save_sync, "first_boot_monitor", true),
-            first_boot_bkp_archive: get_bool(save_sync, "first_boot_bkp_archive", true),
-            quarantine_on_regression: get_bool(save_sync, "quarantine_on_regression", true),
-            auto_redirect_new_saves: get_bool(save_sync, "auto_redirect_new_saves", true),
-            redirect_mode: save_sync
-                .and_then(|t| t.get("redirect_mode"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("auto")
-                .to_string(),
-            host_config_isolation: get_bool(save_sync, "host_config_isolation", true),
-            exclude_shader_caches: get_bool(save_sync, "exclude_shader_caches", true),
-            sync_savestates: get_bool(emu, "sync_savestates", false),
-            save_relay_spool: get_bool(save_sync, "save_relay_spool", false),
-            spool_dir,
-            max_spool_gb: get_u64(save_sync, "max_spool_gb", 20).max(1),
-            min_free_disk_gb: get_u64(save_sync, "min_free_disk_gb", 15),
-            max_entropy_drop_pct: get_f64(save_sync, "max_entropy_drop_pct", 25.0),
+            role: lc.effective_legacy_role().to_string(),
+            library_host: lc.library_host,
+            host_peer: lc.catalog_host_peer.clone(),
+            default_profile: lc.default_profile.clone(),
+            skip_verified_steam_cloud: lc.skip_verified_steam_cloud,
+            corruption_guard: lc.corruption_guard,
+            min_sync_peers: lc.min_sync_peers,
+            require_quorum_agreement: lc.require_quorum_agreement,
+            progress_guard: lc.progress_guard,
+            first_boot_monitor: lc.first_boot_monitor,
+            first_boot_bkp_archive: lc.first_boot_bkp_archive,
+            quarantine_on_regression: lc.quarantine_on_regression,
+            auto_redirect_new_saves: lc.auto_redirect_new_saves,
+            redirect_mode: lc.redirect_mode.clone(),
+            host_config_isolation: lc.host_config_isolation,
+            exclude_shader_caches: lc.exclude_shader_caches,
+            sync_savestates: lc.sync_savestates,
+            save_relay_spool: lc.save_relay_spool,
+            spool_dir: lc.spool_dir.clone(),
+            max_spool_gb: lc.max_spool_gb,
+            min_free_disk_gb: lc.min_free_disk_gb,
+            max_entropy_drop_pct: lc.max_entropy_drop_pct,
         }
     }
 
@@ -164,35 +126,81 @@ impl LibraryInvariants {
 pub struct LibraryModule {
     running: AtomicBool,
     role: Mutex<SlotRole>,
-    inv: LibraryInvariants,
+    cfg: RwLock<LibraryConfig>,
+    persist_runtime: bool,
+    catalog: RwLock<CatalogData>,
+    priming_sessions: FastMutex<BTreeMap<String, PrimingSession>>,
     spool: Option<SaveRelaySpool>,
+    peers: Option<PeerTable>,
+    node_id: String,
+    hostname: String,
+    rt: Option<tokio::runtime::Handle>,
 }
 
 impl LibraryModule {
+    /// Strictly isolated constructor for unit tests and `hrpc.toml`-only checks.
+    /// Never reads `library_config.json` from the live host.
     pub fn from_config(cfg: &HrpcConfig) -> Arc<Self> {
-        let inv = LibraryInvariants::from_config(cfg);
-        let spool = if inv.save_relay_spool {
-            let root = inv
+        let lc = LibraryConfig::from_hrpc_config(cfg);
+        Self::build(lc, false, None, "test-node".into(), cfg.node_name.clone(), None)
+    }
+
+    /// Full runtime constructor used by `hrpcd`.
+    pub fn new(
+        cfg: &HrpcConfig,
+        peers: PeerTable,
+        node_id: String,
+        hostname: String,
+        rt: tokio::runtime::Handle,
+    ) -> Arc<Self> {
+        let lc = LibraryConfig::load_runtime(cfg);
+        Self::build(lc, true, Some(peers), node_id, hostname, Some(rt))
+    }
+
+    fn build(
+        lc: LibraryConfig,
+        persist_runtime: bool,
+        peers: Option<PeerTable>,
+        node_id: String,
+        hostname: String,
+        rt: Option<tokio::runtime::Handle>,
+    ) -> Arc<Self> {
+        let spool = if lc.save_relay_spool {
+            let root = lc
                 .spool_dir
                 .clone()
                 .unwrap_or_else(|| hrpc_hal::data_dir().join("spool"));
             Some(SaveRelaySpool::new(SpoolConfig {
                 root,
-                max_spool_gb: inv.max_spool_gb,
-                min_free_disk_gb: inv.min_free_disk_gb,
-                min_sync_peers: inv.min_sync_peers,
-                corruption_guard: inv.corruption_guard,
-                progress_guard: inv.progress_guard,
-                max_entropy_drop_pct: inv.max_entropy_drop_pct,
+                max_spool_gb: lc.max_spool_gb,
+                min_free_disk_gb: lc.min_free_disk_gb,
+                min_sync_peers: lc.min_sync_peers,
+                corruption_guard: lc.corruption_guard,
+                progress_guard: lc.progress_guard,
+                max_entropy_drop_pct: lc.max_entropy_drop_pct,
             }))
         } else {
             None
         };
+
+        let cat = if persist_runtime {
+            catalog::load_catalog(&lc.vault_path())
+        } else {
+            CatalogData::default()
+        };
+
         Arc::new(Self {
             running: AtomicBool::new(false),
             role: Mutex::new(SlotRole::Standby),
-            inv,
+            cfg: RwLock::new(lc),
+            persist_runtime,
+            catalog: RwLock::new(cat),
+            priming_sessions: FastMutex::new(BTreeMap::new()),
             spool,
+            peers,
+            node_id,
+            hostname,
+            rt,
         })
     }
 
@@ -201,37 +209,1131 @@ impl LibraryModule {
             .as_ref()
             .ok_or_else(|| "save_relay_spool is disabled in [modules.library.save_sync]".into())
     }
+
+    fn require_host(&self) -> Result<(), String> {
+        let lc = self.cfg.read();
+        if !lc.library_host || lc.role != NodeLibraryRole::CatalogHost {
+            return Err(
+                "forbidden: this node is not the designated catalog_host (library_host=false)"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn save_catalog_if_persistent(&self) -> Result<(), String> {
+        if !self.persist_runtime {
+            return Ok(());
+        }
+        let vault = self.cfg.read().vault_path();
+        let cat = self.catalog.read();
+        catalog::save_catalog(&vault, &cat)
+    }
+
+    /// Resolves local cover/backdrop/logo image file for `/hrpc/v1/library/artwork`.
+    pub fn resolve_artwork_file(&self, game_id: &str, kind: &str) -> Result<PathBuf, String> {
+        let cat = self.catalog.read();
+        let game = cat
+            .games
+            .get(game_id)
+            .ok_or_else(|| format!("game '{game_id}' not found"))?;
+        let raw = match kind.trim().to_ascii_lowercase().as_str() {
+            "backdrop" | "bg" | "fanart" => game.metadata.backdrop_local_path.as_deref(),
+            "logo" | "clear_logo" => game.metadata.clear_logo_local_path.as_deref(),
+            _ => game.metadata.cover_local_path.as_deref(),
+        }
+        .ok_or_else(|| format!("no local {kind} artwork for '{game_id}'"))?;
+
+        let path = PathBuf::from(raw);
+        let canon = fs::canonicalize(&path).map_err(|_| "artwork file missing".to_string())?;
+        if !canon.is_file() {
+            return Err("artwork is not a file".into());
+        }
+        let lc = self.cfg.read();
+        let mut allowed = Vec::new();
+        allowed.push(lc.vault_path().join("metadata_cache"));
+        if !lc.launchbox_root.trim().is_empty() {
+            allowed.push(PathBuf::from(lc.launchbox_root.trim()).join("Images"));
+        }
+        let ok = allowed.iter().any(|root| {
+            fs::canonicalize(root)
+                .ok()
+                .is_some_and(|r| canon.starts_with(r))
+        });
+        if !ok {
+            return Err("artwork path outside allowed roots".into());
+        }
+        Ok(canon)
+    }
+
+    fn status_payload(&self) -> Value {
+        let lc = self.cfg.read().clone();
+        let inv = LibraryInvariants::from_library_config(&lc);
+        let mut obj = inv.to_json();
+        let cat = self.catalog.read();
+        let total = cat.games.len();
+        let installed = cat.games.values().filter(|g| g.installed_on_host).count();
+        let primed = cat.games.values().filter(|g| g.checklist.primed).count();
+        let ready = cat
+            .games
+            .values()
+            .filter(|g| g.readiness == ReadinessStage::Ready)
+            .count();
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("sync_role".into(), json!(lc.role.as_str()));
+            map.insert("catalog_host_peer".into(), json!(lc.catalog_host_peer));
+            map.insert("backup_targets".into(), json!(lc.backup_targets));
+            map.insert(
+                "member_storage_policy".into(),
+                json!(lc.member_storage_policy.as_str()),
+            );
+            map.insert(
+                "data_transfer_eligible".into(),
+                json!(lc.is_local_data_transfer_eligible()),
+            );
+            map.insert("save_vault_dir".into(), json!(lc.vault_path()));
+            map.insert("launchbox_root".into(), json!(lc.launchbox_root));
+            map.insert(
+                "catalog_summary".into(),
+                json!({
+                    "total": total,
+                    "installed": installed,
+                    "primed": primed,
+                    "ready": ready,
+                    "last_scan_utc": cat.last_scan_utc,
+                }),
+            );
+            if let Some(ref s) = self.spool {
+                map.insert("spool".into(), s.status_json());
+            }
+        }
+        obj
+    }
+
+    fn rpc_config_set(&self, params: Value) -> Result<Value, String> {
+        let mut lc = self.cfg.write();
+        if let Some(r) = params.get("role").and_then(|v| v.as_str()) {
+            let parsed = NodeLibraryRole::from_str_lossy(r)
+                .ok_or_else(|| format!("invalid role '{r}'"))?;
+            lc.role = parsed;
+            if parsed == NodeLibraryRole::CatalogHost {
+                lc.library_host = true;
+            } else {
+                lc.library_host = false;
+            }
+        }
+        if let Some(b) = params.get("library_host").and_then(|v| v.as_bool()) {
+            lc.library_host = b && lc.role == NodeLibraryRole::CatalogHost;
+        }
+        if let Some(hp) = params.get("catalog_host_peer").and_then(|v| v.as_str()) {
+            lc.catalog_host_peer = hp.trim().to_string();
+        }
+        if let Some(arr) = params.get("backup_targets").and_then(|v| v.as_array()) {
+            lc.backup_targets = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect();
+        }
+        if let Some(pol) = params.get("member_storage_policy").and_then(|v| v.as_str()) {
+            lc.member_storage_policy = match pol.trim().to_ascii_lowercase().as_str() {
+                "full_mirror" => MemberStoragePolicy::FullMirror,
+                "none" => MemberStoragePolicy::None,
+                _ => MemberStoragePolicy::InstalledOnly,
+            };
+        }
+        if let Some(v) = params.get("save_vault_dir").and_then(|v| v.as_str()) {
+            lc.save_vault_dir = v.trim().to_string();
+        }
+        if let Some(v) = params.get("launchbox_root").and_then(|v| v.as_str()) {
+            lc.launchbox_root = v.trim().to_string();
+        }
+        if let Some(arr) = params.get("launchbox_platforms").and_then(|v| v.as_array()) {
+            let list: Vec<String> = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect();
+            if !list.is_empty() {
+                lc.launchbox_platforms = list;
+            }
+        }
+        if let Some(arr) = params.get("watched_save_roots").and_then(|v| v.as_array()) {
+            lc.watched_save_roots = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect();
+        }
+        if let Some(arr) = params.get("game_roots").and_then(|v| v.as_array()) {
+            let mut roots = Vec::new();
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let p = s.trim();
+                    if !p.is_empty() {
+                        roots.push(GameRootConfig {
+                            id: catalog::slugify_id(p),
+                            path: p.to_string(),
+                            label: p.to_string(),
+                            platform_hint: None,
+                        });
+                    }
+                } else if let Ok(gr) = serde_json::from_value::<GameRootConfig>(item.clone()) {
+                    roots.push(gr);
+                }
+            }
+            lc.game_roots = roots;
+        }
+        if let Some(meta) = params.get("metadata").and_then(|v| v.as_object()) {
+            if let Some(b) = meta.get("launchbox_local_enabled").and_then(|v| v.as_bool()) {
+                lc.metadata.launchbox_local_enabled = b;
+            }
+            if let Some(s) = meta.get("igdb_client_id").and_then(|v| v.as_str()) {
+                lc.metadata.igdb_client_id = s.trim().to_string();
+            }
+            if let Some(s) = meta.get("igdb_client_secret").and_then(|v| v.as_str()) {
+                lc.metadata.igdb_client_secret = s.trim().to_string();
+            }
+            if let Some(s) = meta.get("steamgriddb_api_key").and_then(|v| v.as_str()) {
+                lc.metadata.steamgriddb_api_key = s.trim().to_string();
+            }
+        }
+        lc.normalize();
+        if self.persist_runtime {
+            lc.save_to(&LibraryConfig::runtime_path())?;
+        }
+        Ok(json!({ "ok": true, "config": lc.to_redacted_json() }))
+    }
+
+    fn rpc_scan_launchbox(&self, params: Value) -> Result<Value, String> {
+        self.require_host()?;
+        let lc = self.cfg.read().clone();
+        let lb_root_str = params
+            .get("launchbox_root")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&lc.launchbox_root);
+        if lb_root_str.is_empty() {
+            return Err("launchbox_root is not configured".into());
+        }
+        let lb_root = PathBuf::from(lb_root_str);
+        if !lb_root.join("Data").join("Platforms").is_dir() {
+            return Err(format!(
+                "LaunchBox Data/Platforms directory not found under '{}'",
+                lb_root.display()
+            ));
+        }
+
+        let platforms: Vec<String> = params
+            .get("platforms")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| lc.launchbox_platforms.clone());
+
+        let emulators = catalog::parse_emulators_xml(&lb_root);
+        let mut all_scanned = Vec::new();
+        let mut scanned_platforms = Vec::new();
+
+        for plat in &platforms {
+            let xml_path = lb_root.join("Data").join("Platforms").join(format!("{plat}.xml"));
+            if !xml_path.is_file() {
+                continue;
+            }
+            let items =
+                catalog::parse_launchbox_platform_xml(&xml_path, &lb_root, &emulators, &self.hostname)?;
+            scanned_platforms.push(json!({ "platform": plat, "entries": items.len() }));
+            all_scanned.extend(items);
+        }
+
+        let (added, updated, total) = {
+            let mut cat = self.catalog.write();
+            let (a, u) = catalog::merge_scanned_entries(&mut cat, all_scanned, &self.hostname);
+            (a, u, cat.games.len())
+        };
+        self.save_catalog_if_persistent()?;
+
+        Ok(json!({
+            "ok": true,
+            "platforms_scanned": scanned_platforms,
+            "added": added,
+            "updated": updated,
+            "total_catalog_games": total,
+        }))
+    }
+
+    fn rpc_scan_roots(&self) -> Result<Value, String> {
+        self.require_host()?;
+        let lc = self.cfg.read().clone();
+        let discovered = {
+            let cat = self.catalog.read();
+            catalog::scan_unlisted_game_roots(&lc.game_roots, &cat.games, &self.hostname)
+        };
+        let count = discovered.len();
+        {
+            let mut cat = self.catalog.write();
+            catalog::merge_scanned_entries(&mut cat, discovered, &self.hostname);
+        }
+        self.save_catalog_if_persistent()?;
+        Ok(json!({
+            "ok": true,
+            "discovered_unlisted": count,
+            "total_catalog_games": self.catalog.read().games.len(),
+        }))
+    }
+
+    fn rpc_catalog_list(&self, params: Value) -> Result<Value, String> {
+        let q = params
+            .get("q")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let platform = params
+            .get("platform")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let readiness = params
+            .get("readiness")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let runtime = params
+            .get("runtime")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let installed_only = params
+            .get("installed_only")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let cat = self.catalog.read();
+        let mut items: Vec<&GameEntry> = cat
+            .games
+            .values()
+            .filter(|g| {
+                if installed_only && !g.installed_on_host {
+                    return false;
+                }
+                if !platform.is_empty() && g.platform.to_ascii_lowercase() != platform {
+                    return false;
+                }
+                if !q.is_empty()
+                    && !g.title.to_ascii_lowercase().contains(&q)
+                    && !g.source.to_ascii_lowercase().contains(&q)
+                    && !g.metadata.developer.to_ascii_lowercase().contains(&q)
+                {
+                    return false;
+                }
+                if !readiness.is_empty() {
+                    let st = serde_json::to_value(g.readiness)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    if st != readiness {
+                        return false;
+                    }
+                }
+                if !runtime.is_empty() {
+                    let rt_s = serde_json::to_value(g.runtime_kind)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    if rt_s != runtime {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+
+        // Installed & Ready games first, then alphabetical.
+        items.sort_by(|a, b| {
+            let a_ready = (a.readiness == ReadinessStage::Ready) as u8;
+            let b_ready = (b.readiness == ReadinessStage::Ready) as u8;
+            b_ready
+                .cmp(&a_ready)
+                .then_with(|| b.installed_on_host.cmp(&a.installed_on_host))
+                .then_with(|| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+        });
+
+        Ok(json!({
+            "ok": true,
+            "count": items.len(),
+            "last_scan_utc": cat.last_scan_utc,
+            "games": items,
+        }))
+    }
+
+    fn rpc_game_update(&self, params: Value) -> Result<Value, String> {
+        self.require_host()?;
+        let game_id = params
+            .get("game_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing game_id".to_string())?;
+        let updated = {
+            let mut cat = self.catalog.write();
+            let g = cat
+                .games
+                .get_mut(game_id)
+                .ok_or_else(|| format!("game '{game_id}' not found"))?;
+            if let Some(pol) = params.get("save_sync_policy").and_then(|v| v.as_str()) {
+                g.save_sync_policy = pol.trim().to_string();
+            }
+            if let Some(notes) = params.get("notes").and_then(|v| v.as_str()) {
+                g.notes = notes.to_string();
+            }
+            if let Some(spec) = params.get("save_spec") {
+                let parsed: catalog::SavePathSpec = serde_json::from_value(spec.clone())
+                    .map_err(|e| format!("invalid save_spec: {e}"))?;
+                g.checklist.save_located = !parsed.canonical_template.trim().is_empty();
+                g.save_spec = Some(parsed);
+            }
+            g.readiness = g.checklist.compute_stage();
+            g.updated_at_utc = chrono::Utc::now().to_rfc3339();
+            g.clone()
+        };
+        self.save_catalog_if_persistent()?;
+        Ok(json!({ "ok": true, "game": updated }))
+    }
+
+    fn rpc_prime_start(&self, params: Value) -> Result<Value, String> {
+        self.require_host()?;
+        let game_id = params
+            .get("game_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing game_id".to_string())?;
+        let mode = params
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .map(PrimingMode::from_str_lossy)
+            .unwrap_or(PrimingMode::EnvSandbox);
+
+        let lc = self.cfg.read().clone();
+        let game = self
+            .catalog
+            .read()
+            .games
+            .get(game_id)
+            .cloned()
+            .ok_or_else(|| format!("game '{game_id}' not found"))?;
+
+        let sess =
+            primer::start_priming_session(&lc.vault_path(), &game, mode, &lc.watched_save_roots)?;
+        let pid = sess.pid;
+        let sandbox_dir = sess.sandbox_dir.clone();
+        self.priming_sessions
+            .lock()
+            .insert(game_id.to_string(), sess);
+
+        if let Some(g) = self.catalog.write().games.get_mut(game_id) {
+            g.readiness = ReadinessStage::Priming;
+        }
+        let _ = self.save_catalog_if_persistent();
+
+        Ok(json!({
+            "ok": true,
+            "game_id": game_id,
+            "mode": mode,
+            "pid": pid,
+            "sandbox_dir": sandbox_dir,
+        }))
+    }
+
+    fn rpc_prime_status(&self, params: Value) -> Result<Value, String> {
+        let game_id = params
+            .get("game_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing game_id".to_string())?;
+        let mut guard = self.priming_sessions.lock();
+        let sess = guard
+            .get_mut(game_id)
+            .ok_or_else(|| format!("no active priming session for '{game_id}'"))?;
+        Ok(primer::session_live_preview(sess))
+    }
+
+    fn rpc_prime_finish(&self, params: Value) -> Result<Value, String> {
+        self.require_host()?;
+        let game_id = params
+            .get("game_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing game_id".to_string())?;
+        let selected_save_path = params.get("selected_save_path").and_then(|v| v.as_str());
+        let force_capture = params
+            .get("force_capture")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let relearn = params
+            .get("relearn")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let config_excludes: Vec<String> = params
+            .get("config_excludes")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let sess = self
+            .priming_sessions
+            .lock()
+            .remove(game_id)
+            .ok_or_else(|| format!("no active priming session for '{game_id}'"))?;
+
+        let vault = self.cfg.read().vault_path();
+        let res = {
+            let mut cat = self.catalog.write();
+            let game = cat
+                .games
+                .get_mut(game_id)
+                .ok_or_else(|| format!("game '{game_id}' not found"))?;
+            match primer::finish_priming_session(
+                &vault,
+                sess,
+                game,
+                selected_save_path,
+                config_excludes,
+                force_capture,
+                relearn,
+            ) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            }
+        };
+        self.save_catalog_if_persistent()?;
+        Ok(res)
+    }
+
+    fn rpc_save_redirect(&self, params: Value) -> Result<Value, String> {
+        let game_id = params
+            .get("game_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing game_id".to_string())?;
+        let lc = self.cfg.read().clone();
+        let profile_id = params
+            .get("profile_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&lc.default_profile);
+
+        let game = self
+            .catalog
+            .read()
+            .games
+            .get(game_id)
+            .cloned()
+            .ok_or_else(|| format!("game '{game_id}' not found"))?;
+
+        let expected_path = if let Some(explicit) = params
+            .get("expected_path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            PathBuf::from(explicit)
+        } else if let Some(ref spec) = game.save_spec {
+            let gd = game.install_dir.as_deref().map(PathBuf::from);
+            redirect::expand_portable_template(&spec.canonical_template, gd.as_deref(), None)?
+        } else {
+            return Err("game has no save_spec; run sandbox priming or set save_spec first".into());
+        };
+
+        let mut excludes = bundle::default_shader_excludes();
+        if let Some(ref spec) = game.save_spec {
+            excludes.extend(spec.config_exclude_globs.clone());
+        }
+
+        let res = redirect::link_save_dir(
+            &lc.vault_path(),
+            game_id,
+            profile_id,
+            &expected_path,
+            &lc.redirect_mode,
+            &excludes,
+            &self.hostname,
+        )?;
+
+        {
+            let mut cat = self.catalog.write();
+            if let Some(g) = cat.games.get_mut(game_id) {
+                g.checklist.save_located = true;
+                g.checklist.redirect_linked = true;
+                g.readiness = g.checklist.compute_stage();
+                g.updated_at_utc = chrono::Utc::now().to_rfc3339();
+            }
+        }
+        self.save_catalog_if_persistent()?;
+        Ok(res)
+    }
+
+    fn rpc_save_snapshot(&self, params: Value) -> Result<Value, String> {
+        let game_id = params
+            .get("game_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing game_id".to_string())?;
+        let lc = self.cfg.read().clone();
+        let profile_id = params
+            .get("profile_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&lc.default_profile);
+
+        let game = self
+            .catalog
+            .read()
+            .games
+            .get(game_id)
+            .cloned()
+            .ok_or_else(|| format!("game '{game_id}' not found"))?;
+
+        let source_dir = if let Some(explicit) = params
+            .get("source_dir")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            PathBuf::from(explicit)
+        } else {
+            let vault_dir = profiles::vault_save_dir(&lc.vault_path(), profile_id, game_id);
+            if vault_dir.is_dir() {
+                vault_dir
+            } else if let Some(ref spec) = game.save_spec {
+                let gd = game.install_dir.as_deref().map(PathBuf::from);
+                redirect::expand_portable_template(&spec.canonical_template, gd.as_deref(), None)?
+            } else {
+                return Err("no save directory or save_spec configured for game".into());
+            }
+        };
+
+        let mut excludes = bundle::default_shader_excludes();
+        if let Some(ref spec) = game.save_spec {
+            excludes.extend(spec.config_exclude_globs.clone());
+        }
+
+        let res = profiles::snapshot_save(
+            &lc.vault_path(),
+            profile_id,
+            game_id,
+            &source_dir,
+            &excludes,
+            &self.hostname,
+            lc.corruption_guard,
+        )?;
+
+        {
+            let mut cat = self.catalog.write();
+            if let Some(g) = cat.games.get_mut(game_id) {
+                g.checklist.save_located = true;
+                g.checklist.compressed_archived = true;
+                g.latest_save_blake3 = res["manifest"]["content_blake3"]
+                    .as_str()
+                    .map(str::to_string);
+                g.latest_revision = res["manifest"]["revision_seq"].as_u64().unwrap_or(0);
+                g.readiness = g.checklist.compute_stage();
+                g.updated_at_utc = chrono::Utc::now().to_rfc3339();
+            }
+        }
+        self.save_catalog_if_persistent()?;
+        Ok(res)
+    }
+
+    fn rpc_verify_launch(&self, params: Value) -> Result<Value, String> {
+        self.require_host()?;
+        let game_id = params
+            .get("game_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing game_id".to_string())?;
+        let confirm_loaded = params
+            .get("confirm_loaded")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let lc = self.cfg.read().clone();
+        let profile_id = params
+            .get("profile_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&lc.default_profile);
+
+        let game = self
+            .catalog
+            .read()
+            .games
+            .get(game_id)
+            .cloned()
+            .ok_or_else(|| format!("game '{game_id}' not found"))?;
+
+        let vault_save = profiles::vault_save_dir(&lc.vault_path(), profile_id, game_id);
+        let audit = profiles::audit_save_dir(&vault_save, &bundle::default_shader_excludes());
+        if !audit.healthy {
+            return Err(format!(
+                "cannot verify launch: save audit unhealthy ({:?})",
+                audit.warnings
+            ));
+        }
+
+        if confirm_loaded {
+            let updated = {
+                let mut cat = self.catalog.write();
+                let g = cat.games.get_mut(game_id).unwrap();
+                g.checklist.launch_verified = true;
+                g.readiness = g.checklist.compute_stage();
+                g.updated_at_utc = chrono::Utc::now().to_rfc3339();
+                g.clone()
+            };
+            self.save_catalog_if_persistent()?;
+            return Ok(json!({
+                "ok": true,
+                "status": "VerifiedLoaded",
+                "readiness": updated.readiness,
+                "checklist": updated.checklist,
+            }));
+        }
+
+        let exe = game
+            .executable_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .ok_or_else(|| "no local executable_path to launch".to_string())?;
+
+        let mut cmd = std::process::Command::new(&exe);
+        if let Some(ref gd) = game.install_dir {
+            let p = Path::new(gd);
+            if p.is_dir() {
+                cmd.current_dir(p);
+            }
+        }
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("spawn '{}' for verify_launch: {e}", exe.display()))?;
+        Ok(json!({
+            "ok": true,
+            "status": "LaunchedForVerification",
+            "pid": child.id(),
+            "audit": audit,
+            "next_step": "Confirm existing save loads cleanly, then call library.verify_launch with confirm_loaded=true",
+        }))
+    }
+
+    fn rpc_save_push_backup(&self, params: Value) -> Result<Value, String> {
+        let game_id = params
+            .get("game_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing game_id".to_string())?;
+        let lc = self.cfg.read().clone();
+        let profile_id = params
+            .get("profile_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&lc.default_profile);
+
+        let manifest = profiles::read_manifest(&lc.vault_path(), profile_id, game_id)
+            .ok_or_else(|| "no save manifest yet; run library.save_snapshot first".to_string())?;
+        let bundle_bytes = fs::read(&manifest.bundle_path)
+            .map_err(|e| format!("read bundle {}: {e}", manifest.bundle_path))?;
+        let b64 = encode_b64(&bundle_bytes);
+
+        let targets: Vec<String> = params
+            .get("targets")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| lc.backup_targets.clone());
+        if targets.is_empty() {
+            return Err("no backup_targets configured".into());
+        }
+        let peers = self
+            .peers
+            .as_ref()
+            .ok_or_else(|| "peer table unavailable".to_string())?;
+        let rt = self
+            .rt
+            .as_ref()
+            .ok_or_else(|| "tokio runtime unavailable".to_string())?;
+
+        let game = self
+            .catalog
+            .read()
+            .games
+            .get(game_id)
+            .cloned()
+            .ok_or_else(|| format!("game '{game_id}' not found"))?;
+
+        let mut results = Vec::new();
+        let mut synced_ok = Vec::new();
+        let snapshot_peers = peers.read().clone();
+
+        for target in targets {
+            // Exclude disparate architectures (macOS / ARM / RPi) from binary/save data transfer.
+            if let Some(pi) = hrpc_mesh::select_peer(&snapshot_peers, &target)
+                && (pi.os.eq_ignore_ascii_case("macos")
+                    || pi.capabilities.iter().any(|c| c == "library_observer"))
+                && !lc.allow_disparate_arch_transfer
+            {
+                results.push(json!({
+                    "target": target,
+                    "ok": false,
+                    "skipped": true,
+                    "reason": "disparate architecture observer excluded from data transfer",
+                }));
+                continue;
+            }
+
+            let payload = json!({
+                "profile_id": profile_id,
+                "game_id": game_id,
+                "game": game,
+                "manifest": manifest,
+                "bundle_b64": b64,
+                "source_peer": self.hostname,
+            });
+            let resp = rt.block_on(hrpc_mesh::forward_rpc(
+                peers,
+                &target,
+                "library.save_receive_bundle",
+                payload,
+            ));
+            if resp.ok {
+                synced_ok.push(target.clone());
+            }
+            results.push(json!({
+                "target": target,
+                "ok": resp.ok,
+                "error": resp.error,
+                "result": resp.result,
+            }));
+        }
+
+        if !synced_ok.is_empty() {
+            {
+                let mut cat = self.catalog.write();
+                if let Some(g) = cat.games.get_mut(game_id) {
+                    g.checklist.fleet_synced = true;
+                    for p in &synced_ok {
+                        if !g.synced_peers.iter().any(|x| x.eq_ignore_ascii_case(p)) {
+                            g.synced_peers.push(p.clone());
+                        }
+                    }
+                    g.readiness = g.checklist.compute_stage();
+                    g.updated_at_utc = chrono::Utc::now().to_rfc3339();
+                }
+            }
+            self.save_catalog_if_persistent()?;
+        }
+
+        Ok(json!({
+            "ok": !synced_ok.is_empty(),
+            "synced_peers": synced_ok,
+            "results": results,
+        }))
+    }
+
+    fn rpc_save_receive_bundle(&self, params: Value) -> Result<Value, String> {
+        let lc = self.cfg.read().clone();
+        if !lc.is_local_data_transfer_eligible() || lc.role == NodeLibraryRole::Observer {
+            return Err(format!(
+                "forbidden: node '{}' ({}/{}) is an observer excluded from data transfer",
+                self.hostname,
+                hrpc_hal::os_name(),
+                hrpc_hal::arch_name()
+            ));
+        }
+
+        let game_id = validate_id(
+            params
+                .get("game_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing game_id".to_string())?,
+            "game_id",
+        )?
+        .to_string();
+        let profile_id = validate_id(
+            params
+                .get("profile_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&lc.default_profile),
+            "profile_id",
+        )?
+        .to_string();
+        let allow_new_transfer = params
+            .get("allow_new_transfer")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        if lc.member_storage_policy == MemberStoragePolicy::InstalledOnly && !allow_new_transfer {
+            let installed_here = self
+                .catalog
+                .read()
+                .games
+                .get(&game_id)
+                .is_some_and(|g| g.installed_on_host);
+            if !installed_here {
+                return Err(format!(
+                    "member_storage_policy=installed_only: '{game_id}' is not installed/transferred to '{}'",
+                    self.hostname
+                ));
+            }
+        }
+
+        let bundle_b64 = params
+            .get("bundle_b64")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing bundle_b64".to_string())?;
+        let raw_bytes = decode_b64(bundle_b64)?;
+        let expected_b3 = params["manifest"]["bundle_blake3"].as_str();
+
+        let vault = lc.vault_path();
+        let gen_dir = profiles::vault_generations_dir(&vault, &profile_id, &game_id);
+        fs::create_dir_all(&gen_dir).map_err(|e| format!("mkdir {}: {e}", gen_dir.display()))?;
+        let ts = chrono::Utc::now().timestamp();
+        let rx_bkp = gen_dir.join(format!("rx_{ts}.bkp"));
+        fs::write(&rx_bkp, &raw_bytes).map_err(|e| format!("write rx bundle: {e}"))?;
+
+        let header = bundle::verify_bundle(&rx_bkp, expected_b3)?;
+        let dest_save = profiles::vault_save_dir(&vault, &profile_id, &game_id);
+        if dest_save.is_dir() {
+            let _ = profiles::snapshot_save(
+                &vault,
+                &profile_id,
+                &game_id,
+                &dest_save,
+                &[],
+                &self.hostname,
+                false,
+            );
+        }
+        bundle::unpack_bundle(&rx_bkp, &dest_save)?;
+
+        if let Ok(game_entry) = serde_json::from_value::<GameEntry>(params["game"].clone()) {
+            let mut cat = self.catalog.write();
+            cat.games.insert(game_id.clone(), game_entry);
+        }
+        self.save_catalog_if_persistent()?;
+
+        Ok(json!({
+            "ok": true,
+            "received_on": self.hostname,
+            "sync_role": lc.role.as_str(),
+            "game_id": game_id,
+            "profile_id": profile_id,
+            "files": header.files.len(),
+            "total_uncompressed_bytes": header.total_uncompressed_bytes,
+        }))
+    }
+
+    fn rpc_fleet_heartbeat(&self) -> Value {
+        let lc = self.cfg.read().clone();
+        let cat = self.catalog.read();
+        let mut nodes = vec![json!({
+            "name": self.hostname,
+            "node_id": self.node_id,
+            "os": hrpc_hal::os_name(),
+            "arch": hrpc_hal::arch_name(),
+            "online": true,
+            "sync_role": lc.role.as_str(),
+            "data_transfer_eligible": lc.is_local_data_transfer_eligible(),
+            "local": true,
+        })];
+
+        let mut eligible_online = usize::from(lc.is_local_data_transfer_eligible());
+        let mut observers_online = usize::from(!lc.is_local_data_transfer_eligible());
+
+        if let Some(ref peers) = self.peers {
+            for p in peers.read().iter() {
+                let has_lib = p.modules.iter().any(|m| m.id == "library");
+                if !has_lib {
+                    continue;
+                }
+                let is_obs = p.os.eq_ignore_ascii_case("macos")
+                    || p.capabilities.iter().any(|c| c == "library_observer");
+                let is_host = p.capabilities.iter().any(|c| c == "library_host");
+                let is_backup = p
+                    .capabilities
+                    .iter()
+                    .any(|c| c == "library_backup_replica")
+                    || lc
+                        .backup_targets
+                        .iter()
+                        .any(|b| b.eq_ignore_ascii_case(&p.name));
+                let role_lbl = if is_host {
+                    "catalog_host"
+                } else if is_obs {
+                    "observer"
+                } else if is_backup {
+                    "backup_replica"
+                } else {
+                    "member"
+                };
+                if p.online {
+                    if is_obs {
+                        observers_online += 1;
+                    } else {
+                        eligible_online += 1;
+                    }
+                }
+                nodes.push(json!({
+                    "name": p.name,
+                    "node_id": p.node_id,
+                    "os": p.os,
+                    "online": p.online,
+                    "rtt_ms": p.rtt_ms,
+                    "sync_role": role_lbl,
+                    "data_transfer_eligible": !is_obs,
+                    "local": false,
+                }));
+            }
+        }
+
+        let total = cat.games.len();
+        let installed = cat.games.values().filter(|g| g.installed_on_host).count();
+        let primed = cat.games.values().filter(|g| g.checklist.primed).count();
+        let ready = cat
+            .games
+            .values()
+            .filter(|g| g.readiness == ReadinessStage::Ready)
+            .count();
+
+        json!({
+            "ok": true,
+            "local_role": lc.role.as_str(),
+            "backup_targets": lc.backup_targets,
+            "min_sync_peers": lc.min_sync_peers,
+            "eligible_online_count": eligible_online,
+            "observers_online_count": observers_online,
+            "quorum_met": (eligible_online as u64) >= lc.min_sync_peers,
+            "catalog_counts": {
+                "total": total,
+                "installed": installed,
+                "primed": primed,
+                "ready": ready,
+            },
+            "nodes": nodes,
+        })
+    }
+}
+
+use std::path::Path;
+
+fn encode_b64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn decode_b64(raw: &str) -> Result<Vec<u8>, String> {
+    let clean: Vec<u8> = raw.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(4) {
+        return Err("invalid base64 length".into());
+    }
+    let val = |b: u8| -> Result<u8, String> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(format!("invalid base64 byte '{}'", b as char)),
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for quad in clean.chunks_exact(4) {
+        let a = val(quad[0])?;
+        let b = val(quad[1])?;
+        let c = if quad[2] == b'=' { 0 } else { val(quad[2])? };
+        let d = if quad[3] == b'=' { 0 } else { val(quad[3])? };
+        let n = ((a as u32) << 18) | ((b as u32) << 12) | ((c as u32) << 6) | (d as u32);
+        out.push((n >> 16) as u8);
+        if quad[2] != b'=' {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if quad[3] != b'=' {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    Ok(out)
 }
 
 impl HrpcModule for LibraryModule {
     fn descriptor(&self) -> ModuleDescriptor {
         ModuleDescriptor {
             id: "library".into(),
-            name: "Save-Sync & Relay Spool".into(),
+            name: "Game Library & Save-Sync".into(),
             category: "Library / Saves".into(),
-            version: "0.2.0".into(),
-            description: "Client-only save-sync peer with encrypted BLAKE3 save-relay spool and quorum witness (never hosts game catalogs).".into(),
+            version: "0.3.0".into(),
+            description: "Generic multi-platform game catalog, sandboxed first-boot priming, centralized profile save vault, and fleet sync.".into(),
             exclusive_hardware: false,
         }
     }
 
     fn capabilities(&self) -> Vec<String> {
-        if self.inv.library_host {
-            vec!["library_host".into(), "save_sync_client".into()]
-        } else {
-            let mut caps = vec![
+        let lc = self.cfg.read();
+        let mut caps = if lc.library_host && lc.role == NodeLibraryRole::CatalogHost {
+            vec![
+                "library_host".into(),
+                "game_catalog".into(),
+                "save_sync_host".into(),
+                "quorum_guard".into(),
+                "first_boot_guard".into(),
+                "sandbox_primer".into(),
+            ]
+        } else if !lc.is_local_data_transfer_eligible() || lc.role == NodeLibraryRole::Observer {
+            vec![
+                "library_observer".into(),
                 "library_client".into(),
                 "save_sync_client".into(),
                 "quorum_guard".into(),
                 "first_boot_guard".into(),
-            ];
-            if let Some(ref s) = self.spool
-                && s.is_available()
-            {
-                caps.push("save_relay_spool".into());
-            }
-            caps
+            ]
+        } else if lc.role == NodeLibraryRole::BackupReplica {
+            vec![
+                "library_client".into(),
+                "library_backup_replica".into(),
+                "save_sync_client".into(),
+                "quorum_guard".into(),
+                "first_boot_guard".into(),
+            ]
+        } else {
+            vec![
+                "library_client".into(),
+                "save_sync_client".into(),
+                "quorum_guard".into(),
+                "first_boot_guard".into(),
+            ]
+        };
+        if let Some(ref s) = self.spool
+            && s.is_available()
+        {
+            caps.push("save_relay_spool".into());
         }
+        caps
     }
 
     fn state(&self) -> ModuleState {
@@ -267,15 +1369,206 @@ impl HrpcModule for LibraryModule {
 
     fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
         match method {
-            "library.status" | "library.invariants" => {
-                let mut obj = self.inv.to_json();
-                if let Some(ref s) = self.spool
-                    && let Some(map) = obj.as_object_mut()
-                {
-                    map.insert("spool".into(), s.status_json());
-                }
-                Ok(obj)
+            "library.status" | "library.invariants" => Ok(self.status_payload()),
+            "library.config_get" => Ok(json!({
+                "ok": true,
+                "config": self.cfg.read().to_redacted_json(),
+            })),
+            "library.config_set" => self.rpc_config_set(params),
+            "library.platforms_list" => {
+                let lc = self.cfg.read();
+                let root = params
+                    .get("launchbox_root")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&lc.launchbox_root);
+                let plats = if root.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    catalog::list_available_platforms(Path::new(root), &lc.launchbox_platforms)
+                };
+                Ok(json!({ "ok": true, "platforms": plats }))
             }
+            "library.scan_launchbox" => self.rpc_scan_launchbox(params),
+            "library.scan_roots" => self.rpc_scan_roots(),
+            "library.catalog_list" => self.rpc_catalog_list(params),
+            "library.game_get" => {
+                let id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let game = self
+                    .catalog
+                    .read()
+                    .games
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| format!("game '{id}' not found"))?;
+                Ok(json!({ "ok": true, "game": game }))
+            }
+            "library.game_update" => self.rpc_game_update(params),
+            "library.profiles_list" => {
+                let vault = self.cfg.read().vault_path();
+                Ok(json!({ "ok": true, "profiles": profiles::load_profiles(&vault) }))
+            }
+            "library.profile_create" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing profile id".to_string())?;
+                let display = params.get("display_name").and_then(|v| v.as_str());
+                let kind = params.get("kind").and_then(|v| v.as_str());
+                let vault = self.cfg.read().vault_path();
+                let info = profiles::create_profile(&vault, id, display, kind)?;
+                Ok(json!({ "ok": true, "profile": info }))
+            }
+            "library.prime_start" => self.rpc_prime_start(params),
+            "library.prime_status" => self.rpc_prime_status(params),
+            "library.prime_finish" => self.rpc_prime_finish(params),
+            "library.prime_cancel" => {
+                let id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                if let Some(mut s) = self.priming_sessions.lock().remove(id) {
+                    if let Some(ref mut ch) = s.child {
+                        let _ = ch.kill();
+                    }
+                    if let Some(ref sb) = s.sandbox_dir {
+                        let _ = fs::remove_dir_all(sb);
+                    }
+                }
+                if let Some(g) = self.catalog.write().games.get_mut(id) {
+                    g.readiness = g.checklist.compute_stage();
+                }
+                Ok(json!({ "ok": true, "cancelled": id }))
+            }
+            "library.verify_launch" => self.rpc_verify_launch(params),
+            "library.save_snapshot" => self.rpc_save_snapshot(params),
+            "library.save_audit" => {
+                let lc = self.cfg.read().clone();
+                let path = if let Some(p) = params
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    PathBuf::from(p)
+                } else {
+                    let game_id = params
+                        .get("game_id")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| "missing path or game_id".to_string())?;
+                    let profile_id = params
+                        .get("profile_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&lc.default_profile);
+                    profiles::vault_save_dir(&lc.vault_path(), profile_id, game_id)
+                };
+                Ok(json!({
+                    "ok": true,
+                    "audit": profiles::audit_save_dir(&path, &bundle::default_shader_excludes()),
+                }))
+            }
+            "library.save_redirect" => self.rpc_save_redirect(params),
+            "library.save_unredirect" => {
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let vault = self.cfg.read().vault_path();
+                let res = redirect::unredirect_save_dir(&vault, game_id)?;
+                if let Some(g) = self.catalog.write().games.get_mut(game_id) {
+                    g.checklist.redirect_linked = false;
+                    g.readiness = g.checklist.compute_stage();
+                }
+                self.save_catalog_if_persistent()?;
+                Ok(res)
+            }
+            "library.redirects_list" => {
+                let vault = self.cfg.read().vault_path();
+                Ok(json!({ "ok": true, "redirects": redirect::load_redirects(&vault) }))
+            }
+            "library.save_switch_profile" => {
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let new_profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing profile_id".to_string())?;
+                let lc = self.cfg.read().clone();
+                redirect::switch_profile_redirect(
+                    &lc.vault_path(),
+                    game_id,
+                    new_profile_id,
+                    &lc.redirect_mode,
+                    &bundle::default_shader_excludes(),
+                    &self.hostname,
+                )
+            }
+            "library.restore_baseline" => {
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let lc = self.cfg.read().clone();
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&lc.default_profile);
+                let vault = lc.vault_path();
+                let bkp = profiles::vault_baseline_dir(&vault, game_id).join("baseline.bkp");
+                if !bkp.is_file() {
+                    return Err(format!("no immutable baseline.bkp found for '{game_id}'"));
+                }
+                let dest = profiles::vault_save_dir(&vault, profile_id, game_id);
+                if dest.is_dir() {
+                    let _ = profiles::snapshot_save(
+                        &vault,
+                        profile_id,
+                        game_id,
+                        &dest,
+                        &[],
+                        &self.hostname,
+                        false,
+                    );
+                }
+                let header = bundle::unpack_bundle(&bkp, &dest)?;
+                Ok(json!({
+                    "ok": true,
+                    "restored_to": dest,
+                    "files": header.files.len(),
+                }))
+            }
+            "library.save_push_backup" => self.rpc_save_push_backup(params),
+            "library.save_receive_bundle" => self.rpc_save_receive_bundle(params),
+            "library.metadata_providers" => {
+                Ok(metadata::providers_status_json(&self.cfg.read()))
+            }
+            "library.metadata_enrich" => {
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let lc = self.cfg.read().clone();
+                let rt = self
+                    .rt
+                    .as_ref()
+                    .ok_or_else(|| "tokio runtime unavailable for metadata fetch".to_string())?;
+                let mut game = self
+                    .catalog
+                    .read()
+                    .games
+                    .get(game_id)
+                    .cloned()
+                    .ok_or_else(|| format!("game '{game_id}' not found"))?;
+                let res = metadata::enrich_game_blocking(rt, &lc, &mut game)?;
+                self.catalog.write().games.insert(game_id.to_string(), game);
+                self.save_catalog_if_persistent()?;
+                Ok(res)
+            }
+            "library.fleet_heartbeat" => Ok(self.rpc_fleet_heartbeat()),
             "library.spool_status" => match self.spool {
                 Some(ref s) => Ok(s.status_json()),
                 None => Ok(json!({ "enabled": false, "available": false })),
@@ -300,11 +1593,8 @@ impl HrpcModule for LibraryModule {
                 self.require_spool()?.quorum_attest(req)
             }
             "library.create_invite" | "library.host_catalog" | "library.expose_catalog" => {
-                if !self.inv.library_host {
-                    Err("forbidden: library_host is false (client-only save-sync peer)".into())
-                } else {
-                    Err("host catalog endpoint not implemented in client-only stub".into())
-                }
+                self.require_host()?;
+                Err("host invite/drop endpoint reserved for Phase 4".into())
             }
             _ => Err(format!("unknown method '{method}'")),
         }
@@ -314,16 +1604,16 @@ impl HrpcModule for LibraryModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use catalog::RuntimeKind;
 
-    fn spool_test_config(spool_dir: &std::path::Path, max_spool_gb: u64) -> HrpcConfig {
+    fn spool_test_config(spool_dir: &Path, max_spool_gb: u64) -> HrpcConfig {
         let raw = format!(
             r#"
 [modules.library]
 enabled = true
 role = "client"
 library_host = true
-host_peer = "pc-9800x3d-5070"
+host_peer = "primary-host"
 
 [modules.library.save_sync]
 min_sync_peers = 1
@@ -385,7 +1675,6 @@ sync_savestates = false
         let payload = b"encrypted-save-delta-v1";
         let hash = blake3::hash(payload).to_hex().to_string();
 
-        // Tampered digest must be rejected.
         let bad_hash = "0".repeat(64);
         assert!(
             m.handle_rpc(
@@ -393,7 +1682,7 @@ sync_savestates = false
                 json!({
                     "profile_id": "owner",
                     "game_id": "elden-ring",
-                    "peer_id": "rog-ally-x",
+                    "peer_id": "handheld-1",
                     "revision_seq": 1,
                     "ciphertext_blake3": bad_hash,
                     "payload_hex": payload.iter().map(|b| format!("{b:02x}")).collect::<String>(),
@@ -408,7 +1697,7 @@ sync_savestates = false
                 json!({
                     "profile_id": "owner",
                     "game_id": "elden-ring",
-                    "peer_id": "rog-ally-x",
+                    "peer_id": "handheld-1",
                     "revision_seq": 1,
                     "ciphertext_blake3": hash,
                     "non_zero_entropy_bytes": 1000,
@@ -430,7 +1719,6 @@ sync_savestates = false
         assert_eq!(got["ciphertext_blake3"], hash);
         assert_eq!(got["size_bytes"], payload.len());
 
-        // Corrupt the stored blob on disk and verify get_delta detects bit-rot.
         fs::write(root.join("deltas/owner/elden-ring/rev_1.bin"), b"corrupt!").unwrap();
         assert!(
             m.handle_rpc(
@@ -462,7 +1750,7 @@ sync_savestates = false
                 json!({
                     "profile_id": "owner",
                     "game_id": "pcsx2-gt4",
-                    "peer_id": "pc-9800x3d-5070",
+                    "peer_id": "primary-host",
                     "revision_seq": 1,
                     "ciphertext_blake3": h1,
                     "non_zero_entropy_bytes": 1000,
@@ -472,7 +1760,6 @@ sync_savestates = false
             .unwrap();
         assert_eq!(r1["status"], "Spooled");
 
-        // Fresh first-boot save must be quarantined rather than overwriting rev 1.
         let p2 = b"fresh-new-game";
         let h2 = blake3::hash(p2).to_hex().to_string();
         let q1 = m
@@ -481,7 +1768,7 @@ sync_savestates = false
                 json!({
                     "profile_id": "owner",
                     "game_id": "pcsx2-gt4",
-                    "peer_id": "rog-ally-x",
+                    "peer_id": "handheld-1",
                     "revision_seq": 2,
                     "parent_revision_hash": h1,
                     "ciphertext_blake3": h2,
@@ -493,14 +1780,13 @@ sync_savestates = false
         assert_eq!(q1["status"], "Quarantined");
         assert_eq!(q1["reason"], "MatchedFirstBootBaseline");
 
-        // Missing/divergent parent_revision_hash must also be quarantined.
         let q2 = m
             .handle_rpc(
                 "library.spool_put_delta",
                 json!({
                     "profile_id": "owner",
                     "game_id": "pcsx2-gt4",
-                    "peer_id": "rog-ally-x",
+                    "peer_id": "handheld-1",
                     "revision_seq": 2,
                     "parent_revision_hash": "wrong-parent",
                     "ciphertext_blake3": h2,
@@ -534,7 +1820,7 @@ sync_savestates = false
                 json!({
                     "profile_id": "owner",
                     "game_id": "balatro",
-                    "peer_id": "rog-ally-x",
+                    "peer_id": "handheld-1",
                     "revision_seq": 4,
                     "content_blake3": h_a,
                 }),
@@ -548,7 +1834,7 @@ sync_savestates = false
                 json!({
                     "profile_id": "owner",
                     "game_id": "balatro",
-                    "peer_id": "mac-mini-m4",
+                    "peer_id": "relay-node",
                     "revision_seq": 4,
                     "content_blake3": h_a,
                 }),
@@ -563,7 +1849,7 @@ sync_savestates = false
                 json!({
                     "profile_id": "owner",
                     "game_id": "balatro",
-                    "peer_id": "player-2",
+                    "peer_id": "member-2",
                     "revision_seq": 4,
                     "content_blake3": h_b,
                 }),
@@ -592,7 +1878,7 @@ sync_savestates = false
                 json!({
                     "profile_id": "owner",
                     "game_id": "zelda",
-                    "peer_id": "rog-ally-x",
+                    "peer_id": "handheld-1",
                     "revision_seq": 1,
                     "ciphertext_blake3": empty_hash,
                     "payload_b64": "",
@@ -608,7 +1894,7 @@ sync_savestates = false
                 json!({
                     "profile_id": "../escape",
                     "game_id": "zelda",
-                    "peer_id": "rog-ally-x",
+                    "peer_id": "handheld-1",
                     "revision_seq": 1,
                     "ciphertext_blake3": ok_hash,
                     "payload_hex": "6f6b",
@@ -616,6 +1902,251 @@ sync_savestates = false
             )
             .is_err()
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn launchbox_xml_parser_handles_relative_paths_uris_steam_and_emulators() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let lb_root = std::env::temp_dir().join(format!("hrpc_lb_parse_{nanos}"));
+        let game_dir = lb_root.join("Games").join("Cairn");
+        fs::create_dir_all(&game_dir).unwrap();
+        let exe = game_dir.join("Cairn.exe");
+        fs::write(&exe, b"MZ").unwrap();
+
+        let xml_dir = lb_root.join("Data").join("Platforms");
+        fs::create_dir_all(&xml_dir).unwrap();
+        let xml_path = xml_dir.join("Windows.xml");
+        fs::write(
+            &xml_path,
+            r#"<?xml version="1.0" standalone="yes"?>
+<LaunchBox>
+  <Game>
+    <ID>id-steam-1</ID>
+    <Title>Metal Gear Solid V</Title>
+    <Platform>Windows</Platform>
+    <Source>Steam</Source>
+    <ApplicationPath>steam://rungameid/287700</ApplicationPath>
+    <HasCloudSynced>true</HasCloudSynced>
+    <Installed>true</Installed>
+  </Game>
+  <Game>
+    <ID>id-win-1</ID>
+    <Title>Cairn</Title>
+    <Platform>Windows</Platform>
+    <ApplicationPath>Games\Cairn\Cairn.exe</ApplicationPath>
+    <DatabaseID>467520</DatabaseID>
+  </Game>
+  <Game>
+    <ID>id-emu-1</ID>
+    <Title>Gran Turismo 4</Title>
+    <Platform>Sony Playstation 2</Platform>
+    <Emulator>emu-pcsx2</Emulator>
+  </Game>
+</LaunchBox>"#,
+        )
+        .unwrap();
+
+        let mut emus = BTreeMap::new();
+        emus.insert("emu-pcsx2".into(), ("PCSX2".into(), "pcsx2-qt.exe".into()));
+        let entries =
+            catalog::parse_launchbox_platform_xml(&xml_path, &lb_root, &emus, "host-a").unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].runtime_kind, RuntimeKind::SteamManaged);
+        assert_eq!(entries[0].save_sync_policy, "steam_cloud");
+        assert_eq!(entries[1].runtime_kind, RuntimeKind::WindowsNativeProton);
+        assert!(entries[1].installed_on_host);
+        assert_eq!(entries[2].runtime_kind, RuntimeKind::ConsoleEmulated);
+        assert_eq!(entries[2].save_sync_policy, "manual_select");
+
+        let _ = fs::remove_dir_all(&lb_root);
+    }
+
+    #[test]
+    fn bundle_pack_verify_unpack_preserves_empty_dirs_and_rejects_traversal() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_bundle_{nanos}"));
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(src.join("slots/slot1")).unwrap();
+        fs::create_dir_all(src.join("empty_sub")).unwrap();
+        fs::create_dir_all(src.join("ShaderCache")).unwrap();
+        fs::write(src.join("slots/slot1/save.dat"), b"save-payload-12345").unwrap();
+        fs::write(src.join("ShaderCache/junk.bin"), b"ignored").unwrap();
+
+        let bkp = root.join("test.bkp");
+        let sum = bundle::pack_directory(
+            &src,
+            "test-game",
+            "owner",
+            &bundle::default_shader_excludes(),
+            &bkp,
+        )
+        .unwrap();
+        assert_eq!(sum.file_count, 1);
+        assert_eq!(sum.empty_dir_count, 1);
+
+        let hdr = bundle::unpack_bundle(&bkp, &dst).unwrap();
+        assert_eq!(hdr.files.len(), 1);
+        assert!(dst.join("slots/slot1/save.dat").is_file());
+        assert!(dst.join("empty_sub").is_dir());
+        assert!(!dst.join("ShaderCache").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portable_path_tokens_expand_for_windows_and_linux_proton() {
+        let gd = Path::new("/games/Cairn");
+        let pfx = Path::new("/home/deck/.local/share/Steam/steamapps/compatdata/12345/pfx");
+        let proton_path = redirect::expand_portable_template(
+            "{LOCALAPPDATA}/Cairn/Saved/SaveGames",
+            Some(gd),
+            Some(pfx),
+        )
+        .unwrap();
+        let s = proton_path.to_string_lossy().replace('\\', "/");
+        assert!(s.contains("drive_c/users/steamuser/AppData/Local/Cairn/Saved/SaveGames"));
+    }
+
+    #[test]
+    fn redirect_link_and_unredirect_roundtrip_and_blocks_protected_roots() {
+        assert!(redirect::is_protected_shared_root(&redirect::local_appdata_dir()));
+        assert!(redirect::is_protected_shared_root(&redirect::documents_dir()));
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_redir_{nanos}"));
+        let vault = root.join("vault");
+        let expected = root.join("expected_game_save");
+        fs::create_dir_all(&expected).unwrap();
+        fs::write(expected.join("slot0.sav"), b"hero-level-99").unwrap();
+
+        let res = redirect::link_save_dir(
+            &vault,
+            "cairn",
+            "owner",
+            &expected,
+            "auto",
+            &[],
+            "host-a",
+        )
+        .unwrap();
+        assert_eq!(res["status"], "Linked");
+        assert!(expected.join("slot0.sav").is_file());
+        assert!(profiles::vault_save_dir(&vault, "owner", "cairn")
+            .join("slot0.sav")
+            .is_file());
+
+        let unred = redirect::unredirect_save_dir(&vault, "cairn").unwrap();
+        assert_eq!(unred["status"], "Unredirected");
+        assert!(!redirect::is_reparse_or_symlink(&expected));
+        assert_eq!(fs::read(expected.join("slot0.sav")).unwrap(), b"hero-level-99");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn primer_diff_classifies_saves_vs_configs_and_filters_shader_caches() {
+        let mut before = BTreeMap::new();
+        before.insert(PathBuf::from("C:/old/keep.sav"), (10, 1));
+        let mut after = before.clone();
+        after.insert(PathBuf::from("C:/Sandbox/AppData/Local/Game/Saves/slot1.sav"), (256, 2));
+        after.insert(PathBuf::from("C:/Sandbox/AppData/Local/Game/Config/graphics.ini"), (64, 2));
+
+        let cands = primer::diff_snapshots(&before, &after, None);
+        assert_eq!(cands.len(), 2);
+        assert_eq!(cands[0].kind, "save");
+        assert_eq!(cands[1].kind, "config");
+        assert!(primer::is_noise_path(Path::new("C:/Users/x/AppData/Local/NVIDIA/DXCache/a.bin")));
+    }
+
+    #[test]
+    fn observer_disparate_arch_blocks_data_transfer_and_allows_heartbeat() {
+        let mut cfg = LibraryConfig::default();
+        assert!(!cfg.is_data_transfer_eligible("macos", "aarch64"));
+        assert!(!cfg.is_data_transfer_eligible("linux", "aarch64"));
+        assert!(cfg.is_data_transfer_eligible("windows", "x86_64"));
+        assert!(cfg.is_data_transfer_eligible("linux", "x86_64"));
+
+        cfg.role = NodeLibraryRole::Observer;
+        cfg.allow_disparate_arch_transfer = false;
+        let m = LibraryModule::build(cfg, false, None, "n1".into(), "mac-mini".into(), None);
+        m.start(SlotRole::Active).unwrap();
+        let hb = m.handle_rpc("library.fleet_heartbeat", json!({})).unwrap();
+        assert_eq!(hb["ok"], true);
+        let rx = m.handle_rpc(
+            "library.save_receive_bundle",
+            json!({ "game_id": "cairn", "bundle_b64": "QQ==" }),
+        );
+        assert!(rx.is_err());
+    }
+
+    #[test]
+    fn member_installed_only_policy_vs_backup_replica_full_mirror() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_policy_{nanos}"));
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("save.dat"), b"progress-data").unwrap();
+        let bkp = root.join("pack.bkp");
+        bundle::pack_directory(&src, "cairn", "owner", &[], &bkp).unwrap();
+        let b64 = encode_b64(&fs::read(&bkp).unwrap());
+
+        let mut member_cfg = LibraryConfig {
+            role: NodeLibraryRole::Member,
+            library_host: false,
+            member_storage_policy: MemberStoragePolicy::InstalledOnly,
+            eligible_architectures: vec!["x86_64".into()],
+            allow_disparate_arch_transfer: true,
+            save_vault_dir: root.join("vault_member").to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let member = LibraryModule::build(
+            member_cfg.clone(),
+            false,
+            None,
+            "m1".into(),
+            "member-1".into(),
+            None,
+        );
+        member.start(SlotRole::Active).unwrap();
+        // Not installed on member -> rejected!
+        assert!(
+            member
+                .handle_rpc(
+                    "library.save_receive_bundle",
+                    json!({ "game_id": "cairn", "bundle_b64": b64 }),
+                )
+                .is_err()
+        );
+
+        // BackupReplica accepts full mirror even when not installed locally!
+        member_cfg.role = NodeLibraryRole::BackupReplica;
+        member_cfg.member_storage_policy = MemberStoragePolicy::FullMirror;
+        member_cfg.save_vault_dir = root.join("vault_backup").to_string_lossy().to_string();
+        let backup =
+            LibraryModule::build(member_cfg, false, None, "b1".into(), "backup-1".into(), None);
+        backup.start(SlotRole::Active).unwrap();
+        let ok = backup
+            .handle_rpc(
+                "library.save_receive_bundle",
+                json!({ "game_id": "cairn", "bundle_b64": b64 }),
+            )
+            .unwrap();
+        assert_eq!(ok["ok"], true);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -1763,13 +1763,20 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "chrono",
+ "flate2",
  "hrpc-core",
  "hrpc-hal",
+ "hrpc-mesh",
  "hrpc-proto",
  "parking_lot",
+ "percent-encoding",
+ "quick-xml",
+ "reqwest",
  "serde",
  "serde_json",
+ "tokio",
  "toml",
+ "walkdir",
 ]
 
 [[package]]

@@ -191,14 +191,28 @@ allow_auto_shed = false
 
 [modules.library]
 enabled = false
-# Role: "client" (default everywhere) | "host" (explicitly designated catalog/save host ONLY)
-role = "client"
+# Role: "catalog_host" | "backup_replica" | "member" | "observer"
+# ("host"/"client" aliases also supported; library_host must be true ONLY on catalog_host)
+role = "member"
 library_host = false
 host_peer = ""
+backup_targets = []
+member_storage_policy = "installed_only"  # "installed_only" | "full_mirror" | "none"
+eligible_architectures = ["x86_64"]
+allow_disparate_arch_transfer = false
 chunk_size_kb = 4096
 skip_verified_steam_cloud = true
 save_vault_dir = ""
+launchbox_root = ""
+launchbox_platforms = ["Windows"]
 default_profile = "owner"
+
+[modules.library.metadata]
+providers_order = ["launchbox_local", "igdb", "steamgriddb"]
+launchbox_local_enabled = true
+igdb_client_id = ""
+igdb_client_secret = ""
+steamgriddb_api_key = ""
 
 [modules.library.invite_portal]
 enabled = false

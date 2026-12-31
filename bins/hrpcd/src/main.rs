@@ -72,6 +72,8 @@ pub(crate) struct DaemonState {
     pub(crate) ai_mod: Arc<AiModule>,
     #[cfg(feature = "lmrunner")]
     pub(crate) lmrunner_mod: Arc<LmRunnerModule>,
+    #[cfg(feature = "library")]
+    pub(crate) library_mod: Arc<hrpc_mod_library::LibraryModule>,
     #[cfg(feature = "update")]
     pub(crate) update_mod: Arc<UpdateModule>,
     pub(crate) proxy_client: reqwest::Client,
@@ -167,6 +169,29 @@ async fn serve_mesh(State(st): State<Arc<DaemonState>>) -> Response {
                 .into_response();
         }
         return Html(hrpc_web::MESH_HTML).into_response();
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = st.web_enabled;
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "web UI not compiled in this build" })),
+        )
+            .into_response()
+    }
+}
+
+async fn serve_games_library(State(st): State<Arc<DaemonState>>) -> Response {
+    #[cfg(feature = "web")]
+    {
+        if !st.web_enabled {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
+            )
+                .into_response();
+        }
+        return Html(hrpc_web::GAMES_LIBRARY_HTML).into_response();
     }
     #[cfg(not(feature = "web"))]
     {
@@ -291,6 +316,88 @@ struct PreviewQuery {
     path: String,
     #[serde(default)]
     target: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LibraryArtQuery {
+    game_id: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+}
+
+async fn get_library_artwork(
+    State(st): State<Arc<DaemonState>>,
+    Query(q): Query<LibraryArtQuery>,
+) -> Response {
+    let kind = q.kind.clone().unwrap_or_else(|| "cover".into());
+    if let Some(ref raw_target) = q.target
+        && let Some(target) = remote_target(&st, raw_target)
+    {
+        match hrpc_mesh::forward_get_bytes(
+            &st.peers,
+            &target,
+            "/hrpc/v1/library/artwork",
+            &[("game_id", &q.game_id), ("kind", &kind)],
+        )
+        .await
+        {
+            Ok((200, content_type, bytes)) => {
+                return (
+                    StatusCode::OK,
+                    [
+                        (header::CONTENT_TYPE, content_type),
+                        (header::CACHE_CONTROL, "private, max-age=300".to_string()),
+                    ],
+                    bytes,
+                )
+                    .into_response();
+            }
+            Ok((status, _, _)) => {
+                return StatusCode::from_u16(status)
+                    .unwrap_or(StatusCode::NOT_FOUND)
+                    .into_response();
+            }
+            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+        }
+    }
+    #[cfg(feature = "library")]
+    {
+        let Ok(file_path) = st.library_mod.resolve_artwork_file(&q.game_id, &kind) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(bytes) = tokio::fs::read(&file_path).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let ext = file_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let mime = match ext.as_str() {
+            "webp" => "image/webp",
+            "png" => "image/png",
+            _ => "image/jpeg",
+        };
+        (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, max-age=300"),
+            ],
+            bytes,
+        )
+            .into_response()
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, q, kind);
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "library module not compiled on this node; pass ?target=<library-host>" })),
+        )
+            .into_response()
+    }
 }
 
 async fn proxy_ai_media(
@@ -774,12 +881,17 @@ async fn main() {
         );
     }
     #[cfg(feature = "library")]
-    if cfg.module_table("library").is_some() {
-        modules.register(
-            client_modules::LibraryClientModule::from_config(&cfg),
-            cfg.default_module_enabled("library", true),
+    let library_mod = {
+        let m = hrpc_mod_library::LibraryModule::new(
+            &cfg,
+            Arc::clone(&peers),
+            node_id.clone(),
+            cfg.node_name.clone(),
+            tokio::runtime::Handle::current(),
         );
-    }
+        modules.register(m.clone(), cfg.default_module_enabled("library", true));
+        m
+    };
 
     // Register Raspberry Pi-exclusive Ext. fleet modules when running on RPi or configured.
     #[cfg(feature = "rpi-ext")]
@@ -937,6 +1049,8 @@ async fn main() {
         ai_mod,
         #[cfg(feature = "lmrunner")]
         lmrunner_mod,
+        #[cfg(feature = "library")]
+        library_mod,
         #[cfg(feature = "update")]
         update_mod,
         proxy_client,
@@ -1044,6 +1158,7 @@ async fn main() {
         .route("/m/energy", post(mesh_lite::post_lite_energy_toggle))
         .route("/models", get(serve_smart_sorter))
         .route("/smart-sorter", get(serve_smart_sorter))
+        .route("/games", get(serve_games_library))
         .route("/hrpc/v1/manifest", get(get_manifest))
         .route("/hrpc/v1/setup/status", get(setup::get_setup_status))
         .route("/hrpc/v1/setup/verify", post(setup::post_setup_verify))
@@ -1067,7 +1182,8 @@ async fn main() {
         .route("/proxy/{service}/", any(proxy_runner_root))
         .route("/proxy/{service}/{*rest}", any(proxy_runner_path))
         .route("/hrpc/v1/ai/preview", get(get_ai_preview))
-        .route("/hrpc/v1/ai/image", get(get_ai_image));
+        .route("/hrpc/v1/ai/image", get(get_ai_image))
+        .route("/hrpc/v1/library/artwork", get(get_library_artwork));
     let app = app
         .route("/internal/health", get(internal_health))
         .route("/internal/assume_active", post(internal_assume_active))
