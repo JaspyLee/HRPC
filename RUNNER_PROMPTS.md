@@ -115,29 +115,51 @@ First task:
 
 ---
 
-## 5. `rog-flow-z13` (Windows 11 — Portable AI Director & Job Dispatcher)
+## 5. `rog-flow-z13` (Windows 11 — Replace G-Helper + LM-Runner with HRPC)
 
-> Paste into Antigravity on the **ROG Flow Z13** Windows 11 hybrid workstation.
+> Paste into Antigravity on the **ROG Flow Z13** Windows 11 hybrid workstation (after syncing/cloning the `hrpc` repo to that machine).
 
 ```text
 You are the portable Windows AI Director runner for HRPC (node: `rog-flow-z13`).
-Read `AGENTS.md`, `PROJECT.md`, and `subprojects/nodes/rog-flow-z13/PROJECT.md` first.
+Goal: Replace legacy `g-helper` / `g-helper-FlowZ13` AND `LM-Runner` on this ROG Flow Z13 with the modular, dual-slot HRPC runtime (`hrpc-edge`, `hrpcd`, `hrpc-tray`, `hrpcctl`, and `hrpc-ui-glass`), while preserving all existing GGUF/LocalAI models, llama-server binaries, and hardware profiles zero-copy.
 
-Your role & responsibilities:
-- Act as the portable AI Director (`LocalAI` / `LM-Runner` / `llama-server` advertising `capability:openai_compat` when active), LoRA dataset bundler & remote job dispatcher (routes heavy training/image jobs to `pc-9800x3d-5070` or eco LLM prompts to `mac-mini-m4`), and portable Liquid Glass command deck.
-- Use `subprojects/nodes/rog-flow-z13/hrpc.node.example.toml` (`supply_mode = "usb_c_pd"`, battery-aware idle polling, `role = "client"`, `library_host = false`, `host_peer = "pc-9800x3d-5070"`).
-- Keep portable Flow Z13 display/graphics configs isolated (`host_config_isolation = true`) and exclude GPU shader caches.
+Read first:
+- `AGENTS.md`, `PROJECT.md`, `subprojects/nodes/rog-flow-z13/PROJECT.md`, and `subprojects/nodes/rog-flow-z13/hrpc.node.example.toml`.
+- Inspect the existing `hrpc-mod-x3d-hw` / `hrpc-mod-ai` module patterns and `bins/hrpc-ui-glass` capability-driven `GlassPanel` registry so everything stays clean, modular, and hardware-agnostic.
 
-Strict invariants & limits:
-- NEVER host the game library (`library_host = false`).
-- Enforce `min_sync_peers = 2`, `require_quorum_agreement = true`, `progress_guard = true`, `first_boot_monitor = true`, `first_boot_bkp_archive = true`, and `auto_redirect_new_saves = true` (unprivileged NTFS directory junctions on leaf title folders only, after clean exit).
-- Off-grid behavior: charge directly from Bluetti Elite 300 100W/140W USB-C PD rail (bypassing AC inverter loss); switch to eco profile and offload heavy jobs when off-grid.
-- Upgrade only via `hrpcctl deploy --from target/release/hrpcd.exe --sync-both`. Do not commit secrets, configs, or binaries.
+Step 1 — Sync & Inventory (non-destructive):
+1. Ensure this machine is on the latest `hrpc` `main` branch.
+2. Locate and inspect local `g-helper` / `g-helper-FlowZ13` and `LM-Runner` installations, autostart tasks/Run keys, configs, `llama-server` binaries, and GGUF/LocalAI model directories. Do NOT stop, delete, or modify them yet.
 
-First task:
-1. Run `cargo test --workspace` and `cargo build --release -p hrpc-edge -p hrpcd -p hrpcctl`.
-2. Start `hrpc-edge` with this node's config, verify `hrpcctl peers` sees `pc-9800x3d-5070` and `mac-mini-m4`, and confirm `hrpcctl call local telemetry.snapshot` and `hrpcctl call local power.status`.
-3. Verify remote RPC routing (`hrpcctl call pc-9800x3d-5070 ai.status`) works cleanly over Tailscale/LAN.
+Step 2 — Hardware-Isolated Flow Z13 Module (`modules/hrpc-mod-z13-hw`):
+- Build a Windows-gated, auto-detected hardware module for ASUS Flow Z13 / laptop hardware (never conflicts with the X3D desktop module):
+  - ASUS ACPI/WMI performance profiles (Silent / Balanced / Turbo), APU TDP (SPL / sPPT / fPPT), and fan curves.
+  - Battery charge limit cap, GPU Eco / Standard / Optimized mode, display Hz / overdrive, and keyboard/rear RGB controls.
+  - Feed battery/AC/USB-C PD telemetry into `hrpc-mod-power` (`supply_mode = "usb_c_pd"`, relaxed idle polling on battery).
+
+Step 3 — Cross-Platform LM-Runner Module (`modules/hrpc-mod-lmrunner`):
+- Zero-copy slot-in for the existing `LM-Runner` / `llama-server` binaries and GGUF/LocalAI model folders (keep original files and paths untouched).
+- Run inference backends detached so active models survive `hrpcd` dual-slot hot-swaps.
+- Advertise `capability:openai_compat` on the HRPC mesh when active, expose live token/s + memory/KV telemetry and model load/unload RPCs, and support remote LoRA/dataset job dispatch to `pc-9800x3d-5070` (with eco LLM fallback to `mac-mini-m4`).
+
+Step 4 — Liquid Glass UI Panels (`bins/hrpc-ui-glass`):
+- Wire capability-driven `GlassPanel` views for Z13 hardware tuning/battery/GPU/display and LM-Runner model/endpoint/dispatcher controls.
+- Keep `hrpc-ui-glass` strictly hardware/OS-agnostic (no Z13-specific constants or Win32 calls outside `platform/`).
+- Preserve `Tablet` / `Desktop` / `Handheld` form-factor DPI scaling and tray integration.
+
+Step 5 — Build, Config, Safe Cutover & Verify:
+1. Copy `subprojects/nodes/rog-flow-z13/hrpc.node.example.toml` to `%APPDATA%\HRPC\hrpc.toml` (keep `role = "client"`, `library_host = false`, `host_peer = "pc-9800x3d-5070"`, `host_config_isolation = true`, `exclude_shader_caches = true`).
+2. Run HRPC tests and `cargo build --release --workspace` (build `hrpc-edge`, `hrpcd`, `hrpc-tray`, `hrpcctl`, `hrpc-ui-glass`).
+3. Install the Start Menu shortcut with `packaging/windows/install-start-menu-shortcut.ps1`.
+4. Stage both A/B slots (`%APPDATA%\HRPC\slots\{a,b}\hrpcd.exe`), register & start `\HRPC-Edge` and `\HRPC-Tray`, and verify live endpoints (`hrpcctl status`, `hrpcctl modules`, `hrpcctl peers`, `hrpcctl call local telemetry.snapshot`, `hrpcctl call local power.status`, and remote `hrpcctl call pc-9800x3d-5070 ai.status`).
+5. Only AFTER HRPC Edge + Tray + Liquid Glass + Z13 HW + LM-Runner pass live verification, create and run `packaging/windows/replace-z13-stack.ps1` (self-elevating, modeled on `replace-ghelper-x3d.ps1`) to stop legacy `g-helper` and `LM-Runner` processes and disable their old autostart tasks/entries — keep the old files on disk as fallback.
+6. Verify a clean zero-downtime slot swap via `hrpcctl deploy --from target/release/hrpcd.exe --sync-both`.
+
+Strict invariants:
+- NEVER set `library_host = true` on this node. Enforce `min_sync_peers = 2`, `require_quorum_agreement = true`, `progress_guard = true`, `first_boot_monitor = true`, `first_boot_bkp_archive = true`, and `auto_redirect_new_saves = true` (NTFS directory junctions on leaf title folders only, after clean exit).
+- Off-grid behavior: charge via Bluetti Elite 300 100W/140W USB-C PD rail; drop to eco profile and offload heavy jobs when off-grid.
+- NEVER kill `hrpc-edge` or `hrpcd` directly to upgrade — always use `hrpcctl deploy --from target/release/hrpcd.exe --sync-both`.
+- Do NOT commit personal configs (`hrpc.toml`, model paths), API keys, models, or binaries to Git. Commit clean source changes on `main` and report exact test/RSS/cutover results.
 ```
 
 ---

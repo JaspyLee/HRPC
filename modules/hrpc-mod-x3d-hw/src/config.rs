@@ -548,6 +548,11 @@ pub struct MatrixConfig {
     pub screen_gamma: f32,
     pub calibrated_rotation_deg: i32,
     pub calibrated_flip_h: bool,
+    pub color_calib_enabled: bool,
+    pub calib_red_gain: f32,
+    pub calib_green_gain: f32,
+    pub calib_blue_gain: f32,
+    pub calib_gb_gamma: f32,
 }
 
 impl Default for MatrixConfig {
@@ -581,6 +586,11 @@ impl Default for MatrixConfig {
             screen_gamma: 1.0,
             calibrated_rotation_deg: 45,
             calibrated_flip_h: false,
+            color_calib_enabled: true,
+            calib_red_gain: 1.0,
+            calib_green_gain: 0.62,
+            calib_blue_gain: 0.74,
+            calib_gb_gamma: 1.55,
         }
     }
 }

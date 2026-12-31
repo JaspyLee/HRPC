@@ -1646,8 +1646,8 @@ pub fn matrix_speed_mult(speed_pct: u8) -> f32 {
 /// Maps RYUO III brightness (`0..=100%`) so the display's physical ~25% threshold is the bottom of the range:
 /// - `0%`: off (`[0, 0, 0]`)
 /// - `1..=80%`: linear ramp starting at `0.11` (the old `25%` visibility threshold) up to `1.00`.
-/// - `81..=100%`: overdrive mesh-punch boost (gamma lift, midtone gain, and gentle multi-die
-///   luminance bleed when saturated channels exceed `1.0`).
+/// - `81..=100%`: overdrive mesh-punch boost (gamma lift and midtone gain without cross-channel
+///   bleed, keeping pure reds/oranges free of green/blue contamination).
 pub fn apply_matrix_brightness(rgb: [f32; 3], brightness_pct: u8) -> [u8; 3] {
     if brightness_pct == 0 {
         return [0, 0, 0];
@@ -1674,13 +1674,42 @@ pub fn apply_matrix_brightness(rgb: [f32; 3], brightness_pct: u8) -> [u8; 3] {
         let gamma = 1.0 - overdrive * 0.16;
         let raw_v = peak.powf(gamma) * gain;
         let v = raw_v.min(1.0);
-        let bleed = ((raw_v - 1.0).max(0.0) * 0.26).min(0.18);
-        let map_ch = |ch: f32| -> u8 {
-            let norm = ch / peak;
-            let boosted = (norm + (1.0 - norm) * bleed) * v;
-            (boosted.clamp(0.0, 1.0) * 255.0).round() as u8
-        };
+        let map_ch = |ch: f32| -> u8 { ((ch / peak) * v * 255.0).clamp(0.0, 255.0).round() as u8 };
         [map_ch(r), map_ch(g), map_ch(b)]
+    }
+}
+
+/// Applies per-channel white-balance and green/blue gamma compensation for physical LED dies
+/// whose green/blue emitters dominate linear red/orange/yellow mixes.
+pub fn calibrate_led_rgb(rgb: [u8; 3], cfg: &MatrixConfig) -> [u8; 3] {
+    if !cfg.color_calib_enabled {
+        return rgb;
+    }
+    let r = rgb[0] as f32 / 255.0;
+    let g = rgb[1] as f32 / 255.0;
+    let b = rgb[2] as f32 / 255.0;
+    let r_gain = cfg.calib_red_gain.clamp(0.20, 1.0);
+    let g_gain = cfg.calib_green_gain.clamp(0.20, 1.0);
+    let b_gain = cfg.calib_blue_gain.clamp(0.20, 1.0);
+    let g_gamma = cfg.calib_gb_gamma.clamp(1.0, 2.4);
+    let b_gamma = 1.0 + (g_gamma - 1.0) * 0.72;
+    let ro = (r * r_gain).clamp(0.0, 1.0);
+    let go = (g.powf(g_gamma) * g_gain).clamp(0.0, 1.0);
+    let bo = (b.powf(b_gamma) * b_gain).clamp(0.0, 1.0);
+    [
+        (ro * 255.0).round() as u8,
+        (go * 255.0).round() as u8,
+        (bo * 255.0).round() as u8,
+    ]
+}
+
+/// Applies hardware LED color calibration in place right before USB frame transmission.
+pub fn apply_hardware_color_calib(leds: &mut [[u8; 3]; MATRIX_LEDS], cfg: &MatrixConfig) {
+    if !cfg.color_calib_enabled {
+        return;
+    }
+    for px in leds.iter_mut() {
+        *px = calibrate_led_rgb(*px, cfg);
     }
 }
 
@@ -3402,11 +3431,23 @@ mod tests {
         );
 
         let red_100 = apply_matrix_brightness([1.0, 0.0, 0.0], 100);
-        assert_eq!(red_100[0], 255);
-        assert!(
-            red_100[1] > 0 && red_100[1] < 70,
-            "100% should add gentle multi-die luminance lift on saturated red: {red_100:?}"
-        );
+        assert_eq!(red_100, [255, 0, 0], "100% must not bleed green/blue into pure red");
+    }
+
+    #[test]
+    fn hardware_color_calib_removes_green_cast_on_red_and_warm_tones() {
+        let mut cfg = MatrixConfig::default();
+        assert_eq!(calibrate_led_rgb([255, 0, 0], &cfg), [255, 0, 0]);
+        let orange = calibrate_led_rgb([255, 140, 0], &cfg);
+        assert_eq!(orange[0], 255);
+        assert!(orange[1] < 80, "expected attenuated green on orange, got {orange:?}");
+        assert_eq!(orange[2], 0);
+        let white = calibrate_led_rgb([255, 255, 255], &cfg);
+        assert_eq!(white[0], 255);
+        assert!(white[1] < white[2] && white[2] < white[0], "expected G < B < R on white, got {white:?}");
+
+        cfg.color_calib_enabled = false;
+        assert_eq!(calibrate_led_rgb([255, 140, 0], &cfg), [255, 140, 0]);
     }
 
     #[test]

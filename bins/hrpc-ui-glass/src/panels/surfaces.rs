@@ -81,6 +81,10 @@ pub struct SurfacesPanel {
     mat_speed: f32,
     mat_rot: f32,
     mat_text: String,
+    mat_color_calib: bool,
+    mat_calib_g: f32,
+    mat_calib_b: f32,
+    mat_calib_gamma: f32,
     aura_mode_idx: usize,
     aura_style_idx: usize,
     aura_bright: f32,
@@ -105,6 +109,10 @@ impl Default for SurfacesPanel {
             mat_speed: 50.0,
             mat_rot: 0.0,
             mat_text: String::new(),
+            mat_color_calib: true,
+            mat_calib_g: 62.0,
+            mat_calib_b: 74.0,
+            mat_calib_gamma: 1.55,
             aura_mode_idx: 0,
             aura_style_idx: 0,
             aura_bright: 100.0,
@@ -665,6 +673,34 @@ impl SurfacesPanel {
                 .add(Slider::new(&mut self.mat_rot, 0.0..=359.0).step(1.0).width(sw))
                 .released;
 
+            changed |= ui
+                .toggle(&mut self.mat_color_calib, "LED Color Calibration (De-Green)")
+                .changed();
+            if self.mat_color_calib {
+                ui.label(&format!("Green Balance: {:.0}%", self.mat_calib_g));
+                changed |= ui
+                    .add(Slider::new(&mut self.mat_calib_g, 20.0..=100.0).step(1.0).width(sw))
+                    .released;
+                ui.label(&format!("Blue Balance: {:.0}%", self.mat_calib_b));
+                changed |= ui
+                    .add(Slider::new(&mut self.mat_calib_b, 20.0..=100.0).step(1.0).width(sw))
+                    .released;
+                ui.label(&format!("G/B Curve: {:.2}", self.mat_calib_gamma));
+                changed |= ui
+                    .add(
+                        Slider::new(&mut self.mat_calib_gamma, 1.0..=2.2)
+                            .step(0.05)
+                            .width(sw),
+                    )
+                    .released;
+                if ui.button("Reset Warm Balance").clicked() {
+                    self.mat_calib_g = 62.0;
+                    self.mat_calib_b = 74.0;
+                    self.mat_calib_gamma = 1.55;
+                    changed = true;
+                }
+            }
+
             let tw = ctx.display.input_width(ui.available_width(), 0.55);
             ui.horizontal(|ui| {
                 ui.add(
@@ -700,6 +736,10 @@ impl SurfacesPanel {
                         "speed_pct": self.mat_speed.round() as u8,
                         "rotation_deg": self.mat_rot.round() as i32,
                         "custom_text": self.mat_text,
+                        "color_calib_enabled": self.mat_color_calib,
+                        "calib_green_gain": self.mat_calib_g / 100.0,
+                        "calib_blue_gain": self.mat_calib_b / 100.0,
+                        "calib_gb_gamma": self.mat_calib_gamma,
                     }),
                     Some("Matrix updated".into()),
                     true,
@@ -909,6 +949,28 @@ impl GlassPanel for SurfacesPanel {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            self.mat_color_calib = st
+                .pointer("/matrix/color_calib_enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            self.mat_calib_g = st
+                .pointer("/matrix/calib_green_gain")
+                .and_then(|v| v.as_f64())
+                .map(|v| (v * 100.0) as f32)
+                .unwrap_or(62.0)
+                .clamp(20.0, 100.0);
+            self.mat_calib_b = st
+                .pointer("/matrix/calib_blue_gain")
+                .and_then(|v| v.as_f64())
+                .map(|v| (v * 100.0) as f32)
+                .unwrap_or(74.0)
+                .clamp(20.0, 100.0);
+            self.mat_calib_gamma = st
+                .pointer("/matrix/calib_gb_gamma")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as f32)
+                .unwrap_or(1.55)
+                .clamp(1.0, 2.2);
             if let Some(m) = st.pointer("/matrix/mode").and_then(|v| v.as_str())
                 && let Some(idx) = mat_modes.iter().position(|x| x.eq_ignore_ascii_case(m))
             {

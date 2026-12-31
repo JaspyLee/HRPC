@@ -45,8 +45,8 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
     use hardware::gpu::GpuControl;
     use hardware::haptics;
     use hardware::matrix::{
-        grid_to_leds, physical_led_norm, rotate_to_upright, MatrixControl, MatrixRenderer,
-        LED_MAP, MATRIX_COLS, MATRIX_ROWS,
+        apply_hardware_color_calib, grid_to_leds, physical_led_norm, rotate_to_upright,
+        MatrixControl, MatrixRenderer, LED_MAP, MATRIX_COLS, MATRIX_ROWS,
     };
     use hardware::mobo::{MoboControl, MoboFan};
     use hardware::power as os_power;
@@ -667,7 +667,8 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
 
                         if matrix_ctrl.is_ready() {
                             if effective_active {
-                                let leds = grid_to_leds(&grid);
+                                let mut leds = grid_to_leds(&grid);
+                                apply_hardware_color_calib(&mut leds, &m_cfg);
                                 let _ = matrix_ctrl.send_frame(&leds);
                                 last_matrix_was_on = true;
                             } else if last_matrix_was_on {
@@ -816,6 +817,11 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                             "speed_pct": c.matrix.speed_pct,
                             "fps": c.matrix.fps,
                             "custom_text": c.matrix.custom_text,
+                            "color_calib_enabled": c.matrix.color_calib_enabled,
+                            "calib_red_gain": c.matrix.calib_red_gain,
+                            "calib_green_gain": c.matrix.calib_green_gain,
+                            "calib_blue_gain": c.matrix.calib_blue_gain,
+                            "calib_gb_gamma": c.matrix.calib_gb_gamma,
                         },
                         "aura": {
                             "mode": format!("{:?}", c.aura_mode),
@@ -1054,6 +1060,21 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                     if let Some(v) = params.get("custom_text").and_then(|x| x.as_str()) {
                         c.matrix.custom_text = v.to_string();
                     }
+                    if let Some(v) = params.get("color_calib_enabled").and_then(|x| x.as_bool()) {
+                        c.matrix.color_calib_enabled = v;
+                    }
+                    if let Some(v) = params.get("calib_red_gain").and_then(|x| x.as_f64()) {
+                        c.matrix.calib_red_gain = (v as f32).clamp(0.20, 1.0);
+                    }
+                    if let Some(v) = params.get("calib_green_gain").and_then(|x| x.as_f64()) {
+                        c.matrix.calib_green_gain = (v as f32).clamp(0.20, 1.0);
+                    }
+                    if let Some(v) = params.get("calib_blue_gain").and_then(|x| x.as_f64()) {
+                        c.matrix.calib_blue_gain = (v as f32).clamp(0.20, 1.0);
+                    }
+                    if let Some(v) = params.get("calib_gb_gamma").and_then(|x| x.as_f64()) {
+                        c.matrix.calib_gb_gamma = (v as f32).clamp(1.0, 2.4);
+                    }
                     let _ = c.save();
                     Ok(json!({ "ok": true }))
                 }
@@ -1110,7 +1131,10 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                             grid[r][c] = if r < 2 { [255, 40, 40] } else { [40, 180, 255] };
                         }
                     }
-                    ctrl.send_frame(&grid_to_leds(&grid))?;
+                    let mut leds = grid_to_leds(&grid);
+                    let m_cfg = self.hub.cfg.lock().matrix.clone();
+                    apply_hardware_color_calib(&mut leds, &m_cfg);
+                    ctrl.send_frame(&leds)?;
                     Ok(json!({ "ok": true }))
                 }
                 "surfaces.aura_test" => {
