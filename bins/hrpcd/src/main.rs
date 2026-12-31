@@ -903,6 +903,7 @@ async fn main() {
         .route("/hrpc/v1/modules/{id}/toggle", post(post_toggle_module))
         .route("/hrpc/v1/call", post(post_call))
         .route("/proxy/{service}", any(proxy_runner_root))
+        .route("/proxy/{service}/", any(proxy_runner_root))
         .route("/proxy/{service}/{*rest}", any(proxy_runner_path));
     #[cfg(feature = "ai")]
     let app = app

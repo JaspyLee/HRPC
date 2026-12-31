@@ -428,58 +428,71 @@ pub fn stage_and_install_companions(
         return results;
     }
 
-    for comp in matching {
-        let local_name = if cfg!(target_os = "windows") && !comp.name.ends_with(".exe") {
-            format!("{}.exe", comp.name)
-        } else {
-            comp.name.clone()
-        };
-        let dest_path = bin_dir.join(&local_name);
-        let dl_path = staging_dir.join(format!("{local_name}.download"));
+    let handles_results = std::thread::scope(|s| {
+        let handles: Vec<_> = matching
+            .into_iter()
+            .map(|comp| {
+                s.spawn(move || {
+                    let local_name = if cfg!(target_os = "windows") && !comp.name.ends_with(".exe") {
+                        format!("{}.exe", comp.name)
+                    } else {
+                        comp.name.clone()
+                    };
+                    let dest_path = bin_dir.join(&local_name);
+                    let dl_path = staging_dir.join(format!("{local_name}.download"));
 
-        let res = (|| -> Result<String, String> {
-            let bytes = client
-                .get(&comp.url)
-                .send()
-                .map_err(|e| format!("download failed: {e}"))?
-                .error_for_status()
-                .map_err(|e| format!("HTTP error: {e}"))?
-                .bytes()
-                .map_err(|e| format!("read body failed: {e}"))?;
-            if comp.size_bytes > 0 && bytes.len() as u64 != comp.size_bytes {
-                return Err(format!(
-                    "size mismatch: expected {}, got {}",
-                    comp.size_bytes,
-                    bytes.len()
-                ));
-            }
-            fs::write(&dl_path, &bytes).map_err(|e| format!("write staging file: {e}"))?;
-            if let Err(e) = verify_file_blake3(&dl_path, &comp.blake3) {
-                let _ = fs::remove_file(&dl_path);
-                return Err(e);
-            }
-            atomic_install_binary(&dl_path, &dest_path)?;
-            let _ = fs::remove_file(&dl_path);
-            Ok(format!("installed {} bytes", bytes.len()))
-        })();
+                    let res = (|| -> Result<String, String> {
+                        let bytes = client
+                            .get(&comp.url)
+                            .send()
+                            .map_err(|e| format!("download failed: {e}"))?
+                            .error_for_status()
+                            .map_err(|e| format!("HTTP error: {e}"))?
+                            .bytes()
+                            .map_err(|e| format!("read body failed: {e}"))?;
+                        if comp.size_bytes > 0 && bytes.len() as u64 != comp.size_bytes {
+                            return Err(format!(
+                                "size mismatch: expected {}, got {}",
+                                comp.size_bytes,
+                                bytes.len()
+                            ));
+                        }
+                        fs::write(&dl_path, &bytes)
+                            .map_err(|e| format!("write staging file: {e}"))?;
+                        if let Err(e) = verify_file_blake3(&dl_path, &comp.blake3) {
+                            let _ = fs::remove_file(&dl_path);
+                            return Err(e);
+                        }
+                        atomic_install_binary(&dl_path, &dest_path)?;
+                        let _ = fs::remove_file(&dl_path);
+                        Ok(format!("installed {} bytes", bytes.len()))
+                    })();
 
-        match res {
-            Ok(msg) => results.push(crate::types::CompanionInstallResult {
-                name: comp.name.clone(),
-                path: dest_path.to_string_lossy().into_owned(),
-                ok: true,
-                message: msg,
-            }),
-            Err(err) => {
-                let _ = fs::remove_file(&dl_path);
-                results.push(crate::types::CompanionInstallResult {
-                    name: comp.name.clone(),
-                    path: dest_path.to_string_lossy().into_owned(),
-                    ok: false,
-                    message: err,
-                });
-            }
-        }
-    }
+                    match res {
+                        Ok(msg) => crate::types::CompanionInstallResult {
+                            name: comp.name.clone(),
+                            path: dest_path.to_string_lossy().into_owned(),
+                            ok: true,
+                            message: msg,
+                        },
+                        Err(err) => {
+                            let _ = fs::remove_file(&dl_path);
+                            crate::types::CompanionInstallResult {
+                                name: comp.name.clone(),
+                                path: dest_path.to_string_lossy().into_owned(),
+                                ok: false,
+                                message: err,
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect::<Vec<_>>()
+    });
+    results.extend(handles_results);
     results
 }
