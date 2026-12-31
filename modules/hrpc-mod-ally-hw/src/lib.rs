@@ -1,10 +1,17 @@
 //! Linux-gated, auto-detected handheld hardware module (e.g. ROG Ally X on Bazzite / SteamOS).
 //!
-//! Provides read-only `hwmon`/DRM/battery/USB-C PD telemetry feeding `hrpc-mod-power`,
-//! cooperative `amd-pstate-epp`/`platform_profile`/PPT/charge-limit tuning (never fighting `hhd`
-//! or `powerstation`), read-only controller & PipeWire/ALSA discovery, and save-sync sandbox checks.
+//! Full parity with `g-helper-allyx` in 6 independently hot-pluggable, dual-slot-safe modules:
+//! 1. `telemetry`  — adaptive hwmon/DRM/fan/battery/USB-C PD polling + auto AC/battery switch + full-charge-once reset
+//! 2. `tuning`     — persistent profiles, PPT/TDP + optional SMU unlock, CPU boost, dual 8-pt fan curves, EPP, charge limit, GPU clock lock, `scxctl` scheduler, off-grid Tier 2–4 policy
+//! 3. `surfaces`   — exclusive thumbstick Aura RGB (`ally:rgb:joystick_rings`) with Static/Breathe/ColorCycle/Rainbow/Strobe/Off + sleep animation
+//! 4. `av`         — exclusive HDMI/Dock Auto-Desktop watcher + `kscreen-doctor` Hz/VRR + `steamosctl` session switching
+//! 5. `peripherals`— read-only controller roster, PipeWire/ALSA device discovery, and Bluetooth disconnect
+//! 6. `ops`        — library/save-sync policy audit, Flatpak/Pressure-Vessel redirect safety checks, and aggregated Decky QAM state
+//!
 //! Zero impact on Windows, macOS, or non-handheld Linux desktops.
 
+#[cfg(target_os = "linux")]
+pub mod config;
 #[cfg(target_os = "linux")]
 pub mod sysfs;
 
@@ -28,6 +35,7 @@ pub fn register_linux_handheld_modules(
     power: Arc<PowerModule>,
     cfg: &HrpcConfig,
 ) -> Option<HardwareSummary> {
+    use config::{mode_label, normalize_mode_key, AllyHwConfig, FanCurve8};
     use hrpc_core::HrpcModule;
     use hrpc_mod_power::engine::{PowerTelemetryInput, SupplyMode};
     use hrpc_mod_power::{PlatformPreset, PowerModuleConfig};
@@ -43,6 +51,7 @@ pub fn register_linux_handheld_modules(
         return None;
     }
 
+    let ally_cfg = AllyHwConfig::load();
     let (cpu_name, board_name, bios_version, gpus) = sysfs::detect_hardware_summary();
     let initial_sensors = sysfs::read_sensors();
     let initial_supply_str = if !cfg.power.supply_mode.trim().is_empty() {
@@ -78,10 +87,11 @@ pub fn register_linux_handheld_modules(
         bios_version: String,
         gpus: Vec<String>,
         sensors: Mutex<sysfs::HandheldSensorSnapshot>,
+        ally_cfg: Mutex<AllyHwConfig>,
         last_demand: Mutex<Instant>,
+        last_external_power: Mutex<Option<bool>>,
         idle_ms: u64,
         active_ms: u64,
-        active_mode: Mutex<String>,
         power_mod: Arc<PowerModule>,
         cfg_library: hrpc_core::LibraryConfig,
         cfg_ops: hrpc_core::OpsModuleConfig,
@@ -100,7 +110,35 @@ pub fn register_linux_handheld_modules(
             }
         }
 
-        fn poll_once(&self) {
+        fn save_cfg(&self) {
+            let snapshot = self.ally_cfg.lock().clone();
+            let _ = snapshot.save();
+        }
+
+        fn apply_persisted_hardware_defaults(&self) {
+            if !sysfs::detect_external_owners().is_empty() {
+                return;
+            }
+            let c = self.ally_cfg.lock().clone();
+            let lim = if c.battery.full_charge_once {
+                100
+            } else {
+                c.battery.charge_limit_pct
+            };
+            let _ = sysfs::write_charge_limit(lim);
+            let _ = sysfs::write_asus_bool("mcu_powersave", c.aura.mcu_powersave);
+            let _ = sysfs::write_asus_bool("boot_sound", c.aura.boot_sound);
+            let _ = sysfs::write_asus_bool("panel_od", c.display.panel_overdrive);
+            if c.gpu_clock.manual {
+                let _ = sysfs::write_gpu_clock(true, c.gpu_clock.mhz);
+            }
+            if !c.cpu_scheduler.is_empty() && c.cpu_scheduler != "default" {
+                let _ = sysfs::set_cpu_scheduler(&c.cpu_scheduler);
+            }
+            let _ = self.apply_mode(&c.active_mode, false);
+        }
+
+        fn poll_once(&self, is_active_slot: bool) {
             let snap = sysfs::read_sensors();
             let on_external = snap.battery.ac_online || snap.battery.usb_pd_online;
             self.power_mod.set_supply(if on_external {
@@ -121,17 +159,69 @@ pub fn register_linux_handheld_modules(
                 cpu_temp_c: snap.cpu_temp_c,
                 fan_rpms: snap.fan_rpms.clone(),
                 builtin_display_on: true,
-                display_hz: Some(120),
+                display_hz: Some(self.ally_cfg.lock().display.target_hz),
                 battery_charge_w: charging_w,
                 ..Default::default()
             });
+
+            if is_active_slot {
+                let mut prev = self.last_external_power.lock();
+                let transitioned = prev.is_some_and(|p| p != on_external);
+                *prev = Some(on_external);
+                drop(prev);
+
+                let (auto_switch, ac_mode, bat_mode, auto_60hz, target_hz, full_once, saved_lim) = {
+                    let c = self.ally_cfg.lock();
+                    (
+                        c.auto_switch_power,
+                        c.ac_mode.clone(),
+                        c.battery_mode.clone(),
+                        c.display.auto_60hz_on_battery,
+                        c.display.target_hz,
+                        c.battery.full_charge_once,
+                        c.battery.charge_limit_pct,
+                    )
+                };
+
+                if full_once
+                    && (snap.battery.capacity_pct.unwrap_or(0) >= 99
+                        || snap.battery.status.eq_ignore_ascii_case("Full"))
+                {
+                    if sysfs::detect_external_owners().is_empty() {
+                        let _ = sysfs::write_charge_limit(saved_lim);
+                    }
+                    self.ally_cfg.lock().battery.full_charge_once = false;
+                    self.save_cfg();
+                }
+
+                if transitioned && sysfs::detect_external_owners().is_empty() {
+                    if auto_switch {
+                        let next_mode = if on_external { ac_mode } else { bat_mode };
+                        let _ = self.apply_mode(&next_mode, false);
+                    }
+                    if auto_60hz
+                        && let Some(disp) = sysfs::read_primary_display()
+                    {
+                        let want_hz = if on_external { target_hz } else { 60 };
+                        if want_hz > 0 && disp.current_hz != want_hz {
+                            let _ = sysfs::set_display_hz(
+                                &disp.output,
+                                disp.width,
+                                disp.height,
+                                want_hz,
+                            );
+                        }
+                    }
+                }
+            }
+
             *self.sensors.lock() = snap;
         }
 
         fn snapshot_json(&self) -> Value {
             self.bump_demand();
             let s = self.sensors.lock().clone();
-            let active_mode = self.active_mode.lock().clone();
+            let active_mode = self.ally_cfg.lock().active_mode.clone();
             let gpu_name = self
                 .gpus
                 .first()
@@ -181,98 +271,184 @@ pub fn register_linux_handheld_modules(
             })
         }
 
-        fn infer_mode_label(st: &sysfs::TuningStateSnapshot) -> String {
-            match st
-                .platform_profile
-                .as_deref()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "quiet" | "low-power" => "silent".into(),
-                "performance" => "performance".into(),
-                "balanced" => "balanced".into(),
-                _ => match st.ppt_spl_w {
-                    Some(w) if w <= 13 => "silent".into(),
-                    Some(w) if w >= 24 => "performance".into(),
-                    _ => "balanced".into(),
-                },
-            }
-        }
-
         fn apply_mode(&self, mode: &str, force: bool) -> Result<Value, String> {
-            let key = mode.trim().to_ascii_lowercase();
-            let (profile, epp, spl, sppt, fppt, label) = match key.as_str() {
-                "silent" | "eco" | "quiet" => ("quiet", "power", 10u32, 12u32, 15u32, "Silent"),
-                "balanced" => (
-                    "balanced",
-                    "balance_performance",
-                    17u32,
-                    22u32,
-                    25u32,
-                    "Balanced",
-                ),
-                "performance" | "turbo" => ("performance", "performance", 25u32, 30u32, 35u32, "Performance"),
-                _ => {
-                    return Err(format!(
-                        "unknown mode '{mode}' (silent|balanced|performance|turbo)"
-                    ));
+            let norm = normalize_mode_key(mode);
+            let (prof, turbo_const, smu_unlock) = {
+                let mut c = self.ally_cfg.lock();
+                c.active_mode = norm.clone();
+                (c.profile(&norm), c.turbo_full_constant, c.smu_unlock_tdp)
+            };
+            self.save_cfg();
+
+            let (plat_profile, spl, sppt, fppt) = match norm.as_str() {
+                "silent" => ("quiet", prof.spl_w, prof.sppt_w, prof.fppt_w),
+                "performance" => {
+                    if turbo_const {
+                        let w = prof.fppt_w.max(prof.spl_w).max(30);
+                        ("performance", w, w, w)
+                    } else {
+                        ("performance", prof.spl_w, prof.sppt_w, prof.fppt_w)
+                    }
                 }
+                _ => ("balanced", prof.spl_w, prof.sppt_w, prof.fppt_w),
             };
 
             let st = sysfs::read_tuning_state();
             let mut notes = Vec::new();
             let mut applied_tdp = false;
 
-            if let Err(e) = sysfs::write_platform_profile(profile) {
+            if let Err(e) = sysfs::write_platform_profile(plat_profile) {
                 notes.push(format!("platform_profile: {e}"));
             } else {
-                notes.push(format!("platform_profile -> {profile}"));
+                notes.push(format!("platform_profile -> {plat_profile}"));
             }
-            match sysfs::write_epp(epp) {
-                Ok(n) => notes.push(format!("epp -> {epp} ({n} CPUs)")),
+            match sysfs::write_epp(&prof.epp) {
+                Ok(n) => notes.push(format!("epp -> {} ({n} CPUs)", prof.epp)),
                 Err(e) => notes.push(format!("epp: {e}")),
             }
 
             if st.cooperating_mode && !force {
                 notes.push(format!(
-                    "cooperating with {:?}: skipped direct PPT/TDP override (pass force=true to override)",
+                    "cooperating with {:?}: skipped direct PPT/boost/fan override (pass force=true to override)",
                     st.external_owners
                 ));
             } else {
-                match sysfs::write_tdp(Some(spl), Some(sppt), Some(fppt)) {
-                    Ok((a, b, c)) => {
+                match sysfs::write_tdp_with_smu(Some(spl), Some(sppt), Some(fppt), smu_unlock) {
+                    Ok((a, b, c, smu_note)) => {
                         applied_tdp = true;
                         notes.push(format!("PPT -> SPL={a:?}W SPPT={b:?}W FPPT={c:?}W"));
+                        if let Some(sn) = smu_note {
+                            notes.push(sn);
+                        }
                     }
                     Err(e) => notes.push(format!("PPT: {e}")),
                 }
+                match sysfs::write_cpu_boost(prof.cpu_boost) {
+                    Ok(()) => notes.push(format!("cpu_boost -> {}", prof.cpu_boost)),
+                    Err(e) => notes.push(format!("cpu_boost: {e}")),
+                }
+                if prof.custom_fans {
+                    let r1 = sysfs::write_fan_curve(1, &prof.cpu_fan, true);
+                    let r2 = sysfs::write_fan_curve(2, &prof.gpu_fan, true);
+                    if r1.is_ok() && r2.is_ok() {
+                        notes.push("custom_fans -> enabled".into());
+                    } else {
+                        notes.push(format!("custom_fans: {:?} {:?}", r1.err(), r2.err()));
+                    }
+                } else if st.fan_curves_available {
+                    let _ = sysfs::restore_factory_fans();
+                }
             }
 
-            *self.active_mode.lock() = if key == "turbo" {
-                "performance".into()
-            } else if key == "eco" || key == "quiet" {
-                "silent".into()
-            } else {
-                key.clone()
-            };
-
             Ok(json!({
-                "mode": *self.active_mode.lock(),
-                "label": label,
+                "mode": norm,
+                "label": mode_label(&norm),
                 "applied_tdp": applied_tdp,
                 "cooperating_mode": st.cooperating_mode,
                 "external_owners": st.external_owners,
                 "notes": notes,
             }))
         }
-    }
 
-    let initial_mode = if !cfg.tuning.default_profile.trim().is_empty() {
-        HandheldHub::infer_mode_label(&sysfs::read_tuning_state())
-    } else {
-        "balanced".into()
-    };
+        fn tuning_status_json(&self) -> Value {
+            let st = sysfs::read_tuning_state();
+            let c = self.ally_cfg.lock().clone();
+            let active_mode = normalize_mode_key(&c.active_mode);
+            let prof = c.profile(&active_mode);
+            json!({
+                "active_mode": active_mode,
+                "active_label": mode_label(&active_mode),
+                "profile": prof,
+                "auto_switch_power": c.auto_switch_power,
+                "ac_mode": c.ac_mode,
+                "battery_mode": c.battery_mode,
+                "turbo_full_constant": c.turbo_full_constant,
+                "smu_unlock_tdp": c.smu_unlock_tdp,
+                "ryzen_backend": st.backend,
+                "platform_profile": st.platform_profile,
+                "platform_profile_choices": st.platform_profile_choices,
+                "epp": st.epp,
+                "epp_choices": st.epp_choices,
+                "ppt_spl_w": st.ppt_spl_w,
+                "ppt_sppt_w": st.ppt_sppt_w,
+                "ppt_fppt_w": st.ppt_fppt_w,
+                "spl_bounds": st.spl_bounds,
+                "sppt_bounds": st.sppt_bounds,
+                "fppt_bounds": st.fppt_bounds,
+                "cpu_boost": st.cpu_boost.unwrap_or(prof.cpu_boost),
+                "custom_fans_enabled": st.custom_fans_enabled.unwrap_or(prof.custom_fans),
+                "fan_curves_available": st.fan_curves_available,
+                "charge_limit_pct": st.charge_limit_pct.unwrap_or(c.battery.charge_limit_pct),
+                "configured_charge_limit_pct": c.battery.charge_limit_pct,
+                "full_charge_once": c.battery.full_charge_once,
+                "mcu_powersave": st.mcu_powersave.unwrap_or(c.aura.mcu_powersave),
+                "boot_sound": st.boot_sound.unwrap_or(c.aura.boot_sound),
+                "panel_overdrive": st.panel_overdrive.unwrap_or(c.display.panel_overdrive),
+                "gpu_clock_manual": c.gpu_clock.manual,
+                "gpu_clock_mhz": c.gpu_clock.mhz,
+                "gpu_clock_range": st.gpu_clock_range,
+                "cpu_scheduler": st.cpu_scheduler,
+                "available_schedulers": st.available_schedulers,
+                "external_owners": st.external_owners,
+                "system_handheld_services": st.system_handheld_services,
+                "cooperating_mode": st.cooperating_mode,
+                "is_admin": hrpc_hal::is_elevated(),
+            })
+        }
+
+        fn surfaces_status_json(&self) -> Value {
+            let aura = self.ally_cfg.lock().aura.clone();
+            let det = sysfs::has_joystick_rgb();
+            json!({
+                "matrix_detected": false,
+                "aura_detected": det,
+                "available_matrix_modes": [],
+                "available_aura_modes": ["Static", "Breathe", "ColorCycle", "Rainbow", "Strobe", "Off"],
+                "aura": {
+                    "mode": aura.mode,
+                    "speed": aura.speed,
+                    "color1": aura.color1,
+                    "color2": aura.color2,
+                    "brightness_pct": aura.brightness_pct,
+                    "saturation_pct": 100,
+                    "hyper_saturation": false,
+                    "sleep_animation": aura.sleep_animation,
+                    "mcu_powersave": aura.mcu_powersave,
+                    "boot_sound": aura.boot_sound,
+                }
+            })
+        }
+
+        fn av_status_json(&self, dock_connected: bool, dock_outputs: &[String]) -> Value {
+            let d = sysfs::read_primary_display();
+            let disp_cfg = self.ally_cfg.lock().display.clone();
+            let dock_cfg = self.ally_cfg.lock().dock_desktop.clone();
+            json!({
+                "display": d.map(|info| json!({
+                    "output": info.output,
+                    "width": info.width,
+                    "height": info.height,
+                    "current_hz": info.current_hz,
+                    "max_hz": info.max_hz,
+                    "vrr_mode": info.vrr_mode,
+                    "available_hz": info.available_hz,
+                    "target_hz": disp_cfg.target_hz,
+                    "auto_60hz_on_battery": disp_cfg.auto_60hz_on_battery,
+                    "panel_overdrive": disp_cfg.panel_overdrive,
+                })),
+                "dock_desktop": {
+                    "enabled": dock_cfg.enabled,
+                    "switch_on_cold_boot": dock_cfg.switch_on_cold_boot,
+                    "return_to_gamemode_on_undock": dock_cfg.return_to_gamemode_on_undock,
+                    "debounce_ms": dock_cfg.debounce_ms,
+                    "desktop_session": dock_cfg.desktop_session,
+                    "connected": dock_connected,
+                    "outputs": dock_outputs,
+                    "in_gamescope": sysfs::is_gamescope_session(),
+                }
+            })
+        }
+    }
 
     let hub = Arc::new(HandheldHub {
         cpu_name: cpu_name.clone(),
@@ -280,20 +456,20 @@ pub fn register_linux_handheld_modules(
         bios_version: bios_version.clone(),
         gpus: gpus.clone(),
         sensors: Mutex::new(initial_sensors),
+        ally_cfg: Mutex::new(ally_cfg),
         last_demand: Mutex::new(Instant::now() - Duration::from_secs(60)),
+        last_external_power: Mutex::new(None),
         idle_ms,
         active_ms,
-        active_mode: Mutex::new(initial_mode),
         power_mod: power,
         cfg_library: cfg.library.clone(),
         cfg_ops: cfg.ops.clone(),
     });
 
-    // Seed initial power estimate immediately without altering any hardware setting.
-    hub.poll_once();
+    hub.poll_once(false);
 
     // ------------------------------------------------------------------
-    // 1. TelemetryModule (adaptive battery-friendly sysfs/hwmon/DRM poller)
+    // 1. TelemetryModule (adaptive battery-friendly poller + auto AC/battery)
     // ------------------------------------------------------------------
     struct AllyTelemetryModule {
         hub: Arc<HandheldHub>,
@@ -320,8 +496,8 @@ pub fn register_linux_handheld_modules(
                 id: "telemetry".into(),
                 name: "Handheld Telemetry".into(),
                 category: "Hardware / Sensors".into(),
-                version: "0.1.0".into(),
-                description: "Read-only Linux hwmon, amdgpu DRM, dual fan RPM, battery, and USB-C PD telemetry with adaptive idle polling.".into(),
+                version: "0.2.0".into(),
+                description: "Read-only Linux hwmon, amdgpu DRM, dual fan RPM, battery, and USB-C PD telemetry with adaptive idle polling and AC/battery watcher.".into(),
                 exclusive_hardware: false,
             }
         }
@@ -351,11 +527,15 @@ pub fn register_linux_handheld_modules(
             let stop = Arc::new(AtomicBool::new(false));
             let stop_bg = Arc::clone(&stop);
             let hub = Arc::clone(&self.hub);
+            let active_flag = Arc::new(AtomicBool::new(role == SlotRole::Active));
+            // Use role mutex inside loop indirectly via hub check? Keep simple: store role inside loop.
+            let _ = active_flag;
             let handle = std::thread::Builder::new()
                 .name("hrpc-ally-telemetry".into())
                 .spawn(move || {
+                    let is_active = role == SlotRole::Active;
                     while !stop_bg.load(Ordering::Relaxed) {
-                        hub.poll_once();
+                        hub.poll_once(is_active);
                         let wait_ms = hub.current_poll_ms();
                         let mut elapsed = 0u64;
                         while elapsed < wait_ms && !stop_bg.load(Ordering::Relaxed) {
@@ -377,10 +557,16 @@ pub fn register_linux_handheld_modules(
         }
         fn acquire_exclusive(&self) -> Result<(), String> {
             *self.role.lock() = SlotRole::Active;
+            if self.running.load(Ordering::Relaxed) {
+                let _ = self.start(SlotRole::Active);
+            }
             Ok(())
         }
         fn yield_exclusive(&self) -> Result<(), String> {
             *self.role.lock() = SlotRole::Standby;
+            if self.running.load(Ordering::Relaxed) {
+                let _ = self.start(SlotRole::Standby);
+            }
             Ok(())
         }
         fn handle_rpc(&self, method: &str, _params: Value) -> Result<Value, String> {
@@ -402,7 +588,7 @@ pub fn register_linux_handheld_modules(
     }
 
     // ------------------------------------------------------------------
-    // 2. TuningModule (cooperative with hhd / powerstation / g-helper-allyx)
+    // 2. TuningModule (full parity with g-helper-allyx profiles/SMU/fans/GPU/scx)
     // ------------------------------------------------------------------
     struct AllyTuningModule {
         hub: Arc<HandheldHub>,
@@ -416,8 +602,8 @@ pub fn register_linux_handheld_modules(
                 id: "tuning".into(),
                 name: "Handheld Power & Tuning".into(),
                 category: "Hardware / Power".into(),
-                version: "0.1.0".into(),
-                description: "amd_pstate EPP, platform_profile, asus-armoury PPT/TDP presets, and battery charge ceiling with cooperative hhd/powerstation detection.".into(),
+                version: "0.2.0".into(),
+                description: "Profiles, PPT/TDP + optional SMU unlock, CPU boost, dual 8-pt fan curves, EPP, charge limit, GPU clock lock, scxctl scheduler, and auto AC/battery switch.".into(),
                 exclusive_hardware: false,
             }
         }
@@ -425,10 +611,16 @@ pub fn register_linux_handheld_modules(
             vec![
                 "profiles".into(),
                 "tdp_ppt".into(),
+                "smu_unlock".into(),
+                "cpu_boost".into(),
+                "fan_curves".into(),
                 "amd_pstate_epp".into(),
                 "platform_profile".into(),
                 "battery_charge_limit".into(),
+                "gpu_clock_lock".into(),
+                "cpu_scheduler".into(),
                 "offgrid_policy".into(),
+                "auto_power_switch".into(),
             ]
         }
         fn state(&self) -> ModuleState {
@@ -443,6 +635,9 @@ pub fn register_linux_handheld_modules(
         fn start(&self, role: SlotRole) -> Result<(), String> {
             *self.role.lock() = role;
             self.running.store(true, Ordering::Relaxed);
+            if role == SlotRole::Active {
+                self.hub.apply_persisted_hardware_defaults();
+            }
             Ok(())
         }
         fn stop(&self) -> Result<(), String> {
@@ -451,6 +646,9 @@ pub fn register_linux_handheld_modules(
         }
         fn acquire_exclusive(&self) -> Result<(), String> {
             *self.role.lock() = SlotRole::Active;
+            if self.running.load(Ordering::Relaxed) {
+                self.hub.apply_persisted_hardware_defaults();
+            }
             Ok(())
         }
         fn yield_exclusive(&self) -> Result<(), String> {
@@ -459,34 +657,7 @@ pub fn register_linux_handheld_modules(
         }
         fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
             match method {
-                "tuning.status" => {
-                    let st = sysfs::read_tuning_state();
-                    let active_mode = HandheldHub::infer_mode_label(&st);
-                    let active_label = match active_mode.as_str() {
-                        "silent" => "Silent",
-                        "performance" => "Performance",
-                        _ => "Balanced",
-                    };
-                    Ok(json!({
-                        "active_mode": active_mode,
-                        "active_label": active_label,
-                        "ryzen_backend": st.backend,
-                        "platform_profile": st.platform_profile,
-                        "platform_profile_choices": st.platform_profile_choices,
-                        "epp": st.epp,
-                        "epp_choices": st.epp_choices,
-                        "ppt_spl_w": st.ppt_spl_w,
-                        "ppt_sppt_w": st.ppt_sppt_w,
-                        "ppt_fppt_w": st.ppt_fppt_w,
-                        "spl_bounds": st.spl_bounds,
-                        "sppt_bounds": st.sppt_bounds,
-                        "fppt_bounds": st.fppt_bounds,
-                        "charge_limit_pct": st.charge_limit_pct,
-                        "external_owners": st.external_owners,
-                        "cooperating_mode": st.cooperating_mode,
-                        "is_admin": hrpc_hal::is_elevated(),
-                    }))
-                }
+                "tuning.status" => Ok(self.hub.tuning_status_json()),
                 "tuning.set_mode" => {
                     let mode = params
                         .get("mode")
@@ -502,24 +673,234 @@ pub fn register_linux_handheld_modules(
                     let spl = params.get("spl_w").and_then(|v| v.as_u64()).map(|v| v as u32);
                     let sppt = params.get("sppt_w").and_then(|v| v.as_u64()).map(|v| v as u32);
                     let fppt = params.get("fppt_w").and_then(|v| v.as_u64()).map(|v| v as u32);
-                    let (a, b, c) = sysfs::write_tdp(spl, sppt, fppt)?;
-                    Ok(json!({ "ppt_spl_w": a, "ppt_sppt_w": b, "ppt_fppt_w": c }))
+                    let smu = {
+                        let mut c = self.hub.ally_cfg.lock();
+                        let mode = c.active_mode.clone();
+                        let p = c.profile_mut(&mode);
+                        if let Some(w) = spl {
+                            p.spl_w = w;
+                        }
+                        if let Some(w) = sppt {
+                            p.sppt_w = w;
+                        }
+                        if let Some(w) = fppt {
+                            p.fppt_w = w;
+                        }
+                        c.smu_unlock_tdp
+                    };
+                    self.hub.save_cfg();
+                    let (a, b, c_w, note) = sysfs::write_tdp_with_smu(spl, sppt, fppt, smu)?;
+                    Ok(json!({
+                        "ppt_spl_w": a,
+                        "ppt_sppt_w": b,
+                        "ppt_fppt_w": c_w,
+                        "note": note,
+                    }))
+                }
+                "tuning.set_turbo_options" => {
+                    let (tfc, smu) = {
+                        let mut c = self.hub.ally_cfg.lock();
+                        if let Some(v) = params.get("turbo_full_constant").and_then(|x| x.as_bool()) {
+                            c.turbo_full_constant = v;
+                        }
+                        if let Some(v) = params.get("smu_unlock_tdp").and_then(|x| x.as_bool()) {
+                            c.smu_unlock_tdp = v;
+                        }
+                        (c.turbo_full_constant, c.smu_unlock_tdp)
+                    };
+                    self.hub.save_cfg();
+                    Ok(json!({ "turbo_full_constant": tfc, "smu_unlock_tdp": smu }))
+                }
+                "tuning.set_cpu_boost" => {
+                    let enabled = params
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .ok_or_else(|| "missing 'enabled'".to_string())?;
+                    {
+                        let mut c = self.hub.ally_cfg.lock();
+                        let mode = c.active_mode.clone();
+                        c.profile_mut(&mode).cpu_boost = enabled;
+                    }
+                    self.hub.save_cfg();
+                    sysfs::write_cpu_boost(enabled)?;
+                    Ok(json!({ "cpu_boost": enabled }))
+                }
+                "tuning.set_custom_fans" => {
+                    let enabled = params
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .ok_or_else(|| "missing 'enabled'".to_string())?;
+                    let prof = {
+                        let mut c = self.hub.ally_cfg.lock();
+                        let mode = c.active_mode.clone();
+                        c.profile_mut(&mode).custom_fans = enabled;
+                        c.profile(&mode)
+                    };
+                    self.hub.save_cfg();
+                    if enabled {
+                        sysfs::write_fan_curve(1, &prof.cpu_fan, true)?;
+                        sysfs::write_fan_curve(2, &prof.gpu_fan, true)?;
+                    } else {
+                        sysfs::restore_factory_fans()?;
+                    }
+                    Ok(json!({ "custom_fans_enabled": enabled }))
+                }
+                "tuning.set_fan_curve" => {
+                    let fan_idx = params
+                        .get("fan")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| "missing 'fan' (1 or 2)".to_string())? as u8;
+                    let curve: FanCurve8 = serde_json::from_value(
+                        params
+                            .get("curve")
+                            .cloned()
+                            .ok_or_else(|| "missing 'curve'".to_string())?,
+                    )
+                    .map_err(|e| format!("invalid fan curve: {e}"))?;
+                    let enable = params
+                        .get("enable")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    {
+                        let mut c = self.hub.ally_cfg.lock();
+                        let mode = c.active_mode.clone();
+                        let p = c.profile_mut(&mode);
+                        if fan_idx == 1 {
+                            p.cpu_fan = curve.clone();
+                        } else {
+                            p.gpu_fan = curve.clone();
+                        }
+                        p.custom_fans = enable;
+                    }
+                    self.hub.save_cfg();
+                    sysfs::write_fan_curve(fan_idx, &curve, enable)?;
+                    Ok(json!({ "fan": fan_idx, "enabled": enable }))
+                }
+                "tuning.restore_fans" => {
+                    {
+                        let mut c = self.hub.ally_cfg.lock();
+                        let mode = c.active_mode.clone();
+                        c.profile_mut(&mode).custom_fans = false;
+                    }
+                    self.hub.save_cfg();
+                    sysfs::restore_factory_fans()?;
+                    Ok(json!({ "restored": true }))
                 }
                 "tuning.set_epp" => {
                     let epp = params
                         .get("epp")
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| "missing 'epp'".to_string())?;
+                    {
+                        let mut c = self.hub.ally_cfg.lock();
+                        let mode = c.active_mode.clone();
+                        c.profile_mut(&mode).epp = epp.to_string();
+                    }
+                    self.hub.save_cfg();
                     let updated = sysfs::write_epp(epp)?;
                     Ok(json!({ "epp": epp, "cpus_updated": updated }))
                 }
                 "tuning.set_charge_limit" => {
                     let pct = params
                         .get("percent")
+                        .or_else(|| params.get("pct"))
                         .and_then(|v| v.as_u64())
                         .ok_or_else(|| "missing 'percent'".to_string())? as u32;
-                    let applied = sysfs::write_charge_limit(pct)?;
-                    Ok(json!({ "charge_limit_pct": applied }))
+                    let full_once = params.get("full_once").and_then(|v| v.as_bool());
+                    let eff_lim = {
+                        let mut c = self.hub.ally_cfg.lock();
+                        c.battery.charge_limit_pct = if pct == 0 { 0 } else { pct.clamp(40, 100) };
+                        if let Some(fo) = full_once {
+                            c.battery.full_charge_once = fo;
+                        }
+                        if c.battery.full_charge_once {
+                            100
+                        } else {
+                            c.battery.charge_limit_pct
+                        }
+                    };
+                    self.hub.save_cfg();
+                    let applied = sysfs::write_charge_limit(eff_lim)?;
+                    let fo = self.hub.ally_cfg.lock().battery.full_charge_once;
+                    Ok(json!({ "charge_limit_pct": applied, "full_charge_once": fo }))
+                }
+                "tuning.set_gpu_clock" => {
+                    let manual = params
+                        .get("manual")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let mhz = params
+                        .get("mhz")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1800) as u32;
+                    let res = sysfs::write_gpu_clock(manual, mhz)?;
+                    {
+                        let mut c = self.hub.ally_cfg.lock();
+                        c.gpu_clock.manual = manual;
+                        c.gpu_clock.mhz = mhz.clamp(800, 2700);
+                    }
+                    self.hub.save_cfg();
+                    Ok(json!({ "manual": manual, "mhz": mhz, "applied": res }))
+                }
+                "tuning.set_cpu_scheduler" => {
+                    let sched = params
+                        .get("scheduler")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("default");
+                    let applied = sysfs::set_cpu_scheduler(sched)?;
+                    self.hub.ally_cfg.lock().cpu_scheduler = applied.clone();
+                    self.hub.save_cfg();
+                    Ok(json!({ "cpu_scheduler": applied }))
+                }
+                "tuning.set_firmware_options" => {
+                    let mut notes = Vec::new();
+                    if let Some(v) = params.get("mcu_powersave").and_then(|x| x.as_bool()) {
+                        self.hub.ally_cfg.lock().aura.mcu_powersave = v;
+                        if let Err(e) = sysfs::write_asus_bool("mcu_powersave", v) {
+                            notes.push(e);
+                        }
+                    }
+                    if let Some(v) = params.get("boot_sound").and_then(|x| x.as_bool()) {
+                        self.hub.ally_cfg.lock().aura.boot_sound = v;
+                        if let Err(e) = sysfs::write_asus_bool("boot_sound", v) {
+                            notes.push(e);
+                        }
+                    }
+                    if let Some(v) = params.get("panel_overdrive").and_then(|x| x.as_bool()) {
+                        self.hub.ally_cfg.lock().display.panel_overdrive = v;
+                        if let Err(e) = sysfs::write_asus_bool("panel_od", v) {
+                            notes.push(e);
+                        }
+                    }
+                    self.hub.save_cfg();
+                    let c = self.hub.ally_cfg.lock().clone();
+                    Ok(json!({
+                        "mcu_powersave": c.aura.mcu_powersave,
+                        "boot_sound": c.aura.boot_sound,
+                        "panel_overdrive": c.display.panel_overdrive,
+                        "notes": notes,
+                    }))
+                }
+                "tuning.set_auto_power_switch" => {
+                    let (auto_sw, ac_m, bat_m) = {
+                        let mut c = self.hub.ally_cfg.lock();
+                        if let Some(v) = params.get("enabled").and_then(|x| x.as_bool()) {
+                            c.auto_switch_power = v;
+                        }
+                        if let Some(s) = params.get("ac_mode").and_then(|x| x.as_str()) {
+                            c.ac_mode = normalize_mode_key(s);
+                        }
+                        if let Some(s) = params.get("battery_mode").and_then(|x| x.as_str()) {
+                            c.battery_mode = normalize_mode_key(s);
+                        }
+                        (c.auto_switch_power, c.ac_mode.clone(), c.battery_mode.clone())
+                    };
+                    self.hub.save_cfg();
+                    Ok(json!({
+                        "auto_switch_power": auto_sw,
+                        "ac_mode": ac_m,
+                        "battery_mode": bat_m,
+                    }))
                 }
                 "tuning.apply_offgrid_tier" => {
                     let tier = params
@@ -553,19 +934,501 @@ pub fn register_linux_handheld_modules(
     }
 
     // ------------------------------------------------------------------
-    // 3. PeripheralsModule (read-only controllers + PipeWire/ALSA discovery)
+    // 3. SurfacesModule (exclusive thumbstick Aura RGB on joystick_rings)
+    // ------------------------------------------------------------------
+    fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> [u8; 3] {
+        let h = h_deg.rem_euclid(360.0) / 60.0;
+        let c = v * s;
+        let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+        let m = v - c;
+        let (r1, g1, b1) = match h as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        [
+            ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ]
+    }
+
+    fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+        let k = t.clamp(0.0, 1.0);
+        [
+            (a[0] as f32 + (b[0] as f32 - a[0] as f32) * k).round() as u8,
+            (a[1] as f32 + (b[1] as f32 - a[1] as f32) * k).round() as u8,
+            (a[2] as f32 + (b[2] as f32 - a[2] as f32) * k).round() as u8,
+        ]
+    }
+
+    struct SurfacesLease {
+        stop: Arc<AtomicBool>,
+        worker: Option<JoinHandle<()>>,
+    }
+
+    struct AllySurfacesModule {
+        hub: Arc<HandheldHub>,
+        running: AtomicBool,
+        role: Mutex<SlotRole>,
+        lease: Mutex<Option<SurfacesLease>>,
+    }
+
+    impl AllySurfacesModule {
+        fn release_lease(&self) {
+            if let Some(mut l) = self.lease.lock().take() {
+                l.stop.store(true, Ordering::SeqCst);
+                if let Some(h) = l.worker.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+
+        fn apply_aura_now(&self) -> Result<(), String> {
+            self.release_lease();
+            if *self.role.lock() != SlotRole::Active || !self.running.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            if !sysfs::detect_external_owners().is_empty() || !sysfs::has_joystick_rgb() {
+                return Ok(());
+            }
+            let aura = self.hub.ally_cfg.lock().aura.clone();
+            let mode_l = aura.mode.to_ascii_lowercase();
+            match mode_l.as_str() {
+                "off" => {
+                    let _ = sysfs::write_joystick_rgb(0, [[0, 0, 0]; 4], Some(aura.sleep_animation));
+                    return Ok(());
+                }
+                "static" => {
+                    let _ = sysfs::write_joystick_rgb(
+                        aura.brightness_pct,
+                        [aura.color1; 4],
+                        Some(aura.sleep_animation),
+                    );
+                    return Ok(());
+                }
+                _ => {}
+            }
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop);
+            let hub = Arc::clone(&self.hub);
+            let worker = std::thread::Builder::new()
+                .name("hrpc-ally-rgb".into())
+                .spawn(move || {
+                    let t0 = Instant::now();
+                    while !stop_bg.load(Ordering::Relaxed) {
+                        let a = hub.ally_cfg.lock().aura.clone();
+                        let speed_mult = match a.speed.to_ascii_lowercase().as_str() {
+                            "fast" => 2.2f32,
+                            "medium" => 1.35,
+                            _ => 0.75,
+                        };
+                        let t = t0.elapsed().as_secs_f32() * speed_mult;
+                        let (eff_bright, zones) = match a.mode.to_ascii_lowercase().as_str() {
+                            "breathe" => {
+                                let wave = 0.5 + 0.5 * (t * 1.4).sin();
+                                let col = lerp_rgb(a.color1, a.color2, wave);
+                                let br = ((a.brightness_pct as f32) * (0.28 + 0.72 * wave)).round() as u8;
+                                (br, [col; 4])
+                            }
+                            "colorcycle" => {
+                                let c = hsv_to_rgb(t * 48.0, 1.0, 1.0);
+                                (a.brightness_pct, [c; 4])
+                            }
+                            "rainbow" => {
+                                let base = t * 55.0;
+                                (
+                                    a.brightness_pct,
+                                    [
+                                        hsv_to_rgb(base, 1.0, 1.0),
+                                        hsv_to_rgb(base + 90.0, 1.0, 1.0),
+                                        hsv_to_rgb(base + 180.0, 1.0, 1.0),
+                                        hsv_to_rgb(base + 270.0, 1.0, 1.0),
+                                    ],
+                                )
+                            }
+                            "strobe" => {
+                                let on = (t * 4.0).fract() < 0.22;
+                                (if on { a.brightness_pct } else { 0 }, [a.color1; 4])
+                            }
+                            _ => (a.brightness_pct, [a.color1; 4]),
+                        };
+                        let _ = sysfs::write_joystick_rgb(eff_bright, zones, Some(a.sleep_animation));
+                        std::thread::sleep(Duration::from_millis(66));
+                    }
+                })
+                .map_err(|e| format!("spawn ally rgb: {e}"))?;
+
+            *self.lease.lock() = Some(SurfacesLease {
+                stop,
+                worker: Some(worker),
+            });
+            Ok(())
+        }
+    }
+
+    impl HrpcModule for AllySurfacesModule {
+        fn descriptor(&self) -> ModuleDescriptor {
+            ModuleDescriptor {
+                id: "surfaces".into(),
+                name: "Thumbstick Aura RGB".into(),
+                category: "Lighting / Displays".into(),
+                version: "0.2.0".into(),
+                description: "Linux LED controller for handheld thumbstick RGB rings (Static, Breathe, ColorCycle, Rainbow, Strobe, Off) with exclusive slot lease handoff.".into(),
+                exclusive_hardware: true,
+            }
+        }
+        fn capabilities(&self) -> Vec<String> {
+            if sysfs::has_joystick_rgb() {
+                vec!["aura_rgb".into()]
+            } else {
+                Vec::new()
+            }
+        }
+        fn state(&self) -> ModuleState {
+            if !self.running.load(Ordering::Relaxed) {
+                ModuleState::Stopped
+            } else if *self.role.lock() == SlotRole::Active {
+                ModuleState::Active
+            } else {
+                ModuleState::Standby
+            }
+        }
+        fn start(&self, role: SlotRole) -> Result<(), String> {
+            *self.role.lock() = role;
+            self.running.store(true, Ordering::Relaxed);
+            if role == SlotRole::Active {
+                self.apply_aura_now()
+            } else {
+                self.release_lease();
+                Ok(())
+            }
+        }
+        fn stop(&self) -> Result<(), String> {
+            self.running.store(false, Ordering::Relaxed);
+            self.release_lease();
+            Ok(())
+        }
+        fn acquire_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Active;
+            self.apply_aura_now()
+        }
+        fn yield_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Standby;
+            self.release_lease();
+            Ok(())
+        }
+        fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "surfaces.status" => Ok(self.hub.surfaces_status_json()),
+                "surfaces.set_aura" | "surfaces.set_rgb" => {
+                    {
+                        let mut c = self.hub.ally_cfg.lock();
+                        if let Some(m) = params.get("mode").and_then(|v| v.as_str()) {
+                            c.aura.mode = m.trim().to_string();
+                        }
+                        if let Some(s) = params.get("speed").and_then(|v| v.as_str()) {
+                            c.aura.speed = s.trim().to_string();
+                        }
+                        if let Some(br) = params
+                            .get("brightness_pct")
+                            .and_then(|v| v.as_u64())
+                        {
+                            c.aura.brightness_pct = br.min(100) as u8;
+                        } else if let Some(lv) = params.get("brightness").and_then(|v| v.as_u64()) {
+                            c.aura.brightness_pct = if lv <= 3 {
+                                match lv {
+                                    0 => 0,
+                                    1 => 33,
+                                    2 => 67,
+                                    _ => 100,
+                                }
+                            } else {
+                                lv.min(100) as u8
+                            };
+                        }
+                        let col_val = params.get("color1").or_else(|| params.get("color"));
+                        if let Some(arr) = col_val.and_then(|v| v.as_array())
+                            && arr.len() >= 3
+                        {
+                            c.aura.color1 = [
+                                arr[0].as_u64().unwrap_or(56).min(255) as u8,
+                                arr[1].as_u64().unwrap_or(189).min(255) as u8,
+                                arr[2].as_u64().unwrap_or(248).min(255) as u8,
+                            ];
+                        }
+                        if let Some(arr) = params.get("color2").and_then(|v| v.as_array())
+                            && arr.len() >= 3
+                        {
+                            c.aura.color2 = [
+                                arr[0].as_u64().unwrap_or(139).min(255) as u8,
+                                arr[1].as_u64().unwrap_or(92).min(255) as u8,
+                                arr[2].as_u64().unwrap_or(246).min(255) as u8,
+                            ];
+                        }
+                        if let Some(sa) = params.get("sleep_animation").and_then(|v| v.as_bool()) {
+                            c.aura.sleep_animation = sa;
+                        }
+                    }
+                    self.hub.save_cfg();
+                    self.apply_aura_now()?;
+                    Ok(self.hub.surfaces_status_json())
+                }
+                "surfaces.aura_test" => {
+                    self.apply_aura_now()?;
+                    Ok(json!({ "ok": true, "aura_detected": sysfs::has_joystick_rgb() }))
+                }
+                _ => Err(format!("unknown method '{method}'")),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 4. AvModule (exclusive HDMI/Dock Auto-Desktop watcher + Hz/VRR/session)
+    // ------------------------------------------------------------------
+    struct AvLease {
+        stop: Arc<AtomicBool>,
+        watcher: Option<JoinHandle<()>>,
+    }
+
+    struct AllyAvModule {
+        hub: Arc<HandheldHub>,
+        running: AtomicBool,
+        role: Mutex<SlotRole>,
+        lease: Mutex<Option<AvLease>>,
+        dock_connected: Arc<AtomicBool>,
+        dock_outputs: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AllyAvModule {
+        fn release_lease(&self) {
+            if let Some(mut l) = self.lease.lock().take() {
+                l.stop.store(true, Ordering::SeqCst);
+                if let Some(h) = l.watcher.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+
+        fn start_dock_watcher(&self) -> Result<(), String> {
+            self.release_lease();
+            let (init_conn, init_outs) = sysfs::is_external_display_connected();
+            self.dock_connected.store(init_conn, Ordering::Relaxed);
+            *self.dock_outputs.lock() = init_outs;
+
+            if *self.role.lock() != SlotRole::Active || !self.running.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop);
+            let hub = Arc::clone(&self.hub);
+            let dock_conn_ref = Arc::clone(&self.dock_connected);
+            let dock_outs_ref = Arc::clone(&self.dock_outputs);
+            let state_file = hrpc_hal::runtime_dir().join("hrpc-dock-state");
+
+            let watcher = std::thread::Builder::new()
+                .name("hrpc-ally-dock".into())
+                .spawn(move || {
+                    let mut prev_state = std::fs::read_to_string(&state_file)
+                        .ok()
+                        .map(|s| s.trim() == "docked");
+                    let mut first_tick = true;
+
+                    while !stop_bg.load(Ordering::Relaxed) {
+                        let (conn, outs) = sysfs::is_external_display_connected();
+                        dock_conn_ref.store(conn, Ordering::Relaxed);
+                        *dock_outs_ref.lock() = outs;
+
+                        let dock_cfg = hub.ally_cfg.lock().dock_desktop.clone();
+                        if dock_cfg.enabled && sysfs::detect_external_owners().is_empty() {
+                            let changed = prev_state != Some(conn);
+                            if (first_tick && conn && dock_cfg.switch_on_cold_boot) || (!first_tick && changed) {
+                                // Debounce before acting on hotplug.
+                                std::thread::sleep(Duration::from_millis(dock_cfg.debounce_ms.clamp(200, 10_000)));
+                                let (conn2, _) = sysfs::is_external_display_connected();
+                                if conn2 == conn {
+                                    let _ = std::fs::write(&state_file, if conn2 { "docked\n" } else { "undocked\n" });
+                                    prev_state = Some(conn2);
+                                    if conn2 && sysfs::is_gamescope_session() {
+                                        let _ = sysfs::switch_session_to_desktop(&dock_cfg.desktop_session);
+                                    } else if !conn2
+                                        && dock_cfg.return_to_gamemode_on_undock
+                                        && !sysfs::is_gamescope_session()
+                                    {
+                                        let _ = sysfs::switch_session_to_gamemode();
+                                    }
+                                }
+                            } else if prev_state.is_none() {
+                                let _ = std::fs::write(&state_file, if conn { "docked\n" } else { "undocked\n" });
+                                prev_state = Some(conn);
+                            }
+                        }
+                        first_tick = false;
+                        for _ in 0..8 {
+                            if stop_bg.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(250));
+                        }
+                    }
+                })
+                .map_err(|e| format!("spawn ally dock watcher: {e}"))?;
+
+            *self.lease.lock() = Some(AvLease {
+                stop,
+                watcher: Some(watcher),
+            });
+            Ok(())
+        }
+    }
+
+    impl HrpcModule for AllyAvModule {
+        fn descriptor(&self) -> ModuleDescriptor {
+            ModuleDescriptor {
+                id: "av".into(),
+                name: "Display, VRR & Dock Watcher".into(),
+                category: "AV / Display".into(),
+                version: "0.2.0".into(),
+                description: "kscreen-doctor refresh/VRR controls, HDMI/USB-C dock auto-desktop watcher, and SteamOS session switching.".into(),
+                exclusive_hardware: true,
+            }
+        }
+        fn capabilities(&self) -> Vec<String> {
+            vec![
+                "display_hz".into(),
+                "display_vrr".into(),
+                "dock_desktop_watcher".into(),
+                "session_switch".into(),
+            ]
+        }
+        fn state(&self) -> ModuleState {
+            if !self.running.load(Ordering::Relaxed) {
+                ModuleState::Stopped
+            } else if *self.role.lock() == SlotRole::Active {
+                ModuleState::Active
+            } else {
+                ModuleState::Standby
+            }
+        }
+        fn start(&self, role: SlotRole) -> Result<(), String> {
+            *self.role.lock() = role;
+            self.running.store(true, Ordering::Relaxed);
+            self.start_dock_watcher()
+        }
+        fn stop(&self) -> Result<(), String> {
+            self.running.store(false, Ordering::Relaxed);
+            self.release_lease();
+            Ok(())
+        }
+        fn acquire_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Active;
+            self.start_dock_watcher()
+        }
+        fn yield_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Standby;
+            self.release_lease();
+            Ok(())
+        }
+        fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "av.status" | "av.dock_status" => {
+                    let conn = self.dock_connected.load(Ordering::Relaxed);
+                    let outs = self.dock_outputs.lock().clone();
+                    Ok(self.hub.av_status_json(conn, &outs))
+                }
+                "av.toggle_hz" => {
+                    let disp = sysfs::read_primary_display()
+                        .ok_or_else(|| "no display detected via kscreen-doctor".to_string())?;
+                    let target_hz = if disp.current_hz >= disp.max_hz.max(90) {
+                        60
+                    } else {
+                        disp.max_hz.max(120)
+                    };
+                    let applied = sysfs::set_display_hz(&disp.output, disp.width, disp.height, target_hz)?;
+                    self.hub.ally_cfg.lock().display.target_hz = target_hz;
+                    self.hub.save_cfg();
+                    Ok(json!({ "applied": applied, "target_hz": target_hz }))
+                }
+                "av.set_hz" => {
+                    let hz = params
+                        .get("hz")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| "missing 'hz'".to_string())? as u32;
+                    let disp = sysfs::read_primary_display()
+                        .ok_or_else(|| "no display detected via kscreen-doctor".to_string())?;
+                    let applied = sysfs::set_display_hz(&disp.output, disp.width, disp.height, hz)?;
+                    self.hub.ally_cfg.lock().display.target_hz = hz;
+                    self.hub.save_cfg();
+                    Ok(json!({ "applied": applied, "target_hz": hz }))
+                }
+                "av.set_vrr" => {
+                    let mode = params
+                        .get("mode")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("automatic");
+                    let disp = sysfs::read_primary_display()
+                        .ok_or_else(|| "no display detected via kscreen-doctor".to_string())?;
+                    let applied = sysfs::set_display_vrr(&disp.output, mode)?;
+                    self.hub.ally_cfg.lock().display.vrr_mode = applied.clone();
+                    self.hub.save_cfg();
+                    Ok(json!({ "vrr_mode": applied }))
+                }
+                "av.set_dock_config" => {
+                    {
+                        let mut c = self.hub.ally_cfg.lock();
+                        if let Some(v) = params.get("enabled").and_then(|x| x.as_bool()) {
+                            c.dock_desktop.enabled = v;
+                        }
+                        if let Some(v) = params.get("switch_on_cold_boot").and_then(|x| x.as_bool()) {
+                            c.dock_desktop.switch_on_cold_boot = v;
+                        }
+                        if let Some(v) = params.get("return_to_gamemode_on_undock").and_then(|x| x.as_bool()) {
+                            c.dock_desktop.return_to_gamemode_on_undock = v;
+                        }
+                        if let Some(v) = params.get("desktop_session").and_then(|x| x.as_str()) {
+                            c.dock_desktop.desktop_session = v.trim().to_string();
+                        }
+                    }
+                    self.hub.save_cfg();
+                    let conn = self.dock_connected.load(Ordering::Relaxed);
+                    let outs = self.dock_outputs.lock().clone();
+                    Ok(self.hub.av_status_json(conn, &outs))
+                }
+                "av.switch_to_desktop" => {
+                    let sess = self.hub.ally_cfg.lock().dock_desktop.desktop_session.clone();
+                    let msg = sysfs::switch_session_to_desktop(&sess)?;
+                    Ok(json!({ "ok": true, "message": msg }))
+                }
+                "av.switch_to_gamemode" => {
+                    let msg = sysfs::switch_session_to_gamemode()?;
+                    Ok(json!({ "ok": true, "message": msg }))
+                }
+                _ => Err(format!("unknown method '{method}'")),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 5. PeripheralsModule (controllers + PipeWire/ALSA + Bluetooth disconnect)
     // ------------------------------------------------------------------
     struct AllyPeripheralsModule {
         running: AtomicBool,
         role: Mutex<SlotRole>,
         controllers: Mutex<Vec<sysfs::InputControllerInfo>>,
         audio: Mutex<Vec<hrpc_hal::AudioDevice>>,
+        bt_devices: Mutex<Vec<(String, String)>>,
     }
 
     impl AllyPeripheralsModule {
         fn refresh(&self) {
             *self.controllers.lock() = sysfs::list_input_controllers();
             *self.audio.lock() = hrpc_hal::list_audio_devices();
+            *self.bt_devices.lock() = sysfs::list_bluetooth_connected();
         }
 
         fn status_json(&self) -> Value {
@@ -592,12 +1455,19 @@ pub fn register_linux_handheld_modules(
                 .collect();
             let bt = devices.iter().filter(|d| d["transport"] == "BT").count();
             let usb = devices.iter().filter(|d| d["transport"] == "USB").count();
+            let bt_list: Vec<Value> = self
+                .bt_devices
+                .lock()
+                .iter()
+                .map(|(mac, name)| json!({ "mac": mac, "name": name }))
+                .collect();
             let audio_count = self.audio.lock().len();
             json!({
                 "total": devices.len(),
                 "bt": bt,
                 "usb": usb,
                 "devices": devices,
+                "bluetooth_connected": bt_list,
                 "audio_devices_count": audio_count,
                 "read_only": true,
             })
@@ -630,13 +1500,17 @@ pub fn register_linux_handheld_modules(
                 id: "peripherals".into(),
                 name: "Controllers & Audio Devices".into(),
                 category: "Audio / Controller".into(),
-                version: "0.1.0".into(),
-                description: "Read-only Linux controller roster (/proc/bus/input/devices) and PipeWire/ALSA audio device discovery (safe alongside InputPlumber/hhd).".into(),
+                version: "0.2.0".into(),
+                description: "Read-only Linux controller roster, PipeWire/ALSA audio device discovery, and Bluetooth disconnect control.".into(),
                 exclusive_hardware: false,
             }
         }
         fn capabilities(&self) -> Vec<String> {
-            vec!["audio_devices".into(), "controller_roster".into()]
+            vec![
+                "audio_devices".into(),
+                "controller_roster".into(),
+                "bluetooth_control".into(),
+            ]
         }
         fn state(&self) -> ModuleState {
             if !self.running.load(Ordering::Relaxed) {
@@ -665,7 +1539,7 @@ pub fn register_linux_handheld_modules(
             *self.role.lock() = SlotRole::Standby;
             Ok(())
         }
-        fn handle_rpc(&self, method: &str, _params: Value) -> Result<Value, String> {
+        fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
             match method {
                 "peripherals.status" => Ok(self.status_json()),
                 "peripherals.refresh" => {
@@ -676,13 +1550,34 @@ pub fn register_linux_handheld_modules(
                     self.refresh();
                     Ok(self.audio_json())
                 }
+                "peripherals.disconnect_bt" => {
+                    let mac = params
+                        .get("mac")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| "missing 'mac'".to_string())?;
+                    let msg = sysfs::disconnect_bluetooth(mac)?;
+                    self.refresh();
+                    Ok(json!({ "ok": true, "message": msg }))
+                }
+                "peripherals.disconnect_all" => {
+                    let list = sysfs::list_bluetooth_connected();
+                    let mut notes = Vec::new();
+                    for (mac, name) in list {
+                        match sysfs::disconnect_bluetooth(&mac) {
+                            Ok(_) => notes.push(format!("disconnected {name} ({mac})")),
+                            Err(e) => notes.push(format!("{name}: {e}")),
+                        }
+                    }
+                    self.refresh();
+                    Ok(json!({ "ok": true, "notes": notes }))
+                }
                 _ => Err(format!("unknown method '{method}'")),
             }
         }
     }
 
     // ------------------------------------------------------------------
-    // 4. OpsModule (save-sync safety policy & sandbox visibility checks)
+    // 6. OpsModule (save-sync safety policy, sandbox checks & Decky snapshot)
     // ------------------------------------------------------------------
     struct AllyOpsModule {
         hub: Arc<HandheldHub>,
@@ -696,8 +1591,8 @@ pub fn register_linux_handheld_modules(
                 id: "ops".into(),
                 name: "Handheld Ops & Save Safety".into(),
                 category: "System / Safety".into(),
-                version: "0.1.0".into(),
-                description: "Client-only library policy audit, Flatpak/Steam Pressure-Vessel symlink safety checks, and FreeDesktop Trash helper.".into(),
+                version: "0.2.0".into(),
+                description: "Client-only library policy audit, Flatpak/Steam Pressure-Vessel symlink safety checks, FreeDesktop Trash helper, and Decky QAM state.".into(),
                 exclusive_hardware: false,
             }
         }
@@ -706,6 +1601,7 @@ pub fn register_linux_handheld_modules(
                 "save_sandbox_check".into(),
                 "library_policy_audit".into(),
                 "trash_delete".into(),
+                "decky_bridge".into(),
             ]
         }
         fn state(&self) -> ModuleState {
@@ -789,6 +1685,20 @@ pub fn register_linux_handheld_modules(
                     );
                     Ok(serde_json::to_value(res).unwrap_or(Value::Null))
                 }
+                "ops.decky_state" => {
+                    let (conn, outs) = sysfs::is_external_display_connected();
+                    Ok(json!({
+                        "ok": true,
+                        "telemetry": self.hub.snapshot_json(),
+                        "tuning": self.hub.tuning_status_json(),
+                        "surfaces": self.hub.surfaces_status_json(),
+                        "av": self.hub.av_status_json(conn, &outs),
+                        "bt_devices": sysfs::list_bluetooth_connected()
+                            .into_iter()
+                            .map(|(mac, name)| json!({ "mac": mac, "name": name }))
+                            .collect::<Vec<_>>(),
+                    }))
+                }
                 _ => Err(format!("unknown method '{method}'")),
             }
         }
@@ -813,11 +1723,32 @@ pub fn register_linux_handheld_modules(
         cfg.tuning.enabled,
     );
     mgr.register(
+        Arc::new(AllySurfacesModule {
+            hub: Arc::clone(&hub),
+            running: AtomicBool::new(false),
+            role: Mutex::new(SlotRole::Standby),
+            lease: Mutex::new(None),
+        }),
+        true,
+    );
+    mgr.register(
+        Arc::new(AllyAvModule {
+            hub: Arc::clone(&hub),
+            running: AtomicBool::new(false),
+            role: Mutex::new(SlotRole::Standby),
+            lease: Mutex::new(None),
+            dock_connected: Arc::new(AtomicBool::new(false)),
+            dock_outputs: Arc::new(Mutex::new(Vec::new())),
+        }),
+        true,
+    );
+    mgr.register(
         Arc::new(AllyPeripheralsModule {
             running: AtomicBool::new(false),
             role: Mutex::new(SlotRole::Standby),
             controllers: Mutex::new(Vec::new()),
             audio: Mutex::new(Vec::new()),
+            bt_devices: Mutex::new(Vec::new()),
         }),
         true,
     );

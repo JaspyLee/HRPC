@@ -790,33 +790,40 @@ impl SurfacesPanel {
                 });
             }
 
-            let style_labels: Vec<&str> = AURA_STYLES.iter().map(|(_, l)| *l).collect();
-            ui.horizontal(|ui| {
-                ui.label("Sync Style");
-                ui.space(8.0);
-                if ComboBox::new(&mut self.aura_style_idx, &style_labels)
-                    .width(200.0)
-                    .show(ui)
-                {
-                    changed = true;
-                }
-            });
+            let has_matrix = ctx.snap.has_capability("pixel_matrix");
+            if has_matrix {
+                let style_labels: Vec<&str> = AURA_STYLES.iter().map(|(_, l)| *l).collect();
+                ui.horizontal(|ui| {
+                    ui.label("Sync Style");
+                    ui.space(8.0);
+                    if ComboBox::new(&mut self.aura_style_idx, &style_labels)
+                        .width(200.0)
+                        .show(ui)
+                    {
+                        changed = true;
+                    }
+                });
+            }
 
             let sw = ctx.display.slider_width(ui.available_width());
             ui.label(&format!("Brightness: {:.0}%", self.aura_bright));
             changed |= ui
                 .add(Slider::new(&mut self.aura_bright, 0.0..=100.0).step(1.0).width(sw))
                 .released;
-            ui.label(&format!("Saturation: {:.0}%", self.aura_sat));
-            changed |= ui
-                .add(Slider::new(&mut self.aura_sat, 0.0..=100.0).step(1.0).width(sw))
-                .released;
-            changed |= ui
-                .toggle(&mut self.aura_hyper, "Hyper Saturation")
-                .changed();
-            changed |= ui
-                .toggle(&mut self.aura_wdl, "OS Dynamic Lighting")
-                .changed();
+            if has_matrix {
+                ui.label(&format!("Saturation: {:.0}%", self.aura_sat));
+                changed |= ui
+                    .add(Slider::new(&mut self.aura_sat, 0.0..=100.0).step(1.0).width(sw))
+                    .released;
+                changed |= ui
+                    .toggle(&mut self.aura_hyper, "Hyper Saturation")
+                    .changed();
+            }
+            if st.pointer("/aura/windows_dynamic_lighting").is_some() {
+                changed |= ui
+                    .toggle(&mut self.aura_wdl, "OS Dynamic Lighting")
+                    .changed();
+            }
 
             if ui.prominent_button("Test RGB Apply").clicked() {
                 ctx.client.call_rpc(
@@ -878,7 +885,7 @@ impl GlassPanel for SurfacesPanel {
     }
 
     fn fast_poll_method(&self, snap: &UiSnapshot) -> Option<&'static str> {
-        if snap.module_enabled("surfaces") {
+        if snap.module_enabled("surfaces") && snap.has_capability("pixel_matrix") {
             Some("surfaces.preview")
         } else {
             None
@@ -1005,8 +1012,10 @@ impl GlassPanel for SurfacesPanel {
             self.synced = true;
         }
 
+        let has_matrix = ctx.snap.has_capability("pixel_matrix");
+        let has_aura = ctx.snap.has_capability("aura_rgb");
         let cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 460.0, 2);
-        if cols >= 2 {
+        if has_matrix && has_aura && cols >= 2 {
             ui.grid(2, 10.0, |ui, col| {
                 if col == 0 {
                     self.render_matrix_card(ui, ctx, &st, &mat_modes);
@@ -1015,8 +1024,12 @@ impl GlassPanel for SurfacesPanel {
                 }
             });
         } else {
-            self.render_matrix_card(ui, ctx, &st, &mat_modes);
-            self.render_aura_card(ui, ctx, &st, &aura_modes);
+            if has_matrix {
+                self.render_matrix_card(ui, ctx, &st, &mat_modes);
+            }
+            if has_aura {
+                self.render_aura_card(ui, ctx, &st, &aura_modes);
+            }
         }
     }
 }

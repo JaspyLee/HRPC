@@ -3,9 +3,11 @@
 
 #![allow(dead_code)]
 
+use crate::config::FanCurve8;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BatterySnapshot {
@@ -56,9 +58,30 @@ pub struct TuningStateSnapshot {
     pub spl_bounds: Option<TdpBounds>,
     pub sppt_bounds: Option<TdpBounds>,
     pub fppt_bounds: Option<TdpBounds>,
+    pub cpu_boost: Option<bool>,
+    pub custom_fans_enabled: Option<bool>,
+    pub fan_curves_available: bool,
     pub charge_limit_pct: Option<u32>,
+    pub mcu_powersave: Option<bool>,
+    pub boot_sound: Option<bool>,
+    pub panel_overdrive: Option<bool>,
+    pub gpu_clock_range: Option<[u32; 4]>,
+    pub cpu_scheduler: String,
+    pub available_schedulers: Vec<String>,
     pub external_owners: Vec<String>,
+    pub system_handheld_services: Vec<String>,
     pub cooperating_mode: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisplayInfo {
+    pub output: String,
+    pub width: u32,
+    pub height: u32,
+    pub current_hz: u32,
+    pub max_hz: u32,
+    pub vrr_mode: String,
+    pub available_hz: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,7 +390,7 @@ pub fn read_sensors() -> HandheldSensorSnapshot {
     snap
 }
 
-pub fn detect_external_owners() -> Vec<String> {
+fn scan_handheld_daemons(include_system_services: bool) -> Vec<String> {
     let mut owners = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else {
         return owners;
@@ -385,10 +408,12 @@ pub fn detect_external_owners() -> Vec<String> {
         let lower = comm.to_ascii_lowercase();
         let label = if lower == "hhd" || lower.starts_with("hhd-") {
             Some("hhd")
-        } else if lower == "powerstation" {
-            Some("powerstation")
-        } else if lower.contains("g-helper-allyx") || lower == "g-helper-allyx" {
+        } else if lower.contains("g-helper-allyx") {
             Some("g-helper-allyx")
+        } else if include_system_services && lower == "powerstation" {
+            Some("powerstation")
+        } else if include_system_services && lower == "inputplumber" {
+            Some("inputplumber")
         } else {
             None
         };
@@ -400,6 +425,17 @@ pub fn detect_external_owners() -> Vec<String> {
     }
     owners.sort();
     owners
+}
+
+/// Returns conflicting user/daemon TDP & RGB managers (`hhd`, `g-helper-allyx`).
+/// Bazzite's stock `powerstation`/`inputplumber` stay informational so HRPC takes
+/// full ownership cleanly after `g-helper-allyx` is stopped.
+pub fn detect_external_owners() -> Vec<String> {
+    scan_handheld_daemons(false)
+}
+
+pub fn detect_system_handheld_services() -> Vec<String> {
+    scan_handheld_daemons(true)
 }
 
 fn armoury_attr_dir(name: &str) -> PathBuf {
@@ -459,7 +495,17 @@ pub fn read_tuning_state() -> TuningStateSnapshot {
         .and_then(|b| read_u64(&b.join("charge_control_end_threshold")))
         .map(|v| v as u32);
 
+    let cpu_boost = read_cpu_boost();
+    let custom_fans_enabled = read_custom_fans_enabled();
+    let fan_curves_available = find_fan_curve_hwmon().is_some();
+    let mcu_powersave = read_asus_bool("mcu_powersave");
+    let boot_sound = read_asus_bool("boot_sound");
+    let panel_overdrive = read_asus_bool("panel_od");
+    let gpu_clock_range = read_gpu_clock_range().map(|(a, b, c, d)| [a, b, c, d]);
+    let (cpu_scheduler, available_schedulers) = read_cpu_scheduler();
+
     let external_owners = detect_external_owners();
+    let system_handheld_services = detect_system_handheld_services();
     let cooperating_mode = !external_owners.is_empty();
 
     TuningStateSnapshot {
@@ -474,9 +520,625 @@ pub fn read_tuning_state() -> TuningStateSnapshot {
         spl_bounds: spl_b,
         sppt_bounds: sppt_b,
         fppt_bounds: fppt_b,
+        cpu_boost,
+        custom_fans_enabled,
+        fan_curves_available,
         charge_limit_pct,
+        mcu_powersave,
+        boot_sound,
+        panel_overdrive,
+        gpu_clock_range,
+        cpu_scheduler,
+        available_schedulers,
         external_owners,
+        system_handheld_services,
         cooperating_mode,
+    }
+}
+
+pub fn read_cpu_boost() -> Option<bool> {
+    read_u64(Path::new("/sys/devices/system/cpu/cpufreq/boost")).map(|v| v != 0)
+}
+
+pub fn write_cpu_boost(enabled: bool) -> Result<(), String> {
+    let p = Path::new("/sys/devices/system/cpu/cpufreq/boost");
+    if !p.exists() {
+        return Err("cpufreq/boost sysfs node not present".into());
+    }
+    fs::write(p, if enabled { "1\n" } else { "0\n" })
+        .map_err(|e| format!("write cpufreq/boost: {e}"))
+}
+
+pub fn read_asus_bool(attr: &str) -> Option<bool> {
+    let armoury = armoury_attr_dir(attr).join("current_value");
+    if let Some(v) = read_u64(&armoury) {
+        return Some(v != 0);
+    }
+    read_u64(&legacy_wmi_attr(attr)).map(|v| v != 0)
+}
+
+pub fn write_asus_bool(attr: &str, enabled: bool) -> Result<(), String> {
+    let val = if enabled { "1\n" } else { "0\n" };
+    let armoury = armoury_attr_dir(attr).join("current_value");
+    if armoury.exists() && fs::write(&armoury, val).is_ok() {
+        return Ok(());
+    }
+    let legacy = legacy_wmi_attr(attr);
+    if !legacy.exists() {
+        return Err(format!("ASUS attribute '{attr}' not present"));
+    }
+    fs::write(&legacy, val).map_err(|e| format!("write {attr}: {e}"))
+}
+
+pub fn find_fan_curve_hwmon() -> Option<PathBuf> {
+    find_hwmon_by_names(&["asus_custom_fan_curve"])
+}
+
+pub fn read_custom_fans_enabled() -> Option<bool> {
+    let dir = find_fan_curve_hwmon()?;
+    let p1 = read_u64(&dir.join("pwm1_enable"));
+    let p2 = read_u64(&dir.join("pwm2_enable"));
+    Some(p1 == Some(1) || p2 == Some(1))
+}
+
+pub fn pct_to_pwm_u8(pct: u8) -> u8 {
+    (((pct.min(100) as f32) * 2.55).round() as u32).min(255) as u8
+}
+
+pub fn write_fan_curve(fan_idx: u8, curve: &FanCurve8, enable: bool) -> Result<(), String> {
+    if fan_idx != 1 && fan_idx != 2 {
+        return Err("fan_idx must be 1 or 2".into());
+    }
+    let dir = find_fan_curve_hwmon()
+        .ok_or_else(|| "asus_custom_fan_curve hwmon not found".to_string())?;
+    let mut prev_temp = 0u8;
+    for i in 0..8 {
+        let pt = i + 1;
+        let t = curve.temps[i].clamp(prev_temp, 110);
+        prev_temp = t;
+        let pwm = pct_to_pwm_u8(curve.speeds[i]);
+        let tp = dir.join(format!("pwm{fan_idx}_auto_point{pt}_temp"));
+        let sp = dir.join(format!("pwm{fan_idx}_auto_point{pt}_pwm"));
+        fs::write(&tp, format!("{t}\n"))
+            .map_err(|e| format!("write {}: {e}", tp.display()))?;
+        fs::write(&sp, format!("{pwm}\n"))
+            .map_err(|e| format!("write {}: {e}", sp.display()))?;
+    }
+    let en_path = dir.join(format!("pwm{fan_idx}_enable"));
+    fs::write(&en_path, if enable { "1\n" } else { "2\n" })
+        .map_err(|e| format!("write {}: {e}", en_path.display()))
+}
+
+pub fn restore_factory_fans() -> Result<(), String> {
+    let dir = find_fan_curve_hwmon()
+        .ok_or_else(|| "asus_custom_fan_curve hwmon not found".to_string())?;
+    for fan_idx in [1u8, 2u8] {
+        let en_path = dir.join(format!("pwm{fan_idx}_enable"));
+        if en_path.exists() {
+            fs::write(&en_path, "2\n")
+                .map_err(|e| format!("restore {}: {e}", en_path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn parse_od_sclk_range(raw: &str) -> Option<(u32, u32, u32, u32)> {
+    let mut cur_min = None;
+    let mut cur_max = None;
+    let mut range_min = None;
+    let mut range_max = None;
+    let mut section = "";
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with("OD_SCLK:") {
+            section = "sclk";
+            continue;
+        }
+        if t.starts_with("OD_RANGE:") {
+            section = "range";
+            continue;
+        }
+        let parse_mhz = |s: &str| -> Option<u32> {
+            let digits: String = s
+                .trim_end_matches(|c: char| !c.is_ascii_digit())
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            digits.parse::<u32>().ok()
+        };
+        if section == "sclk" {
+            if let Some(rest) = t.strip_prefix("0:") {
+                cur_min = parse_mhz(rest);
+            } else if let Some(rest) = t.strip_prefix("1:") {
+                cur_max = parse_mhz(rest);
+            }
+        } else if section == "range"
+            && let Some(rest) = t.strip_prefix("SCLK:")
+        {
+            let toks: Vec<&str> = rest.split_whitespace().collect();
+            if toks.len() >= 2 {
+                range_min = parse_mhz(toks[0]);
+                range_max = parse_mhz(toks[1]);
+            }
+        }
+    }
+
+    Some((cur_min?, cur_max?, range_min?, range_max?))
+}
+
+pub fn read_gpu_clock_range() -> Option<(u32, u32, u32, u32)> {
+    let drm = find_drm_amdgpu_device()?;
+    let raw = fs::read_to_string(drm.join("pp_od_clk_voltage")).ok()?;
+    parse_od_sclk_range(&raw)
+}
+
+pub fn write_gpu_clock(manual: bool, mhz: u32) -> Result<String, String> {
+    let drm = find_drm_amdgpu_device()
+        .ok_or_else(|| "amdgpu DRM device not found".to_string())?;
+    let level_path = drm.join("power_dpm_force_performance_level");
+    let od_path = drm.join("pp_od_clk_voltage");
+    if !manual {
+        if od_path.exists() {
+            let _ = fs::write(&od_path, "r\n");
+            let _ = fs::write(&od_path, "c\n");
+        }
+        fs::write(&level_path, "auto\n")
+            .map_err(|e| format!("write power_dpm_force_performance_level=auto: {e}"))?;
+        return Ok("auto".into());
+    }
+    let (_, _, rmin, rmax) = read_gpu_clock_range().unwrap_or((800, 2700, 800, 2700));
+    let target = mhz.clamp(rmin, rmax);
+    fs::write(&level_path, "manual\n")
+        .map_err(|e| format!("write power_dpm_force_performance_level=manual: {e}"))?;
+    fs::write(&od_path, format!("s 0 {target}\n"))
+        .map_err(|e| format!("write od s0={target}: {e}"))?;
+    fs::write(&od_path, format!("s 1 {target}\n"))
+        .map_err(|e| format!("write od s1={target}: {e}"))?;
+    fs::write(&od_path, "c\n").map_err(|e| format!("commit od: {e}"))?;
+    Ok(format!("manual@{target}MHz"))
+}
+
+pub fn parse_scxctl_get(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() || t.to_ascii_lowercase().contains("no scx") {
+        return "default".into();
+    }
+    for tok in t.split_whitespace() {
+        let clean = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        if clean.starts_with("scx_") {
+            return clean.trim_start_matches("scx_").to_string();
+        }
+    }
+    if let Some((_, tail)) = t.split_once("running") {
+        let first = tail
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        if !first.is_empty() {
+            return first.to_string();
+        }
+    }
+    "default".into()
+}
+
+pub fn parse_scxctl_list(raw: &str) -> Vec<String> {
+    let Some(start) = raw.find('[') else {
+        return Vec::new();
+    };
+    let Some(end) = raw[start..].find(']') else {
+        return Vec::new();
+    };
+    raw[start + 1..start + end]
+        .split(',')
+        .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub fn read_cpu_scheduler() -> (String, Vec<String>) {
+    let current = Command::new("scxctl")
+        .arg("get")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_scxctl_get(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_else(|| "default".into());
+    let list = Command::new("scxctl")
+        .arg("list")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_scxctl_list(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    (current, list)
+}
+
+pub fn set_cpu_scheduler(sched: &str) -> Result<String, String> {
+    let s = sched.trim().to_ascii_lowercase();
+    if s.is_empty() || s == "default" || s == "none" || s == "stop" {
+        let out = Command::new("scxctl")
+            .arg("stop")
+            .output()
+            .map_err(|e| format!("scxctl stop: {e}"))?;
+        if out.status.success() {
+            return Ok("default".into());
+        }
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let clean = s.strip_prefix("scx_").unwrap_or(&s);
+    let out = Command::new("scxctl")
+        .args(["start", "--sched", clean])
+        .output()
+        .map_err(|e| format!("scxctl start: {e}"))?;
+    if out.status.success() {
+        Ok(clean.to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let msg = if err.is_empty() {
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        } else {
+            err
+        };
+        Err(format!("scxctl start --sched {clean}: {msg}"))
+    }
+}
+
+pub fn joystick_rgb_dir() -> PathBuf {
+    PathBuf::from("/sys/class/leds/ally:rgb:joystick_rings")
+}
+
+pub fn has_joystick_rgb() -> bool {
+    joystick_rgb_dir().join("multi_intensity").exists()
+}
+
+pub fn pack_rgb_u32(rgb: [u8; 3]) -> u32 {
+    ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[2] as u32)
+}
+
+pub fn write_joystick_rgb(
+    brightness_pct: u8,
+    zones_rgb: [[u8; 3]; 4],
+    sleep_anim: Option<bool>,
+) -> Result<(), String> {
+    let dir = joystick_rgb_dir();
+    if !dir.exists() {
+        return Err("ally:rgb:joystick_rings LED device not present".into());
+    }
+    let max_b = read_u64(&dir.join("max_brightness")).unwrap_or(255).min(255) as f32;
+    let b_val = ((brightness_pct.min(100) as f32 / 100.0) * max_b).round() as u32;
+    let packed = format!(
+        "{} {} {} {}\n",
+        pack_rgb_u32(zones_rgb[0]),
+        pack_rgb_u32(zones_rgb[1]),
+        pack_rgb_u32(zones_rgb[2]),
+        pack_rgb_u32(zones_rgb[3]),
+    );
+    fs::write(dir.join("multi_intensity"), packed)
+        .map_err(|e| format!("write multi_intensity: {e}"))?;
+    fs::write(dir.join("brightness"), format!("{b_val}\n"))
+        .map_err(|e| format!("write brightness: {e}"))?;
+    if let Some(sa) = sleep_anim {
+        let sa_path = dir.join("sleep_animation");
+        if sa_path.exists() {
+            let _ = fs::write(sa_path, if sa { "1\n" } else { "0\n" });
+        }
+    }
+    Ok(())
+}
+
+fn strip_ansi(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for ch in chars.by_ref() {
+                if ch.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub fn parse_kscreen_doctor_output(raw: &str) -> Option<DisplayInfo> {
+    let cleaned = strip_ansi(raw);
+    let mut outputs: Vec<DisplayInfo> = Vec::new();
+    let mut cur: Option<DisplayInfo> = None;
+
+    for line in cleaned.lines() {
+        let clean = line.trim();
+        if let Some(rest) = clean.strip_prefix("Output:") {
+            if let Some(prev) = cur.take() {
+                outputs.push(prev);
+            }
+            let toks: Vec<&str> = rest.split_whitespace().collect();
+            let name = toks.get(1).copied().unwrap_or("eDP-1").to_string();
+            cur = Some(DisplayInfo {
+                output: name,
+                width: 0,
+                height: 0,
+                current_hz: 0,
+                max_hz: 0,
+                vrr_mode: "never".into(),
+                available_hz: Vec::new(),
+            });
+            continue;
+        }
+        let Some(info) = cur.as_mut() else {
+            continue;
+        };
+        if let Some(rest) = clean.strip_prefix("Modes:") {
+            for tok in rest.split_whitespace() {
+                let Some((_, mode_part)) = tok.split_once(':') else {
+                    continue;
+                };
+                let is_current = mode_part.contains('*');
+                let stripped = mode_part.trim_end_matches(|c: char| c == '*' || c == '!');
+                let Some((res, hz_str)) = stripped.split_once('@') else {
+                    continue;
+                };
+                let Some((w_s, h_s)) = res.split_once('x') else {
+                    continue;
+                };
+                let (Ok(w), Ok(h), Ok(hz_f)) = (
+                    w_s.parse::<u32>(),
+                    h_s.parse::<u32>(),
+                    hz_str.parse::<f32>(),
+                ) else {
+                    continue;
+                };
+                let hz = hz_f.round() as u32;
+                if is_current {
+                    info.width = w;
+                    info.height = h;
+                    info.current_hz = hz;
+                }
+                if w == info.width && h == info.height || info.width == 0 {
+                    if !info.available_hz.contains(&hz) {
+                        info.available_hz.push(hz);
+                    }
+                    if hz > info.max_hz {
+                        info.max_hz = hz;
+                    }
+                }
+            }
+        } else if let Some(rest) = clean.strip_prefix("Vrr:") {
+            info.vrr_mode = rest.trim().to_ascii_lowercase();
+        }
+    }
+    if let Some(prev) = cur.take() {
+        outputs.push(prev);
+    }
+
+    // Recompute max_hz / available_hz for current resolution if Modes preceded current marker.
+    if let Some(mut chosen) = outputs
+        .iter()
+        .find(|o| o.output.starts_with("eDP"))
+        .cloned()
+        .or_else(|| outputs.into_iter().next())
+    {
+        chosen.available_hz.sort_unstable();
+        if chosen.max_hz == 0 {
+            chosen.max_hz = chosen.current_hz;
+        }
+        Some(chosen)
+    } else {
+        None
+    }
+}
+
+fn detect_wayland_display() -> Option<String> {
+    if let Some(wd) = std::env::var_os("WAYLAND_DISPLAY") {
+        let s = wd.to_string_lossy().into_owned();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    let rt = hrpc_hal::runtime_dir();
+    let mut entries: Vec<String> = fs::read_dir(&rt)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("wayland-") && !name.ends_with(".lock") {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    entries.sort();
+    entries.into_iter().next()
+}
+
+fn kscreen_doctor_cmd() -> Command {
+    let mut cmd = Command::new("kscreen-doctor");
+    if let Some(wd) = detect_wayland_display() {
+        cmd.env("WAYLAND_DISPLAY", wd);
+    }
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        cmd.env("XDG_RUNTIME_DIR", hrpc_hal::runtime_dir());
+    }
+    cmd
+}
+
+pub fn read_primary_display() -> Option<DisplayInfo> {
+    let out = kscreen_doctor_cmd().arg("-o").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_kscreen_doctor_output(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn set_display_hz(output: &str, width: u32, height: u32, hz: u32) -> Result<String, String> {
+    let arg = format!("output.{output}.mode.{width}x{height}@{hz}");
+    let out = kscreen_doctor_cmd()
+        .arg(&arg)
+        .output()
+        .map_err(|e| format!("kscreen-doctor: {e}"))?;
+    if out.status.success() {
+        Ok(format!("{width}x{height}@{hz}Hz"))
+    } else {
+        Err(format!(
+            "kscreen-doctor {arg}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+pub fn set_display_vrr(output: &str, vrr: &str) -> Result<String, String> {
+    let mode = match vrr.trim().to_ascii_lowercase().as_str() {
+        "always" => "always",
+        "never" | "off" => "never",
+        _ => "automatic",
+    };
+    let arg = format!("output.{output}.vrr.{mode}");
+    let out = kscreen_doctor_cmd()
+        .arg(&arg)
+        .output()
+        .map_err(|e| format!("kscreen-doctor: {e}"))?;
+    if out.status.success() {
+        Ok(mode.to_string())
+    } else {
+        Err(format!(
+            "kscreen-doctor {arg}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+pub fn is_external_display_connected() -> (bool, Vec<String>) {
+    let mut connected = Vec::new();
+    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+        return (false, connected);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.contains('-') || name.contains("eDP-") || name.contains("Writeback-") {
+            continue;
+        }
+        if let Some(st) = read_trimmed(&entry.path().join("status"))
+            && st.eq_ignore_ascii_case("connected")
+        {
+            connected.push(name);
+        }
+    }
+    connected.sort();
+    (!connected.is_empty(), connected)
+}
+
+pub fn is_gamescope_session() -> bool {
+    if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
+        || std::env::var_os("STEAM_GAMEPADUI").is_some()
+    {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if let Some(comm) = read_trimmed(&entry.path().join("comm")) {
+            let l = comm.to_ascii_lowercase();
+            if l == "gamescope-session" || l == "gamescope-wl" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn switch_session_to_desktop(session: &str) -> Result<String, String> {
+    let sess = if session.trim().is_empty() {
+        "plasma.desktop"
+    } else {
+        session.trim()
+    };
+    if let Ok(out) = Command::new("steamosctl")
+        .args(["switch-to-desktop-mode", sess])
+        .output()
+        && out.status.success()
+    {
+        return Ok(format!("switched to {sess} via steamosctl"));
+    }
+    let out = Command::new("steamos-session-select")
+        .arg("plasma")
+        .output()
+        .map_err(|e| format!("steamos-session-select: {e}"))?;
+    if out.status.success() {
+        Ok("switched to plasma via steamos-session-select".into())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn switch_session_to_gamemode() -> Result<String, String> {
+    if let Ok(out) = Command::new("steamosctl")
+        .arg("switch-to-game-mode")
+        .output()
+        && out.status.success()
+    {
+        return Ok("switched to gamescope via steamosctl".into());
+    }
+    let out = Command::new("steamos-session-select")
+        .arg("gamescope")
+        .output()
+        .map_err(|e| format!("steamos-session-select: {e}"))?;
+    if out.status.success() {
+        Ok("switched to gamescope via steamos-session-select".into())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn parse_bluetoothctl_devices(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let Some(rest) = line.trim().strip_prefix("Device ") else {
+            continue;
+        };
+        let Some((mac, name)) = rest.split_once(' ') else {
+            continue;
+        };
+        if mac.contains(':') && !name.trim().is_empty() {
+            out.push((mac.trim().to_string(), name.trim().to_string()));
+        }
+    }
+    out
+}
+
+pub fn list_bluetooth_connected() -> Vec<(String, String)> {
+    Command::new("bluetoothctl")
+        .args(["devices", "Connected"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_bluetoothctl_devices(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
+pub fn disconnect_bluetooth(mac: &str) -> Result<String, String> {
+    let clean = mac.trim();
+    if clean.is_empty() || !clean.contains(':') {
+        return Err("invalid bluetooth MAC address".into());
+    }
+    let out = Command::new("bluetoothctl")
+        .args(["disconnect", clean])
+        .output()
+        .map_err(|e| format!("bluetoothctl disconnect: {e}"))?;
+    if out.status.success() {
+        Ok(format!("disconnected {clean}"))
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
 }
 
@@ -555,6 +1217,68 @@ pub fn write_tdp(
         None => None,
     };
     Ok((out_spl, out_sppt, out_fppt))
+}
+
+/// Applies firmware PPT limits and, when `smu_unlock` is enabled and requested watts
+/// exceed firmware caps, attempts non-interactive `ryzenadj` SMU override without blocking.
+pub fn write_tdp_with_smu(
+    spl_w: Option<u32>,
+    sppt_w: Option<u32>,
+    fppt_w: Option<u32>,
+    smu_unlock: bool,
+) -> Result<(Option<u32>, Option<u32>, Option<u32>, Option<String>), String> {
+    let (a, b, c) = write_tdp(spl_w, sppt_w, fppt_w)?;
+    let exceeded = (spl_w.is_some() && spl_w != a)
+        || (sppt_w.is_some() && sppt_w != b)
+        || (fppt_w.is_some() && fppt_w != c);
+    if !smu_unlock || !exceeded {
+        return Ok((a, b, c, None));
+    }
+    let Some(ryzenadj) = ["/usr/bin/ryzenadj", "/usr/local/bin/ryzenadj"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+    else {
+        return Ok((a, b, c, Some("ryzenadj not installed; capped at firmware limits".into())));
+    };
+    let stapm = spl_w.or(a).unwrap_or(25).clamp(5, 54) * 1000;
+    let slow = sppt_w.or(b).unwrap_or(30).clamp(5, 54) * 1000;
+    let fast = fppt_w.or(c).unwrap_or(35).clamp(5, 54) * 1000;
+
+    let mut cmd = if hrpc_hal::is_elevated() {
+        let mut cm = Command::new(ryzenadj);
+        cm.arg(format!("--stapm-limit={stapm}"))
+            .arg(format!("--slow-limit={slow}"))
+            .arg(format!("--fast-limit={fast}"));
+        cm
+    } else {
+        // Non-interactive polkit/sudo probe only (never blocks on a TTY prompt).
+        let mut cm = Command::new("sudo");
+        cm.args(["-n", ryzenadj])
+            .arg(format!("--stapm-limit={stapm}"))
+            .arg(format!("--slow-limit={slow}"))
+            .arg(format!("--fast-limit={fast}"));
+        cm
+    };
+    match cmd.output() {
+        Ok(out) if out.status.success() => Ok((
+            spl_w.or(a),
+            sppt_w.or(b),
+            fppt_w.or(c),
+            Some(format!("SMU ryzenadj applied ({}/{}W/{}W)", stapm / 1000, slow / 1000, fast / 1000)),
+        )),
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Ok((
+                a,
+                b,
+                c,
+                Some(format!(
+                    "SMU unlock skipped (needs polkit/NOPASSWD for ryzenadj); firmware limits active ({err})"
+                )),
+            ))
+        }
+        Err(e) => Ok((a, b, c, Some(format!("SMU unlock skipped: {e}")))),
+    }
 }
 
 pub fn write_charge_limit(percent: u32) -> Result<u32, String> {
@@ -774,5 +1498,35 @@ H: Handlers=kbd event0
         );
         assert!(flatpak.allowed);
         assert_eq!(flatpak.recommended_mode, "copy_only");
+    }
+
+    #[test]
+    fn parses_kscreen_scx_od_and_bluetooth_outputs() {
+        let kscreen = "\x1b[01;32mOutput: \x1b[0;0m1 eDP-1 b89546f1-5f33-42c8-b0bb-d9e4698cb4e3\n\t\x1b[01;32mModes:  \x1b[0;0m1:1920x1080@120.00*!  2:1920x1080@60.00  3:1280x720@60.00\n\t\x1b[01;33mVrr:\x1b[0;0m Never\n";
+        let info = parse_kscreen_doctor_output(kscreen).unwrap();
+        assert_eq!(info.output, "eDP-1");
+        assert_eq!((info.width, info.height), (1920, 1080));
+        assert_eq!(info.current_hz, 120);
+        assert_eq!(info.max_hz, 120);
+        assert_eq!(info.vrr_mode, "never");
+        assert_eq!(info.available_hz, vec![60, 120]);
+
+        assert_eq!(parse_scxctl_get("no scx scheduler running"), "default");
+        assert_eq!(parse_scxctl_get("running scx_lavd in gaming mode"), "lavd");
+        let list = parse_scxctl_list(r#"supported schedulers: ["bpfland", "lavd", "rusty"]"#);
+        assert_eq!(list, vec!["bpfland", "lavd", "rusty"]);
+
+        let od = "OD_SCLK:\n0:        800Mhz\n1:       2700Mhz\nOD_RANGE:\nSCLK:     800Mhz       2700Mhz\n";
+        assert_eq!(parse_od_sclk_range(od), Some((800, 2700, 800, 2700)));
+
+        let bt = "Device AA:BB:CC:DD:EE:FF DualSense Wireless Controller\n";
+        assert_eq!(
+            parse_bluetoothctl_devices(bt),
+            vec![("AA:BB:CC:DD:EE:FF".into(), "DualSense Wireless Controller".into())]
+        );
+
+        assert_eq!(pack_rgb_u32([0x38, 0xBD, 0xF8]), 0x38BDF8);
+        assert_eq!(pct_to_pwm_u8(100), 255);
+        assert_eq!(pct_to_pwm_u8(0), 0);
     }
 }

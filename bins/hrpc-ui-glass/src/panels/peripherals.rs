@@ -129,6 +129,55 @@ impl PeripheralsPanel {
                 if let Some(tvs) = av.and_then(|v| v.get("tv_status").and_then(|x| x.as_str())) {
                     ui.caption(&format!("TV Status: {tvs}"));
                 }
+                if let Some(dock) = av.and_then(|v| v.get("dock_desktop"))
+                    && !dock.is_null()
+                {
+                    let conn = dock
+                        .get("connected")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let mut en = dock
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    ui.caption(&format!(
+                        "External Display: {}",
+                        if conn { "Connected (Docked)" } else { "Disconnected" }
+                    ));
+                    if ctx.snap.has_capability("dock_desktop_watcher")
+                        && ui.toggle(&mut en, "Auto-Switch to Desktop on Dock").changed()
+                    {
+                        ctx.client.call_rpc(
+                            "av.set_dock_config",
+                            json!({ "enabled": en }),
+                            Some(format!("Dock Auto-Desktop -> {}", if en { "On" } else { "Off" })),
+                            true,
+                        );
+                    }
+                }
+                if ctx.snap.has_capability("display_vrr") {
+                    let cur_vrr = av
+                        .and_then(|v| v.pointer("/display/vrr_mode").and_then(|x| x.as_str()))
+                        .unwrap_or("automatic");
+                    let vrr_modes = ["automatic", "always", "never"];
+                    let mut vrr_idx = vrr_modes
+                        .iter()
+                        .position(|m| m.eq_ignore_ascii_case(cur_vrr))
+                        .unwrap_or(0);
+                    ui.horizontal(|ui| {
+                        ui.label("VRR Mode");
+                        ui.space(8.0);
+                        if ComboBox::new(&mut vrr_idx, &vrr_modes).width(160.0).show(ui) {
+                            let mode = vrr_modes[vrr_idx];
+                            ctx.client.call_rpc(
+                                "av.set_vrr",
+                                json!({ "mode": mode }),
+                                Some(format!("VRR -> {mode}")),
+                                true,
+                            );
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     if ui.prominent_button("Toggle 60 / Max Hz").clicked() {
                         ctx.client.call_rpc(
@@ -138,13 +187,33 @@ impl PeripheralsPanel {
                             true,
                         );
                     }
-                    if ui.button("Wake Display / TV").clicked() {
+                    if ctx.snap.has_capability("tv_wake")
+                        && ui.button("Wake Display / TV").clicked()
+                    {
                         ctx.client.call_rpc(
                             "av.wake_tv",
                             json!({}),
                             Some("Wake signal sent".into()),
                             true,
                         );
+                    }
+                    if ctx.snap.has_capability("session_switch") {
+                        if ui.button("Desktop Mode").clicked() {
+                            ctx.client.call_rpc(
+                                "av.switch_to_desktop",
+                                json!({}),
+                                Some("Switching to Desktop Mode…".into()),
+                                false,
+                            );
+                        }
+                        if ui.button("Gaming Mode").clicked() {
+                            ctx.client.call_rpc(
+                                "av.switch_to_gamemode",
+                                json!({}),
+                                Some("Switching to Gaming Mode…".into()),
+                                false,
+                            );
+                        }
                     }
                 });
             });

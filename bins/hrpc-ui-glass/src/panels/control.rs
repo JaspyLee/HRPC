@@ -43,6 +43,13 @@ pub struct ControlPanel {
     max_perf_pct: f32,
     max_perf_min: f32,
     no_turbo: bool,
+    tdp_spl_w: f32,
+    gpu_clock_mhz: f32,
+    gpu_clock_manual: bool,
+    cpu_boost: bool,
+    custom_fans: bool,
+    auto_power_switch: bool,
+    sched_idx: usize,
     charge_limit_pct: f32,
     synced_limits: bool,
     synced_thermal: bool,
@@ -263,8 +270,143 @@ impl ControlPanel {
                         "tuning.set_bios_fan_override",
                         json!({ "enabled": !is_on }),
                         Some("BIOS fan override toggled (may require reboot)".into()),
+            if ctx.snap.has_capability("tdp_ppt") {
+                let lo = tuning
+                    .and_then(|t| t.pointer("/spl_bounds/min").and_then(|v| v.as_f64()))
+                    .unwrap_or(7.0) as f32;
+                let hi = tuning
+                    .and_then(|t| t.pointer("/spl_bounds/max").and_then(|v| v.as_f64()))
+                    .unwrap_or(30.0) as f32;
+                let clamped = self.tdp_spl_w.clamp(lo, hi);
+                self.tdp_spl_w = clamped;
+                ui.label(&format!("Sustained TDP (SPL): {:.0} W", self.tdp_spl_w));
+                if ui
+                    .add(
+                        Slider::new(&mut self.tdp_spl_w, lo..=hi)
+                            .step(1.0)
+                            .width(slider_w),
+                    )
+                    .released
+                {
+                    let w = self.tdp_spl_w.round() as u32;
+                    ctx.client.call_rpc(
+                        "tuning.set_tdp",
+                        json!({ "spl_w": w, "sppt_w": w.saturating_add(5), "fppt_w": w.saturating_add(10) }),
+                        Some(format!("TDP SPL -> {w}W")),
                         true,
                     );
+                }
+            }
+
+            if ctx.snap.has_capability("cpu_boost")
+                && ui.toggle(&mut self.cpu_boost, "CPU Boost").changed()
+            {
+                ctx.client.call_rpc(
+                    "tuning.set_cpu_boost",
+                    json!({ "enabled": self.cpu_boost }),
+                    Some(format!("CPU Boost -> {}", if self.cpu_boost { "On" } else { "Off" })),
+                    true,
+                );
+            }
+
+            if ctx.snap.has_capability("auto_power_switch")
+                && ui
+                    .toggle(&mut self.auto_power_switch, "Auto AC / Battery Profile")
+                    .changed()
+            {
+                ctx.client.call_rpc(
+                    "tuning.set_auto_power_switch",
+                    json!({ "enabled": self.auto_power_switch }),
+                    Some(format!(
+                        "Auto Power Switch -> {}",
+                        if self.auto_power_switch { "On" } else { "Off" }
+                    )),
+                    true,
+                );
+            }
+
+            if ctx.snap.has_capability("fan_curves")
+                && ctx.snap.has_capability("tdp_ppt")
+                && ui
+                    .toggle(&mut self.custom_fans, "Custom Fan Curves")
+                    .changed()
+            {
+                ctx.client.call_rpc(
+                    "tuning.set_custom_fans",
+                    json!({ "enabled": self.custom_fans }),
+                    Some(format!(
+                        "Custom Fans -> {}",
+                        if self.custom_fans { "Enabled" } else { "Auto" }
+                    )),
+                    true,
+                );
+            }
+
+            if ctx.snap.has_capability("gpu_clock_lock") {
+                let mut clock_changed = false;
+                clock_changed |= ui
+                    .toggle(&mut self.gpu_clock_manual, "Lock GPU Clock")
+                    .changed();
+                if self.gpu_clock_manual {
+                    let rmin = tuning
+                        .and_then(|t| t.pointer("/gpu_clock_range/2").and_then(|v| v.as_f64()))
+                        .unwrap_or(800.0) as f32;
+                    let rmax = tuning
+                        .and_then(|t| t.pointer("/gpu_clock_range/3").and_then(|v| v.as_f64()))
+                        .unwrap_or(2700.0) as f32;
+                    self.gpu_clock_mhz = self.gpu_clock_mhz.clamp(rmin, rmax);
+                    ui.label(&format!("GPU Clock: {:.0} MHz", self.gpu_clock_mhz));
+                    clock_changed |= ui
+                        .add(
+                            Slider::new(&mut self.gpu_clock_mhz, rmin..=rmax)
+                                .step(50.0)
+                                .width(slider_w),
+                        )
+                        .released;
+                }
+                if clock_changed {
+                    ctx.client.call_rpc(
+                        "tuning.set_gpu_clock",
+                        json!({ "manual": self.gpu_clock_manual, "mhz": self.gpu_clock_mhz.round() as u32 }),
+                        Some(if self.gpu_clock_manual {
+                            format!("GPU Clock locked @ {:.0} MHz", self.gpu_clock_mhz)
+                        } else {
+                            "GPU Clock -> Auto".into()
+                        }),
+                        true,
+                    );
+                }
+            }
+
+            if ctx.snap.has_capability("cpu_scheduler") {
+                let mut options = vec!["default".to_string()];
+                if let Some(arr) = tuning
+                    .and_then(|t| t.get("available_schedulers").and_then(|v| v.as_array()))
+                {
+                    for s in arr.iter().filter_map(|x| x.as_str()) {
+                        if !options.iter().any(|o| o == s) {
+                            options.push(s.to_string());
+                        }
+                    }
+                }
+                if options.len() > 1 {
+                    let refs: Vec<&str> = options.iter().map(|s| s.as_str()).collect();
+                    if self.sched_idx >= refs.len() {
+                        self.sched_idx = 0;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("CPU Scheduler");
+                        ui.space(8.0);
+                        if ComboBox::new(&mut self.sched_idx, &refs).width(180.0).show(ui) {
+                            let chosen = refs[self.sched_idx];
+                            ctx.client.call_rpc(
+                                "tuning.set_cpu_scheduler",
+                                json!({ "scheduler": chosen }),
+                                Some(format!("Scheduler -> {chosen}")),
+                                true,
+                            );
+                        }
+                    });
                 }
             }
 
@@ -275,24 +417,31 @@ impl ControlPanel {
                     format!("Battery Charge Ceiling: {:.0}%", self.charge_limit_pct)
                 };
                 ui.label(&lim_label);
-                if ui
-                    .add(
-                        Slider::new(&mut self.charge_limit_pct, 40.0..=100.0)
-                            .step(5.0)
-                            .width(slider_w),
-                    )
-                    .released
-                {
-                    ctx.client.call_rpc(
-                        "tuning.set_charge_limit",
-                        json!({ "percent": self.charge_limit_pct.round() as u32 }),
-                        Some(format!(
-                            "Charge ceiling -> {:.0}%",
-                            self.charge_limit_pct
-                        )),
-                        true,
-                    );
-                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            Slider::new(&mut self.charge_limit_pct, 40.0..=100.0)
+                                .step(5.0)
+                                .width((slider_w - 110.0).max(120.0)),
+                        )
+                        .released
+                    {
+                        ctx.client.call_rpc(
+                            "tuning.set_charge_limit",
+                            json!({ "percent": self.charge_limit_pct.round() as u32, "full_once": false }),
+                            Some(format!("Charge ceiling -> {:.0}%", self.charge_limit_pct)),
+                            true,
+                        );
+                    }
+                    if ui.button("Full Once").clicked() {
+                        ctx.client.call_rpc(
+                            "tuning.set_charge_limit",
+                            json!({ "percent": self.charge_limit_pct.round() as u32, "full_once": true }),
+                            Some("One-time 100% charge enabled".into()),
+                            true,
+                        );
+                    }
+                });
             }
 
             if ctx.snap.has_capability("fan_pwm_experimental") {
@@ -476,10 +625,36 @@ impl GlassPanel for ControlPanel {
                 .and_then(|v| v.as_f64())
                 .unwrap_or(-15.0) as f32;
             let raw_lim = t
-                .get("charge_limit_pct")
+                .get("configured_charge_limit_pct")
+                .or_else(|| t.get("charge_limit_pct"))
                 .and_then(|v| v.as_f64())
                 .unwrap_or(100.0) as f32;
             self.charge_limit_pct = if raw_lim <= 0.0 { 100.0 } else { raw_lim.clamp(40.0, 100.0) };
+            self.tdp_spl_w = t
+                .get("ppt_spl_w")
+                .or_else(|| t.pointer("/profile/spl_w"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(17.0) as f32;
+            self.cpu_boost = t
+                .get("cpu_boost")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            self.custom_fans = t
+                .get("custom_fans_enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            self.auto_power_switch = t
+                .get("auto_switch_power")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            self.gpu_clock_manual = t
+                .get("gpu_clock_manual")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            self.gpu_clock_mhz = t
+                .get("gpu_clock_mhz")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1800.0) as f32;
             self.synced_limits = true;
         }
 

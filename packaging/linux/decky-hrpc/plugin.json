@@ -1,0 +1,11 @@
+{
+  "name": "HRPC Handheld",
+  "author": "HRPC",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["hrpc", "rog-ally-x", "tdp", "fans", "rgb", "power", "touch"],
+    "description": "Drop-in Decky Quick Access Menu bridge backed directly by the local HRPC daemon (127.0.0.1:7472).",
+    "image": "https://opengraph.githubassets.com/1/JaspyLee/hrpc"
+  }
+}
