@@ -2,6 +2,8 @@
 
 Paste the single block matching each machine directly into an Antigravity session **on that machine** — **except** `hrpc-rpi-os`, which is designed to be pasted on your **Mac Mini M4 or Windows/Linux PC** to reprogram and deploy to the Raspberry Pi remotely over headless Tailscale SSH.
 
+> **Multi-Runner Git Rule (all machines — see `AGENTS.md` §3):** Before starting work, run `git pull --rebase --autostash origin main` (remote: `https://github.com/JaspyLee/HRPC.git`). Keep OS/device edits isolated in dedicated modules, run `git pull --rebase origin main` and re-test before pushing, **never** force-push `main`, and **never** commit ComfyUI trees, SD/LLM models, media, runtime configs, API keys, saves, or binaries.
+
 ---
 
 ## 1. `pc-9800x3d-5070` (Windows 11 — Primary Workstation & Exclusive Library Host)

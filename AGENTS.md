@@ -61,6 +61,34 @@ Each runner contributes natively on its OS while keeping cross-platform builds g
 5. **Handoff Ledger (Optional for multi-agent sessions)**:
    - When coordinating multiple AI runners asynchronously on the same milestone, maintain a concise `HANDOFF.md` (or GitHub Issues/PRs) listing: **Active Branch**, **Protocol Version**, **Completed**, **Needs Other OS Runner**, and **Next**.
 
+### Concurrent Multi-Runner Git Sync Protocol
+Multiple machines (`pc-9800x3d-5070`, `rog-flow-z13`, `rog-ally-x`, `mac-mini-m4`, `pc-i7-8700-4060`, `hrpc-rpi-os`) share the canonical remote **`https://github.com/JaspyLee/HRPC.git`** on branch **`main`**. Every runner session MUST follow this checklist:
+
+1. **Before starting work**:
+   - Confirm `origin` points to `https://github.com/JaspyLee/HRPC.git` (`git remote -v`).
+   - Ensure Git identity is configured (`git config --global user.name` and `user.email`).
+   - If a previous rebase/cherry-pick was left paused, inspect `git status` and cleanly abort/resolve it before pulling.
+   - Sync latest commits safely:
+     ```text
+     git pull --rebase --autostash origin main
+     ```
+2. **Keep edits isolated**:
+   - Place machine- or OS-specific code in dedicated modules (`modules/hrpc-mod-*`, `platform/<os>.rs`).
+   - Keep edits to shared files (`Cargo.toml`, `bins/hrpcd`, `bins/hrpc-ui-glass`) minimal and additive so concurrent sibling runners rebase cleanly.
+3. **Pre-commit hygiene**:
+   - Inspect `git status -s` and `git diff --cached --stat` before committing.
+   - NEVER stage ComfyUI installs, venvs, SD/LLM model weights (`*.safetensors`, `*.ckpt`, `*.gguf`, etc.), sidecars, generated media, calibration photos, runtime configs (`hrpc.toml`, `*_config.json`, `surface_optics.json`), API keys, saves, Git bundles, or compiled binaries.
+4. **Before pushing**:
+   - Re-sync with any sibling commits that landed while you worked:
+     ```text
+     git pull --rebase origin main
+     ```
+   - If upstream commits landed, re-run the relevant tests/build to verify compatibility.
+   - Push with `git push origin main` — **NEVER** run `git push --force` on `main`.
+   - If rejected as non-fast-forward because another runner just pushed, run `git pull --rebase origin main`, resolve any conflicts cleanly, re-verify tests, and push again.
+5. **Self-upgrade after pulling**:
+   - If pulled commits change `hrpcd` or active modules, rebuild and hot-swap via `hrpcctl deploy --from <hrpcd> --sync-both` — never kill `hrpc-edge` or `hrpcd` directly.
+
 ---
 
 ## 4. Hardware Safety Guardrails
