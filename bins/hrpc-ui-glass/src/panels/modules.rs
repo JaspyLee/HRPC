@@ -1,4 +1,4 @@
-use super::{badge_pill, GlassPanel, PanelContext};
+use super::{badge_pill, GlassPanel, PanelContext, PanelScope};
 use crate::client::UiSnapshot;
 use crate::config::FormFactor;
 use hrpc_proto::{ModuleState, ModuleStatus, PeerInfo};
@@ -614,6 +614,10 @@ impl GlassPanel for ModulesPanel {
 
     fn is_available(&self, _snap: &UiSnapshot) -> bool {
         true
+    }
+
+    fn scope(&self) -> PanelScope {
+        PanelScope::FleetOverview
     }
 
     fn manages_own_scroll(&self) -> bool {

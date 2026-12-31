@@ -1,11 +1,15 @@
-use super::{badge_pill, GlassPanel, PanelContext};
-use crate::client::UiSnapshot;
+use super::{
+    badge_pill, render_service_host_strip, select_service_host, GlassPanel, PanelContext,
+    PanelScope,
+};
+use crate::client::{FleetModuleHost, UiSnapshot};
 use crate::layout::{render_modular_grid, TileSpec};
 use rust_glass::prelude::*;
 use serde_json::json;
 
 #[derive(Default)]
 pub struct LmRunnerPanel {
+    selected_host: Option<String>,
     slot_path: String,
     datasets_path: String,
     selected_runner: String,
@@ -13,8 +17,19 @@ pub struct LmRunnerPanel {
 }
 
 impl LmRunnerPanel {
-    fn render_endpoints_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        let st = ctx.snap.rpc("lmrunner.status");
+    fn active_host(&self, snap: &UiSnapshot) -> Option<FleetModuleHost> {
+        let hosts = snap.fleet_hosts_for_module("lmrunner", "openai_compat");
+        select_service_host(&hosts, Some(&self.selected_host)).cloned()
+    }
+
+    fn render_endpoints_card(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &mut PanelContext<'_>,
+        host_target: Option<&str>,
+    ) {
+        let st = ctx.snap.rpc_for(host_target, "lmrunner.status");
+        let target_owned = || host_target.map(str::to_string);
         let compat = st
             .and_then(|v| v.get("openai_compat_active").and_then(|x| x.as_bool()))
             .unwrap_or(false);
@@ -95,7 +110,8 @@ impl LmRunnerPanel {
                         ui.button(lbl)
                     };
                     if btn.clicked() {
-                        ctx.client.call_rpc(
+                        ctx.client.call_rpc_on(
+                            target_owned(),
                             "lmrunner.switch_runner",
                             json!({ "runner": key }),
                             Some(format!("Switching runner -> {lbl}")),
@@ -104,7 +120,8 @@ impl LmRunnerPanel {
                     }
                 }
                 if ui.add(Button::new("Stop Active LLM").tinted(Color::RED)).clicked() {
-                    ctx.client.call_rpc(
+                    ctx.client.call_rpc_on(
+                        target_owned(),
                         "lmrunner.stop_all_llm",
                         json!({}),
                         Some("Stopped active LLM backend".into()),
@@ -118,7 +135,8 @@ impl LmRunnerPanel {
                     let _ = hrpc_hal::open_url_in_browser(&bridge_url);
                 }
                 if ui.button(if bridge_online { "Restart Bridge" } else { "Start Bridge" }).clicked() {
-                    ctx.client.call_rpc(
+                    ctx.client.call_rpc_on(
+                        target_owned(),
                         "lmrunner.bridge_start",
                         json!({ "restart": bridge_online }),
                         Some("Search bridge starting…".into()),
@@ -126,7 +144,8 @@ impl LmRunnerPanel {
                     );
                 }
                 if bridge_online && ui.button("Stop Bridge").clicked() {
-                    ctx.client.call_rpc(
+                    ctx.client.call_rpc_on(
+                        target_owned(),
                         "lmrunner.bridge_stop",
                         json!({}),
                         Some("Search bridge stopped".into()),
@@ -145,7 +164,8 @@ impl LmRunnerPanel {
                         ui.button(&lbl)
                     };
                     if btn.clicked() {
-                        ctx.client.call_rpc(
+                        ctx.client.call_rpc_on(
+                            target_owned(),
                             "lmrunner.set_vram_mode",
                             json!({ "gb": gb }),
                             Some(format!("VRAM profile -> {gb} GB")),
@@ -161,7 +181,8 @@ impl LmRunnerPanel {
                     })
                     .clicked()
                 {
-                    ctx.client.call_rpc(
+                    ctx.client.call_rpc_on(
+                        target_owned(),
                         "lmrunner.set_large_context",
                         json!({ "enabled": !large_ctx }),
                         Some(format!("409k context -> {}", !large_ctx)),
@@ -215,7 +236,8 @@ impl LmRunnerPanel {
                         if let Some(p) = pid
                             && ui.add(Button::new("Unload").tinted(Color::RED)).clicked()
                         {
-                            ctx.client.call_rpc(
+                            ctx.client.call_rpc_on(
+                                target_owned(),
                                 "lmrunner.unload",
                                 json!({ "pid": p, "runner": id }),
                                 Some(format!("Stopped {name} (PID {p})")),
@@ -227,14 +249,15 @@ impl LmRunnerPanel {
             }
 
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 ui.add(
                     TextEdit::new(&mut self.slot_path)
                         .hint("Existing LocalAI / LM-Runner path (zero-copy)…")
                         .width(ctx.display.input_width(ui.available_width(), 0.58)),
                 );
                 if ui.prominent_button("Slot In").clicked() && !self.slot_path.trim().is_empty() {
-                    ctx.client.call_rpc(
+                    ctx.client.call_rpc_on(
+                        target_owned(),
                         "lmrunner.slot_in",
                         json!({ "path": self.slot_path.trim() }),
                         Some("Slotted in zero-copy!".into()),
@@ -245,9 +268,15 @@ impl LmRunnerPanel {
         }
     }
 
-    fn render_dispatcher_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        let st = ctx.snap.rpc("lmrunner.status");
-        let ds_resp = ctx.snap.rpc("lmrunner.datasets");
+    fn render_dispatcher_card(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &mut PanelContext<'_>,
+        host_target: Option<&str>,
+    ) {
+        let st = ctx.snap.rpc_for(host_target, "lmrunner.status");
+        let ds_resp = ctx.snap.rpc_for(host_target, "lmrunner.datasets");
+        let target_owned = || host_target.map(str::to_string);
         let trainer = st
             .and_then(|v| v.get("preferred_trainer_peer").and_then(|x| x.as_str()))
             .unwrap_or("pc-9800x3d-5070");
@@ -285,7 +314,8 @@ impl LmRunnerPanel {
                     .clicked()
                 {
                     self.off_grid_mode = !self.off_grid_mode;
-                    ctx.client.call_rpc(
+                    ctx.client.call_rpc_on(
+                        target_owned(),
                         "lmrunner.route_llm",
                         json!({ "prefer_local": true, "off_grid": self.off_grid_mode }),
                         Some("Updated LLM route".into()),
@@ -293,7 +323,8 @@ impl LmRunnerPanel {
                     );
                 }
                 if ui.prominent_button("Probe Trainer").clicked() {
-                    ctx.client.call_rpc(
+                    ctx.client.call_rpc_on(
+                        target_owned(),
                         "lmrunner.dispatch_job",
                         json!({ "peer": trainer, "method": "ai.status", "params": {} }),
                         Some(format!("Probed {trainer}")),
@@ -301,7 +332,8 @@ impl LmRunnerPanel {
                     );
                 }
                 if ui.button("Resolve Route").clicked() {
-                    ctx.client.call_rpc(
+                    ctx.client.call_rpc_on(
+                        target_owned(),
                         "lmrunner.route_llm",
                         json!({ "prefer_local": true, "off_grid": self.off_grid_mode }),
                         Some("LLM route resolved".into()),
@@ -310,20 +342,21 @@ impl LmRunnerPanel {
                 }
             });
 
-            if let Some(route) = ctx.snap.rpc("lmrunner.route_llm") {
+            if let Some(route) = ctx.snap.rpc_for(host_target, "lmrunner.route_llm") {
                 let target = route.get("target").and_then(|v| v.as_str()).unwrap_or("—");
                 let reason = route.get("reason").and_then(|v| v.as_str()).unwrap_or("");
                 ui.caption(&format!("Route → {target} ({reason})"));
             }
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 ui.add(
                     TextEdit::new(&mut self.datasets_path)
                         .hint("Datasets directory path…")
                         .width(ctx.display.input_width(ui.available_width(), 0.58)),
                 );
                 if ui.button("Set Datasets").clicked() && !self.datasets_path.trim().is_empty() {
-                    ctx.client.call_rpc(
+                    ctx.client.call_rpc_on(
+                        target_owned(),
                         "lmrunner.configure",
                         json!({ "datasets_dir": self.datasets_path.trim() }),
                         Some("Datasets directory updated".into()),
@@ -351,8 +384,14 @@ impl LmRunnerPanel {
         }
     }
 
-    fn render_presets_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        let gresp = ctx.snap.rpc("lmrunner.gufo_models");
+    fn render_presets_card(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &mut PanelContext<'_>,
+        host_target: Option<&str>,
+    ) {
+        let gresp = ctx.snap.rpc_for(host_target, "lmrunner.gufo_models");
+        let target_owned = || host_target.map(str::to_string);
         let gufo_presets = gresp
             .and_then(|v| v.get("models").and_then(|x| x.as_array()))
             .cloned()
@@ -394,7 +433,8 @@ impl LmRunnerPanel {
                     ui.button("Switch")
                 };
                 if btn.clicked() && fits {
-                    ctx.client.call_rpc(
+                    ctx.client.call_rpc_on(
+                        target_owned(),
                         "lmrunner.switch_runner",
                         json!({ "runner": "gufo", "model": key }),
                         Some(format!("Loading preset {key}…")),
@@ -405,8 +445,14 @@ impl LmRunnerPanel {
         }
     }
 
-    fn render_models_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        let mresp = ctx.snap.rpc("lmrunner.models");
+    fn render_models_card(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &mut PanelContext<'_>,
+        host_target: Option<&str>,
+    ) {
+        let mresp = ctx.snap.rpc_for(host_target, "lmrunner.models");
+        let target_owned = || host_target.map(str::to_string);
         let models = mresp
             .and_then(|v| v.get("models").and_then(|x| x.as_array()))
             .cloned()
@@ -439,7 +485,8 @@ impl LmRunnerPanel {
                             if mtp { " • MTP" } else { "" }
                         ));
                         if ui.button("Load Detached").clicked() {
-                            ctx.client.call_rpc(
+                            ctx.client.call_rpc_on(
+                                target_owned(),
                                 "lmrunner.load",
                                 json!({
                                     "model": name,
@@ -470,36 +517,68 @@ impl GlassPanel for LmRunnerPanel {
         Icon::Flash
     }
 
-    fn is_available(&self, snap: &UiSnapshot) -> bool {
-        snap.has_module("lmrunner")
+    fn scope(&self) -> PanelScope {
+        PanelScope::FleetService
     }
 
-    fn poll_methods(&self, _snap: &UiSnapshot) -> Vec<&'static str> {
-        vec![
-            "lmrunner.status",
-            "lmrunner.gufo_models",
-            "lmrunner.models",
-            "lmrunner.datasets",
-        ]
+    fn is_available(&self, snap: &UiSnapshot) -> bool {
+        snap.has_fleet_module("lmrunner", "openai_compat")
+    }
+
+    fn poll_methods(&self, snap: &UiSnapshot) -> Vec<&'static str> {
+        if self.active_host(snap).is_some_and(|h| !h.is_external) {
+            vec![
+                "lmrunner.status",
+                "lmrunner.gufo_models",
+                "lmrunner.models",
+                "lmrunner.datasets",
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn targeted_polls(&self, snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
+        if let Some(host) = self.active_host(snap)
+            && host.target_node.is_some()
+        {
+            vec![
+                (host.target_node.clone(), "lmrunner.status".into()),
+                (host.target_node.clone(), "lmrunner.gufo_models".into()),
+                (host.target_node.clone(), "lmrunner.models".into()),
+                (host.target_node, "lmrunner.datasets".into()),
+            ]
+        } else {
+            Vec::new()
+        }
     }
 
     fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        if !ctx.snap.module_enabled("lmrunner") {
+        let hosts = ctx.snap.fleet_hosts_for_module("lmrunner", "openai_compat");
+        if hosts.is_empty() {
             ui.card(|ui| {
                 ui.heading("LM-Runner Module Disabled");
                 ui.secondary(
-                    "Enable the 'lmrunner' module for zero-copy GGUF serving, telemetry, and remote job dispatch.",
+                    "Enable the 'lmrunner' module locally or bring an LLM peer online for zero-copy GGUF serving, telemetry, and remote job dispatch.",
                 );
-                if ui.prominent_button("Enable LM-Runner").clicked() {
+                if ui.prominent_button("Enable LM-Runner Locally").clicked() {
                     ctx.client.toggle_module("lmrunner", true);
                 }
             });
             return;
         }
 
+        let host_target = render_service_host_strip(
+            ui,
+            "LLM Host",
+            &hosts,
+            &mut self.selected_host,
+        )
+        .and_then(|h| h.target_node);
+
         let has_presets = ctx
             .snap
-            .rpc("lmrunner.gufo_models")
+            .rpc_for(host_target.as_deref(), "lmrunner.gufo_models")
             .and_then(|v| v.get("models").and_then(|x| x.as_array()))
             .is_some_and(|arr| !arr.is_empty());
         let mut specs = vec![
@@ -528,10 +607,10 @@ impl GlassPanel for LmRunnerPanel {
         });
 
         render_modular_grid(ui, ctx, "lmrunner", &specs, |ui, ctx, id| match id {
-            "endpoints" => self.render_endpoints_card(ui, ctx),
-            "dispatcher" => self.render_dispatcher_card(ui, ctx),
-            "presets" => self.render_presets_card(ui, ctx),
-            "models" => self.render_models_card(ui, ctx),
+            "endpoints" => self.render_endpoints_card(ui, ctx, host_target.as_deref()),
+            "dispatcher" => self.render_dispatcher_card(ui, ctx, host_target.as_deref()),
+            "presets" => self.render_presets_card(ui, ctx, host_target.as_deref()),
+            "models" => self.render_models_card(ui, ctx, host_target.as_deref()),
             _ => {}
         });
     }

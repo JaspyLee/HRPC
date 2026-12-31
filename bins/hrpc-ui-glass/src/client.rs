@@ -8,6 +8,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetModuleHost {
+    pub target_node: Option<String>,
+    pub display_name: String,
+    pub os: String,
+    pub is_external: bool,
+    pub has_active_capability: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct UiSnapshot {
     pub online: bool,
@@ -59,6 +68,86 @@ impl UiSnapshot {
         self.rpc_cache.get(method)
     }
 
+    pub fn rpc_cache_key(target_node: Option<&str>, method: &str) -> String {
+        match target_node {
+            Some(node) if !node.trim().is_empty() && !node.eq_ignore_ascii_case("local") => {
+                format!("{node}::{method}")
+            }
+            _ => method.to_string(),
+        }
+    }
+
+    pub fn rpc_for(&self, target_node: Option<&str>, method: &str) -> Option<&Value> {
+        let key = Self::rpc_cache_key(target_node, method);
+        self.rpc_cache.get(&key)
+    }
+
+    pub fn fleet_hosts_for_module(&self, module_id: &str, primary_cap: &str) -> Vec<FleetModuleHost> {
+        let mut out = Vec::new();
+        if self.module_enabled(module_id) {
+            out.push(FleetModuleHost {
+                target_node: None,
+                display_name: self.node_display_name(),
+                os: self.node_os().to_string(),
+                is_external: false,
+                has_active_capability: self.has_capability(primary_cap),
+            });
+        }
+
+        let current_node_id = self.manifest.as_ref().map(|m| m.node_id.as_str());
+        let mut ext_peers: Vec<&PeerInfo> = self
+            .peers
+            .iter()
+            .filter(|p| {
+                if !p.online {
+                    return false;
+                }
+                if let (Some(pid), Some(cur)) = (p.node_id.as_deref(), current_node_id)
+                    && pid == cur
+                {
+                    return false;
+                }
+                if !self.is_local()
+                    && (p.name.eq_ignore_ascii_case(&self.target)
+                        || p.address == self.target
+                        || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(&self.target)))
+                {
+                    return false;
+                }
+                let has_enabled_mod = p.modules.iter().any(|m| m.id == module_id && m.enabled);
+                let legacy_cap_match = p.modules.is_empty()
+                    && p.capabilities
+                        .iter()
+                        .any(|c| c == module_id || c == primary_cap);
+                has_enabled_mod || legacy_cap_match
+            })
+            .collect();
+
+        ext_peers.sort_by(|a, b| {
+            let a_cap = a.capabilities.iter().any(|c| c == primary_cap);
+            let b_cap = b.capabilities.iter().any(|c| c == primary_cap);
+            b_cap
+                .cmp(&a_cap)
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+
+        for p in ext_peers {
+            out.push(FleetModuleHost {
+                target_node: Some(p.name.clone()),
+                display_name: p.name.clone(),
+                os: p.os.clone(),
+                is_external: true,
+                has_active_capability: p.capabilities.iter().any(|c| c == primary_cap),
+            });
+        }
+
+        out
+    }
+
+    pub fn has_fleet_module(&self, module_id: &str, primary_cap: &str) -> bool {
+        !self.fleet_hosts_for_module(module_id, primary_cap).is_empty()
+    }
+
     pub fn node_display_name(&self) -> String {
         if !self.is_local() {
             return self.target.clone();
@@ -89,6 +178,7 @@ pub enum UiAction {
     RefreshNow,
     SetTarget(String),
     CallRpc {
+        target_node: Option<String>,
         method: String,
         params: Value,
         toast_ok: Option<String>,
@@ -120,7 +210,7 @@ pub struct ClientHandle {
     pub toasts: Receiver<String>,
     base_url: String,
     tx: Sender<UiAction>,
-    active_polls: Arc<Mutex<Vec<String>>>,
+    active_polls: Arc<Mutex<Vec<(Option<String>, String)>>>,
     fast_poll_method: Arc<Mutex<Option<String>>>,
     poll_interval_ms: Arc<AtomicU64>,
     waker: Arc<Mutex<Option<Waker>>>,
@@ -139,7 +229,7 @@ impl ClientHandle {
         }));
         let (tx, rx) = unbounded::<UiAction>();
         let (toast_tx, toast_rx) = unbounded::<String>();
-        let active_polls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let active_polls = Arc::new(Mutex::new(Vec::<(Option<String>, String)>::new()));
         let fast_poll_method = Arc::new(Mutex::new(None::<String>));
         let poll_interval_ms = Arc::new(AtomicU64::new(initial_poll_ms.max(500)));
         let waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
@@ -253,17 +343,29 @@ impl ClientHandle {
                             should_refresh = true;
                         }
                         UiAction::CallRpc {
+                            target_node,
                             method,
                             params,
                             toast_ok,
                             refresh_after,
                         } => {
-                            let target = snap_act.lock().target.clone();
-                            match call_rpc(&client, &base_act, &target, &method, params) {
+                            let (_node_base, eff_target, is_remote) = {
+                                let s = snap_act.lock();
+                                resolve_target_endpoint(&base_act, &s, target_node.as_deref())
+                            };
+                            match call_rpc(&client, &base_act, &eff_target, &method, params) {
                                 Ok(val) => {
-                                    snap_act.lock().rpc_cache.insert(method.clone(), val);
+                                    let cache_key = UiSnapshot::rpc_cache_key(
+                                        target_node.as_deref(),
+                                        &method,
+                                    );
+                                    snap_act.lock().rpc_cache.insert(cache_key, val);
                                     if let Some(msg) = toast_ok {
-                                        let _ = toast_tx.send(msg);
+                                        if is_remote {
+                                            let _ = toast_tx.send(format!("{msg} ({eff_target})"));
+                                        } else {
+                                            let _ = toast_tx.send(msg);
+                                        }
                                     }
                                     should_refresh = refresh_after;
                                 }
@@ -410,7 +512,7 @@ impl ClientHandle {
         self.poll_interval_ms.store(ms.max(500), Ordering::Relaxed);
     }
 
-    pub fn set_active_polls(&self, methods: Vec<String>) {
+    pub fn set_active_polls(&self, methods: Vec<(Option<String>, String)>) {
         *self.active_polls.lock() = methods;
     }
 
@@ -433,7 +535,19 @@ impl ClientHandle {
         toast_ok: Option<String>,
         refresh_after: bool,
     ) {
+        self.call_rpc_on(None, method, params, toast_ok, refresh_after);
+    }
+
+    pub fn call_rpc_on(
+        &self,
+        target_node: Option<String>,
+        method: impl Into<String>,
+        params: Value,
+        toast_ok: Option<String>,
+        refresh_after: bool,
+    ) {
         let _ = self.tx.try_send(UiAction::CallRpc {
+            target_node,
             method: method.into(),
             params,
             toast_ok,
@@ -441,6 +555,7 @@ impl ClientHandle {
         });
     }
 
+    #[allow(dead_code)]
     pub fn custom_rpc(&self, method: impl Into<String>, params: Value) {
         self.custom_rpc_on(None, method, params);
     }
@@ -475,6 +590,7 @@ impl ClientHandle {
         });
     }
 
+    #[allow(dead_code)]
     pub fn restart_module(&self, id: impl Into<String>) {
         self.restart_module_on(None, id);
     }
@@ -593,7 +709,7 @@ fn refresh_snapshot(
     base: &str,
     shared: &Arc<Mutex<UiSnapshot>>,
     target: &str,
-    extra_methods: &[String],
+    extra_methods: &[(Option<String>, String)],
 ) {
     let edge = match client.get(format!("{base}/edge/v1/status")).send() {
         Ok(r) if r.status().is_success() => r.json::<EdgeStatus>().ok(),
@@ -671,16 +787,26 @@ fn refresh_snapshot(
         fetched.push(("tuning.status".into(), v));
     }
 
-    for method in extra_methods {
-        if fetched.iter().any(|(m, _)| m == method) {
+    for (target_node, method) in extra_methods {
+        let cache_key = UiSnapshot::rpc_cache_key(target_node.as_deref(), method);
+        if fetched.iter().any(|(k, _)| k == &cache_key) {
             continue;
         }
-        let mod_prefix = method.split('.').next().unwrap_or("");
-        if !mod_prefix.is_empty() && !is_mod_on(mod_prefix) {
-            continue;
-        }
-        if let Ok(v) = call_rpc(client, base, target, method, json!({})) {
-            fetched.push((method.clone(), v));
+        match target_node {
+            None => {
+                let mod_prefix = method.split('.').next().unwrap_or("");
+                if !mod_prefix.is_empty() && !is_mod_on(mod_prefix) {
+                    continue;
+                }
+                if let Ok(v) = call_rpc(client, base, target, method, json!({})) {
+                    fetched.push((cache_key, v));
+                }
+            }
+            Some(peer_name) => {
+                if let Ok(v) = call_rpc(client, base, peer_name, method, json!({})) {
+                    fetched.push((cache_key, v));
+                }
+            }
         }
     }
 

@@ -9,10 +9,20 @@ pub mod modules;
 pub mod peripherals;
 pub mod surfaces;
 
-use crate::client::{ClientHandle, UiSnapshot};
+use crate::client::{ClientHandle, FleetModuleHost, UiSnapshot};
 use crate::config::{DisplayMetrics, EffectiveFormFactor, UiGlassConfig};
 use crate::platform::PlatformCapabilities;
 use rust_glass::prelude::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelScope {
+    /// Strictly scoped to the targeted device (e.g. hardware tuning, RYUO, RGB, display, OS glass settings).
+    DeviceLocal,
+    /// Shared fleet service — appears on every machine whenever any online peer hosts it.
+    FleetService,
+    /// Fleet-wide overview & telemetry aggregator (e.g. Modules, Fleet power & peers).
+    FleetOverview,
+}
 
 pub struct PanelContext<'a> {
     pub snap: &'a UiSnapshot,
@@ -34,6 +44,13 @@ pub trait GlassPanel {
     }
     fn fast_poll_method(&self, _snap: &UiSnapshot) -> Option<&'static str> {
         None
+    }
+    #[allow(dead_code)]
+    fn scope(&self) -> PanelScope {
+        PanelScope::DeviceLocal
+    }
+    fn targeted_polls(&self, _snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
+        Vec::new()
     }
     fn manages_own_scroll(&self) -> bool {
         false
@@ -106,6 +123,75 @@ pub fn badge_pill(ui: &mut Ui, label: &str, color: Color) {
     p.text_centered(r, &layout, color, 1.0);
 }
 
+pub fn select_service_host<'a>(
+    hosts: &'a [FleetModuleHost],
+    selected: Option<&Option<String>>,
+) -> Option<&'a FleetModuleHost> {
+    if let Some(sel) = selected
+        && let Some(h) = hosts.iter().find(|h| &h.target_node == sel)
+    {
+        return Some(h);
+    }
+    hosts
+        .iter()
+        .find(|h| !h.is_external && h.has_active_capability)
+        .or_else(|| hosts.iter().find(|h| h.has_active_capability))
+        .or_else(|| hosts.first())
+}
+
+pub fn render_service_host_strip(
+    ui: &mut Ui,
+    label: &str,
+    hosts: &[FleetModuleHost],
+    selected: &mut Option<String>,
+) -> Option<FleetModuleHost> {
+    let chosen = select_service_host(hosts, Some(selected))?.clone();
+    *selected = chosen.target_node.clone();
+
+    if hosts.len() > 1 || chosen.is_external {
+        ui.card(|ui| {
+            ui.horizontal_wrap(|ui| {
+                ui.caption(label);
+                ui.space(6.0);
+                if chosen.is_external {
+                    badge_pill(
+                        ui,
+                        &format!("Ext. · {}", chosen.display_name),
+                        Color::hex(0xA78BFA),
+                    );
+                } else {
+                    badge_pill(
+                        ui,
+                        &format!("Local · {}", chosen.display_name),
+                        Color::hex(0x34D399),
+                    );
+                }
+                if hosts.len() > 1 {
+                    ui.space(8.0);
+                    for h in hosts {
+                        let is_sel = h.target_node == chosen.target_node;
+                        let lbl = if h.is_external {
+                            format!("Ext. {}", h.display_name)
+                        } else {
+                            format!("Local ({})", h.display_name)
+                        };
+                        let btn = if is_sel {
+                            ui.prominent_button(&lbl)
+                        } else {
+                            ui.button(&lbl)
+                        };
+                        if btn.clicked() {
+                            *selected = h.target_node.clone();
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    Some(chosen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +223,47 @@ mod tests {
         let vis = reg.visible_indices(&snap);
         let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
         assert_eq!(ids, vec!["control", "modules", "fleet", "glass"]);
+    }
+
+    #[test]
+    fn fleet_service_panels_surface_remotely_while_device_local_panels_stay_hidden() {
+        let reg = PanelRegistry::default_panels();
+        let peer_with_services = hrpc_proto::PeerInfo {
+            name: "rog-flow".into(),
+            address: "100.104.85.38".into(),
+            os: "windows".into(),
+            online: true,
+            source: "tailscale".into(),
+            aliases: Vec::new(),
+            node_id: Some("peer-z13".into()),
+            port: 7472,
+            rtt_ms: Some(5),
+            capabilities: vec!["comfyui".into(), "openai_compat".into(), "pixel_matrix".into()],
+            modules: vec![
+                fake_module("ai", &["comfyui"]),
+                fake_module("lmrunner", &["lmrunner", "openai_compat"]),
+                fake_module("surfaces", &["pixel_matrix"]),
+                fake_module("peripherals", &["controller_roster"]),
+            ],
+            last_seen_epoch_s: None,
+        };
+        let snap = UiSnapshot {
+            online: true,
+            modules: vec![fake_module("power", &["wall_estimate"])],
+            peers: vec![peer_with_services],
+            ..Default::default()
+        };
+        let vis = reg.visible_indices(&snap);
+        let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
+        assert_eq!(
+            ids,
+            vec!["control", "modules", "ai", "lmrunner", "fleet", "glass"]
+        );
+        assert_eq!(reg.panels[0].scope(), PanelScope::DeviceLocal);
+        assert_eq!(reg.panels[1].scope(), PanelScope::FleetOverview);
+        assert_eq!(reg.panels[4].scope(), PanelScope::FleetService);
+        assert_eq!(reg.panels[5].scope(), PanelScope::FleetService);
+        assert_eq!(reg.panels[6].scope(), PanelScope::FleetOverview);
     }
 
     #[test]
@@ -278,7 +405,7 @@ mod tests {
         };
         let vis = reg.visible_indices(&snap);
         let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
-        assert_eq!(ids, vec!["control", "modules", "lmrunner", "fleet", "glass"]);
+        assert_eq!(ids, vec!["control", "modules", "fleet", "glass"]);
         assert!(snap.has_capability("gpu_metal"));
         assert!(snap.has_capability("apple_silicon"));
         assert!(!snap.has_capability("amd_smu"));

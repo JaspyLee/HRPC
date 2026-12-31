@@ -1,27 +1,41 @@
-use super::{badge_pill, GlassPanel, PanelContext};
-use crate::client::UiSnapshot;
+use super::{badge_pill, render_service_host_strip, select_service_host, GlassPanel, PanelContext, PanelScope};
+use crate::client::{FleetModuleHost, UiSnapshot};
 use crate::layout::{render_modular_grid, TileSpec};
 use rust_glass::prelude::*;
 use serde_json::json;
 
 #[derive(Default)]
 pub struct AiPanel {
+    selected_host: Option<String>,
     slot_path: String,
     show_logs: bool,
 }
 
 impl AiPanel {
-    fn studio_url(ctx: &PanelContext<'_>, view: &str) -> String {
+    fn active_host(&self, snap: &UiSnapshot) -> Option<FleetModuleHost> {
+        let hosts = snap.fleet_hosts_for_module("ai", "comfyui");
+        select_service_host(&hosts, Some(&self.selected_host)).cloned()
+    }
+
+    fn studio_url(ctx: &PanelContext<'_>, host_target: Option<&str>, view: &str) -> String {
         let base = ctx.client.base_url();
-        if ctx.snap.is_local() {
+        if let Some(host) = host_target {
+            format!("{base}/models?target={host}#{view}")
+        } else if ctx.snap.is_local() {
             format!("{base}/models#{view}")
         } else {
             format!("{base}/models?target={}#{view}", ctx.snap.target)
         }
     }
 
-    fn render_comfy_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        let st = ctx.snap.rpc("ai.status");
+    fn render_comfy_card(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &mut PanelContext<'_>,
+        host_target: Option<&str>,
+    ) {
+        let st = ctx.snap.rpc_for(host_target, "ai.status");
+        let target_owned = || host_target.map(str::to_string);
         let running = st
             .and_then(|v| v.get("comfy_running").and_then(|x| x.as_bool()))
             .unwrap_or(false);
@@ -62,7 +76,8 @@ impl AiPanel {
 
         ui.horizontal_wrap(|ui| {
             if ui.prominent_button("Launch").clicked() {
-                ctx.client.call_rpc(
+                ctx.client.call_rpc_on(
+                    target_owned(),
                     "ai.comfy_launch",
                     json!({}),
                     Some("Launching ComfyUI…".into()),
@@ -70,7 +85,8 @@ impl AiPanel {
                 );
             }
             if ui.add(Button::new("Stop").tinted(Color::RED)).clicked() {
-                ctx.client.call_rpc(
+                ctx.client.call_rpc_on(
+                    target_owned(),
                     "ai.comfy_stop",
                     json!({}),
                     Some("Stopping ComfyUI…".into()),
@@ -78,7 +94,8 @@ impl AiPanel {
                 );
             }
             if ui.button("Interrupt").clicked() {
-                ctx.client.call_rpc(
+                ctx.client.call_rpc_on(
+                    target_owned(),
                     "ai.comfy_interrupt",
                     json!({}),
                     Some("Interrupted queue".into()),
@@ -86,7 +103,8 @@ impl AiPanel {
                 );
             }
             if ui.button("Free VRAM").clicked() {
-                ctx.client.call_rpc(
+                ctx.client.call_rpc_on(
+                    target_owned(),
                     "ai.comfy_free",
                     json!({}),
                     Some("VRAM freed".into()),
@@ -96,8 +114,13 @@ impl AiPanel {
             if ui.button("Tail Logs").clicked() {
                 self.show_logs = !self.show_logs;
                 if self.show_logs {
-                    ctx.client
-                        .call_rpc("ai.comfy_logs", json!({ "max_lines": 40 }), None, false);
+                    ctx.client.call_rpc_on(
+                        target_owned(),
+                        "ai.comfy_logs",
+                        json!({ "max_lines": 40 }),
+                        None,
+                        false,
+                    );
                 }
             }
         });
@@ -109,7 +132,8 @@ impl AiPanel {
                     .width(ctx.display.input_width(ui.available_width(), 0.56)),
             );
             if ui.button("Slot In").clicked() && !self.slot_path.trim().is_empty() {
-                ctx.client.call_rpc(
+                ctx.client.call_rpc_on(
+                    target_owned(),
                     "ai.comfy_slot_in",
                     json!({ "path": self.slot_path.trim(), "import_launch_args": true }),
                     Some("ComfyUI slotted in".into()),
@@ -119,7 +143,7 @@ impl AiPanel {
         });
 
         if self.show_logs
-            && let Some(logs) = ctx.snap.rpc("ai.comfy_logs")
+            && let Some(logs) = ctx.snap.rpc_for(host_target, "ai.comfy_logs")
             && let Some(lines) = logs.get("lines").and_then(|v| v.as_array())
         {
             ui.separator();
@@ -131,8 +155,13 @@ impl AiPanel {
         }
     }
 
-    fn render_studio_card(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        let st = ctx.snap.rpc("ai.status");
+    fn render_studio_card(
+        &self,
+        ui: &mut Ui,
+        ctx: &mut PanelContext<'_>,
+        host_target: Option<&str>,
+    ) {
+        let st = ctx.snap.rpc_for(host_target, "ai.status");
         let models_dir = st
             .and_then(|v| v.get("models_dir").and_then(|x| x.as_str()))
             .unwrap_or("Unconfigured");
@@ -140,7 +169,7 @@ impl AiPanel {
         ui.horizontal(|ui| {
             ui.heading("Unified Model Studio");
             ui.space(8.0);
-            if let Some(audit) = ctx.snap.rpc("ai.models_smart_audit") {
+            if let Some(audit) = ctx.snap.rpc_for(host_target, "ai.models_smart_audit") {
                 let cnt = audit.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
                 badge_pill(
                     ui,
@@ -160,22 +189,23 @@ impl AiPanel {
 
         ui.horizontal_wrap(|ui| {
             if ui.prominent_button("Open Model Studio ↗").clicked() {
-                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "local"));
+                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, host_target, "local"));
             }
             if ui.button("Outputs Gallery ↗").clicked() {
-                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "images"));
+                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, host_target, "images"));
             }
             if ui.button("Smart Sorter ↗").clicked() {
-                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "sorter"));
+                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, host_target, "sorter"));
             }
             if ui.button("CivitAI Browser ↗").clicked() {
-                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "civitai"));
+                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, host_target, "civitai"));
             }
             if ui.button("ComfyUI Updater ↗").clicked() {
-                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, "comfy"));
+                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, host_target, "comfy"));
             }
             if ui.button("Quick Audit").clicked() {
-                ctx.client.call_rpc(
+                ctx.client.call_rpc_on(
+                    host_target.map(str::to_string),
                     "ai.models_smart_audit",
                     json!({}),
                     Some("Smart Sort audit updated".into()),
@@ -186,7 +216,7 @@ impl AiPanel {
 
         if let Some(dls) = ctx
             .snap
-            .rpc("ai.downloads")
+            .rpc_for(host_target, "ai.downloads")
             .and_then(|v| v.get("downloads").and_then(|x| x.as_array()))
             && !dls.is_empty()
         {
@@ -221,27 +251,57 @@ impl GlassPanel for AiPanel {
         Icon::Star
     }
 
-    fn is_available(&self, snap: &UiSnapshot) -> bool {
-        snap.module_enabled("ai")
+    fn scope(&self) -> PanelScope {
+        PanelScope::FleetService
     }
 
-    fn poll_methods(&self, _snap: &UiSnapshot) -> Vec<&'static str> {
-        vec!["ai.status", "ai.downloads"]
+    fn is_available(&self, snap: &UiSnapshot) -> bool {
+        snap.has_fleet_module("ai", "comfyui")
+    }
+
+    fn poll_methods(&self, snap: &UiSnapshot) -> Vec<&'static str> {
+        if self.active_host(snap).is_some_and(|h| !h.is_external) {
+            vec!["ai.status", "ai.downloads"]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn targeted_polls(&self, snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
+        if let Some(host) = self.active_host(snap)
+            && host.target_node.is_some()
+        {
+            vec![
+                (host.target_node.clone(), "ai.status".into()),
+                (host.target_node, "ai.downloads".into()),
+            ]
+        } else {
+            Vec::new()
+        }
     }
 
     fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        if !ctx.snap.module_enabled("ai") {
+        let hosts = ctx.snap.fleet_hosts_for_module("ai", "comfyui");
+        if hosts.is_empty() {
             ui.card(|ui| {
                 ui.heading("AI Module Disabled");
                 ui.secondary(
-                    "Enable the 'ai' module to manage ComfyUI, local models, and CivitAI.",
+                    "Enable the 'ai' module locally or bring an AI peer online to manage ComfyUI, local models, and CivitAI.",
                 );
-                if ui.prominent_button("Enable AI").clicked() {
+                if ui.prominent_button("Enable AI Locally").clicked() {
                     ctx.client.toggle_module("ai", true);
                 }
             });
             return;
         }
+
+        let host_target = render_service_host_strip(
+            ui,
+            "AI Compute Host",
+            &hosts,
+            &mut self.selected_host,
+        )
+        .and_then(|h| h.target_node);
 
         const SPECS: &[TileSpec] = &[
             TileSpec {
@@ -256,8 +316,8 @@ impl GlassPanel for AiPanel {
             },
         ];
         render_modular_grid(ui, ctx, "ai", SPECS, |ui, ctx, id| match id {
-            "comfy" => self.render_comfy_card(ui, ctx),
-            "studio" => self.render_studio_card(ui, ctx),
+            "comfy" => self.render_comfy_card(ui, ctx, host_target.as_deref()),
+            "studio" => self.render_studio_card(ui, ctx, host_target.as_deref()),
             _ => {}
         });
     }

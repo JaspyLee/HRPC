@@ -755,11 +755,12 @@ impl App for HrpcGlassApp {
 
         let active_panel_idx = visible.get(self.tab_idx).copied().unwrap_or(0);
         if let Some(panel) = self.registry.get_mut(active_panel_idx) {
-            let polls: Vec<String> = panel
+            let mut polls: Vec<(Option<String>, String)> = panel
                 .poll_methods(&snap)
                 .into_iter()
-                .map(|s| s.to_string())
+                .map(|s| (None, s.to_string()))
                 .collect();
+            polls.extend(panel.targeted_polls(&snap));
             self.client.set_active_polls(polls);
             self.client
                 .set_fast_poll(panel.fast_poll_method(&snap).map(|s| s.to_string()));
