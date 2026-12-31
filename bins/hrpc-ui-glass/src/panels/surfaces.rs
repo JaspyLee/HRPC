@@ -1052,6 +1052,38 @@ impl SurfacesPanel {
                         );
                     }
                 });
+                if ctx.snap.has_capability("side_button") || st.get("side_button_action").is_some() {
+                    let cur_act = st
+                        .get("side_button_action")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("toggle_window");
+                    ui.separator();
+                    ui.caption("Hardware Action Button:");
+                    ui.horizontal(|ui| {
+                        for (key, lbl) in [
+                            ("toggle_window", "Toggle UI"),
+                            ("cycle_performance", "Cycle Mode"),
+                            ("toggle_refresh_rate", "Toggle Hz"),
+                            ("toggle_builtin_display", "Toggle Panel"),
+                            ("toggle_backlight", "Backlight"),
+                            ("none", "Off"),
+                        ] {
+                            let btn = if cur_act.eq_ignore_ascii_case(key) {
+                                ui.prominent_button(lbl)
+                            } else {
+                                ui.button(lbl)
+                            };
+                            if btn.clicked() {
+                                ctx.client.call_rpc(
+                                    "surfaces.set_side_button",
+                                    json!({ "action": key }),
+                                    Some(format!("Action button -> {lbl}")),
+                                    true,
+                                );
+                            }
+                        }
+                    });
+                }
             });
         };
 

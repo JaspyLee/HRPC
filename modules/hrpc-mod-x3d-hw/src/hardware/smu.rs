@@ -117,6 +117,7 @@ pub struct PowerLimitsReading {
     pub fast_w: f32,
     pub slow_w: f32,
     pub apu_slow_w: Option<f32>,
+    pub socket_power_w: Option<f32>,
     pub tctl_temp_c: f32,
     pub table_version: u32,
 }
@@ -453,11 +454,16 @@ impl RyzenSmu {
             None
         };
 
+        let socket_power_w = [floats[3], floats[1]]
+            .into_iter()
+            .find(|&v| v.is_finite() && (1.0..=200.0).contains(&v));
+
         let reading = PowerLimitsReading {
             stapm_w: floats[0],
             fast_w: floats[2],
             slow_w: floats[4],
             apu_slow_w: apu_slow,
+            socket_power_w,
             tctl_temp_c: floats[tctl_idx],
             table_version,
         };

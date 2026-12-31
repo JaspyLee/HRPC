@@ -1,14 +1,16 @@
-//! Detached inference process lifecycle, slot-swap adoption, and live llama.cpp telemetry.
+//! Detached inference process lifecycle, `Local\GufoTrayIcon` control mutex,
+//! `gufo-control.txt` command parser, slot-swap adoption, and live llama.cpp telemetry.
 
-use crate::config::RunnerManifest;
+use crate::config::{fits_vram_mode, LmRunnerConfig, RunnerManifest};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActiveWorkload {
@@ -26,6 +28,9 @@ pub struct ActiveWorkload {
 pub struct LlamaMetrics {
     pub predicted_tok_per_sec: Option<f64>,
     pub prompt_tok_per_sec: Option<f64>,
+    pub slot_tok_per_sec: Option<f64>,
+    pub busy_slots: Option<u64>,
+    pub total_slots: Option<u64>,
     pub kv_cache_usage_ratio: Option<f64>,
     pub kv_cache_tokens: Option<u64>,
     pub requests_processing: Option<u64>,
@@ -45,14 +50,159 @@ pub struct RunnerTelemetry {
     pub metrics: LlamaMetrics,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct LemonadeModelInfo {
+    pub id: String,
+    pub size_gb: f64,
+    pub est_gb: f64,
+    pub fits_vram: bool,
+    pub loaded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlCommand {
+    StartGufo(Option<String>),
+    StopForLemonade,
+    StartHalobox { file: String, mode: Option<String> },
+    StartPair,
+    RestartBridge,
+}
+
+/// Parses a single line from `<root>/gufo-control.txt` (shared with `gufo-search-bridge.py` / `lm-chat.html`).
+pub fn parse_control_command(raw: &str) -> Option<ControlCommand> {
+    let line = raw.lines().next().unwrap_or("").trim();
+    if line.is_empty() {
+        return None;
+    }
+    if line == "stop" {
+        return Some(ControlCommand::StopForLemonade);
+    }
+    if line == "pair" {
+        return Some(ControlCommand::StartPair);
+    }
+    if line == "restart-bridge" {
+        return Some(ControlCommand::RestartBridge);
+    }
+    if line == "restart-tray" || line == "restart-tray-only" {
+        return None;
+    }
+    if line == "start" {
+        return Some(ControlCommand::StartGufo(None));
+    }
+    if let Some(rest) = line.strip_prefix("start|") {
+        let m = rest.trim();
+        return Some(ControlCommand::StartGufo(if m.is_empty() {
+            None
+        } else {
+            Some(m.to_string())
+        }));
+    }
+    if let Some(rest) = line.strip_prefix("halobox|") {
+        let mut parts = rest.split('|');
+        let file = parts.next().unwrap_or("").trim();
+        if file.is_empty() {
+            return None;
+        }
+        let mode = parts
+            .next()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        return Some(ControlCommand::StartHalobox {
+            file: file.to_string(),
+            mode,
+        });
+    }
+    None
+}
+
+/// Holds the named Windows mutex `Local\GufoTrayIcon` while the Active slot runs so
+/// `gufo-search-bridge.py` does NOT respawn legacy `qwen-tray.ps1`.
+#[cfg(target_os = "windows")]
+pub struct ControlMutexGuard(windows::Win32::Foundation::HANDLE);
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for ControlMutexGuard {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for ControlMutexGuard {}
+
+#[cfg(target_os = "windows")]
+impl Drop for ControlMutexGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub struct ControlMutexGuard;
+
+/// Acquires `Local\GufoTrayIcon` without thread ownership (`bInitialOwner = false`)
+/// so dropping the guard from any thread cleanly releases the kernel object on slot handoff.
+pub fn acquire_gufo_tray_mutex() -> Option<ControlMutexGuard> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+        use windows::Win32::System::Threading::CreateMutexW;
+        let name: Vec<u16> = "Local\\GufoTrayIcon\0".encode_utf16().collect();
+        unsafe {
+            let h = CreateMutexW(None, false, PCWSTR(name.as_ptr())).ok()?;
+            if h.is_invalid() {
+                return None;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(h);
+                return None;
+            }
+            Some(ControlMutexGuard(h))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Some(ControlMutexGuard)
+    }
+}
+
+/// Requests or releases Windows keep-awake state to prevent Modern Standby GPU throttling.
+pub fn set_keep_awake(on: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::Power::{
+            SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+        };
+        let flags = if on {
+            ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+        } else {
+            ES_CONTINUOUS
+        };
+        unsafe {
+            SetThreadExecutionState(flags);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = on;
+    }
+}
+
 pub fn state_file_path() -> PathBuf {
-    hrpc_hal::data_dir().join("state").join("lmrunner_workloads.json")
+    hrpc_hal::data_dir()
+        .join("state")
+        .join("lmrunner_workloads.json")
 }
 
 pub fn log_file_path(runner_id: &str) -> PathBuf {
     let safe: String = runner_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     hrpc_hal::data_dir()
         .join("logs")
@@ -78,6 +228,35 @@ pub fn save_workloads(list: &[ActiveWorkload]) -> Result<(), String> {
     fs::rename(&tmp, &p)
         .or_else(|_| fs::write(&p, &body))
         .map_err(|e| format!("save workloads: {e}"))
+}
+
+pub fn write_shared_state_files(cfg: &LmRunnerConfig) {
+    if cfg.root_dir.trim().is_empty() {
+        return;
+    }
+    let root = Path::new(&cfg.root_dir);
+    if !root.is_dir() {
+        return;
+    }
+    let runner_line = format!(
+        "{}|{}|{}|{}|{}",
+        cfg.active_runner,
+        cfg.lemonade_model,
+        cfg.lemonade_backend,
+        cfg.halobox_model,
+        cfg.halobox_mode
+    );
+    let _ = fs::write(root.join("runner.txt"), format!("{runner_line}\n"));
+    let _ = fs::write(root.join("model.txt"), format!("{}\n", cfg.gufo_model));
+    let _ = fs::write(root.join("vram-mode.txt"), format!("{}\n", cfg.vram_mode_gb));
+    let _ = fs::write(
+        root.join("context-mode.txt"),
+        if cfg.large_context {
+            "large\n"
+        } else {
+            "normal\n"
+        },
+    );
 }
 
 pub fn is_port_open(host: &str, port: u16) -> bool {
@@ -142,18 +321,15 @@ pub fn stop_pid(pid: u32) -> Result<(), String> {
     }
 }
 
-/// Spawns an inference server detached so it survives `hrpcd` dual-slot A/B hot-swaps.
-pub fn spawn_detached(
+/// Spawns any command detached so it survives `hrpcd` dual-slot A/B hot-swaps.
+pub fn spawn_detached_cmd(
     runner_id: &str,
-    bin: &Path,
+    program: &Path,
     args: &[String],
     cwd: Option<&Path>,
     port: u16,
     model: &str,
 ) -> Result<ActiveWorkload, String> {
-    if !bin.is_file() {
-        return Err(format!("backend binary not found: {}", bin.display()));
-    }
     let log_path = log_file_path(runner_id);
     if let Some(parent) = log_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir logs: {e}"))?;
@@ -165,7 +341,7 @@ pub fn spawn_detached(
         .map_err(|e| format!("open log: {e}"))?;
     let err_file = out_file.try_clone().map_err(|e| format!("clone log: {e}"))?;
 
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::from(out_file))
@@ -198,20 +374,344 @@ pub fn spawn_detached(
         }
     }
 
-    let child = cmd.spawn().map_err(|e| format!("spawn detached backend: {e}"))?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("spawn detached {runner_id}: {e}"))?;
     let wl = ActiveWorkload {
         runner_id: runner_id.to_string(),
         pid: child.id(),
         port,
         model: model.to_string(),
         endpoint_url: format!("http://127.0.0.1:{port}/v1"),
-        backend_bin: bin.to_string_lossy().to_string(),
+        backend_bin: program.to_string_lossy().to_string(),
         log_path: log_path.to_string_lossy().to_string(),
         started_at: chrono::Utc::now().to_rfc3339(),
     };
-    // Drop `Child` without killing so the detached backend survives daemon cutovers.
     drop(child);
     Ok(wl)
+}
+
+/// Spawns an inference server binary detached so it survives `hrpcd` dual-slot A/B hot-swaps.
+pub fn spawn_detached(
+    runner_id: &str,
+    bin: &Path,
+    args: &[String],
+    cwd: Option<&Path>,
+    port: u16,
+    model: &str,
+) -> Result<ActiveWorkload, String> {
+    if !bin.is_file() {
+        return Err(format!("backend binary not found: {}", bin.display()));
+    }
+    spawn_detached_cmd(runner_id, bin, args, cwd, port, model)
+}
+
+pub fn ensure_bridge(cfg: &LmRunnerConfig) -> Result<bool, String> {
+    if is_port_open("127.0.0.1", cfg.bridge_port) {
+        return Ok(false);
+    }
+    if cfg.bridge_script.trim().is_empty() {
+        return Err("bridge_script not configured".into());
+    }
+    let script = Path::new(&cfg.bridge_script);
+    if !script.is_file() {
+        return Err(format!("bridge script not found: {}", script.display()));
+    }
+    let py = if cfg.bridge_python.trim().is_empty() {
+        if cfg!(target_os = "windows") {
+            "python.exe"
+        } else {
+            "python3"
+        }
+    } else {
+        cfg.bridge_python.as_str()
+    };
+    let args = vec!["-I".into(), script.to_string_lossy().to_string()];
+    let _ = spawn_detached_cmd(
+        "search-bridge",
+        Path::new(py),
+        &args,
+        script.parent(),
+        cfg.bridge_port,
+        "gufo-search-bridge",
+    )?;
+    Ok(true)
+}
+
+pub fn stop_bridge(cfg: &LmRunnerConfig) {
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {{ $_.CommandLine -match 'gufo-search-bridge\\.py' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}; \
+             Get-NetTCPConnection -LocalPort {} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }}",
+            cfg.bridge_port
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]);
+        hrpc_hal::hide_console_command(&mut cmd);
+        let _ = cmd.status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = cfg;
+        let _ = Command::new("pkill")
+            .args(["-f", "gufo-search-bridge.py"])
+            .status();
+    }
+}
+
+pub fn ensure_lemond(cfg: &LmRunnerConfig) -> Result<bool, String> {
+    if is_port_open("127.0.0.1", 13305) {
+        return Ok(false);
+    }
+    if cfg.lemond_bin.trim().is_empty() {
+        return Ok(false);
+    }
+    let bin = Path::new(&cfg.lemond_bin);
+    if !bin.is_file() {
+        return Ok(false);
+    }
+    let root = Path::new(&cfg.root_dir);
+    let cache_dir = root.join("lemonade-data").join("cache");
+    let config_dir = root.join("lemonade-data").join("config");
+    let _ = fs::create_dir_all(&cache_dir);
+    let _ = fs::create_dir_all(&config_dir);
+    let args = vec![
+        cache_dir.to_string_lossy().to_string(),
+        config_dir.to_string_lossy().to_string(),
+        "--no-broadcast".into(),
+    ];
+    let _ = spawn_detached_cmd("lemond", bin, &args, bin.parent(), 13305, "lemond")?;
+    Ok(true)
+}
+
+pub fn stop_gufo(root_dir: &str, fallback_model: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let script = "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'gufo.exe' -or ($_.Name -match 'powershell' -and $_.CommandLine -match 'start-qwen\\.ps1') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]);
+        hrpc_hal::hide_console_command(&mut cmd);
+        let _ = cmd.status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("pkill").args(["-f", "gufo"]).status();
+    }
+    if !root_dir.trim().is_empty() {
+        let root = Path::new(root_dir);
+        let was = fs::read_to_string(root.join("running-model.txt"))
+            .ok()
+            .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| fallback_model.to_string());
+        let line = format!("{}|{was}\n", chrono::Utc::now().to_rfc3339());
+        let _ = fs::write(root.join("last-stop.txt"), line);
+    }
+}
+
+pub fn stop_halobox(root_dir: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let root_esc = root_dir.replace('\'', "''");
+        let script = format!(
+            "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {{ ($_.Name -eq 'llama-server.exe' -and $_.ExecutablePath -like '{root_esc}\\halobox\\*') -or ($_.Name -match 'powershell' -and $_.CommandLine -match 'start-halobox\\.ps1') }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]);
+        hrpc_hal::hide_console_command(&mut cmd);
+        let _ = cmd.status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = root_dir;
+        let _ = Command::new("pkill").args(["-f", "llama-server"]).status();
+    }
+}
+
+pub fn unload_lemonade(client: &reqwest::blocking::Client) {
+    if is_port_open("127.0.0.1", 13305) {
+        let _ = client.post("http://127.0.0.1:13305/api/v1/unload").send();
+    }
+}
+
+pub fn start_gufo(
+    root_dir: &str,
+    model: &str,
+    port: u16,
+    large_context: bool,
+) -> Result<ActiveWorkload, String> {
+    let root = Path::new(root_dir);
+    let script = root.join("start-qwen.ps1");
+    if !script.is_file() {
+        return Err(format!("start-qwen.ps1 not found at {}", script.display()));
+    }
+    let ps = if cfg!(target_os = "windows") {
+        PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+    } else {
+        PathBuf::from("pwsh")
+    };
+    let mut args = vec![
+        "-NoProfile".into(),
+        "-ExecutionPolicy".into(),
+        "Bypass".into(),
+        "-File".into(),
+        script.to_string_lossy().to_string(),
+        "-Port".into(),
+        port.to_string(),
+        "-Model".into(),
+        model.to_string(),
+    ];
+    if large_context {
+        args.push("-Large".into());
+    }
+    spawn_detached_cmd("gufo", &ps, &args, Some(root), port, model)
+}
+
+pub fn start_halobox_script(
+    root_dir: &str,
+    runner_id: &str,
+    file: &str,
+    mode: &str,
+    port: u16,
+) -> Result<ActiveWorkload, String> {
+    let root = Path::new(root_dir);
+    let script = root.join("start-halobox.ps1");
+    if !script.is_file() {
+        return Err(format!("start-halobox.ps1 not found at {}", script.display()));
+    }
+    let ps = if cfg!(target_os = "windows") {
+        PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+    } else {
+        PathBuf::from("pwsh")
+    };
+    let args = vec![
+        "-NoProfile".into(),
+        "-ExecutionPolicy".into(),
+        "Bypass".into(),
+        "-File".into(),
+        script.to_string_lossy().to_string(),
+        "-Model".into(),
+        file.to_string(),
+        "-Mode".into(),
+        mode.to_string(),
+        "-Port".into(),
+        port.to_string(),
+    ];
+    spawn_detached_cmd(runner_id, &ps, &args, Some(root), port, file)
+}
+
+pub fn lemonade_list_models(
+    client: &reqwest::blocking::Client,
+    vram_mode_gb: u32,
+) -> Result<Vec<LemonadeModelInfo>, String> {
+    if !is_port_open("127.0.0.1", 13305) {
+        return Ok(Vec::new());
+    }
+    let loaded = client
+        .get("http://127.0.0.1:13305/api/v1/health")
+        .send()
+        .ok()
+        .and_then(|r| r.json::<Value>().ok())
+        .and_then(|v| v.get("model_loaded").and_then(|x| x.as_str()).map(|s| s.to_string()))
+        .map(|s| {
+            s.strip_prefix("user.")
+                .or_else(|| s.strip_prefix("extra."))
+                .or_else(|| s.strip_prefix("builtin."))
+                .unwrap_or(&s)
+                .to_string()
+        })
+        .unwrap_or_default();
+
+    let resp = client
+        .get("http://127.0.0.1:13305/api/v1/models")
+        .send()
+        .map_err(|e| format!("lemonade models: {e}"))?;
+    let body: Value = resp.json().map_err(|e| format!("lemonade json: {e}"))?;
+    let mut out = Vec::new();
+    if let Some(arr) = body.get("data").and_then(|v| v.as_array()) {
+        for item in arr {
+            if item.get("downloaded").and_then(|v| v.as_bool()) == Some(false) {
+                continue;
+            }
+            if let Some(recipe) = item.get("recipe").and_then(|v| v.as_str())
+                && !recipe.is_empty()
+                && !recipe.eq_ignore_ascii_case("llamacpp")
+            {
+                continue;
+            }
+            let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let mut sz = item.get("size").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if sz > 1_000_000.0 {
+                sz /= 1_073_741_824.0;
+            }
+            let low = id.to_ascii_lowercase();
+            let est = if sz > 0.0 {
+                sz + (sz * 0.25).clamp(2.0, 12.0)
+            } else if low.contains("flash-next") {
+                92.0
+            } else if low.contains("120b") || low.contains("123b") || low.contains("235b") {
+                72.0
+            } else {
+                0.0
+            };
+            out.push(LemonadeModelInfo {
+                id: id.to_string(),
+                size_gb: (sz * 10.0).round() / 10.0,
+                est_gb: (est * 10.0).round() / 10.0,
+                fits_vram: fits_vram_mode(est, vram_mode_gb),
+                loaded: !loaded.is_empty() && id.eq_ignore_ascii_case(&loaded),
+            });
+        }
+    }
+    Ok(out)
+}
+
+pub fn lemonade_load_model_async(model_name: String, backend: String, vram_mode_gb: u32) {
+    std::thread::Builder::new()
+        .name("hrpc-lemonade-load".into())
+        .spawn(move || {
+            let Ok(client) = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(900))
+                .build()
+            else {
+                return;
+            };
+            let mut ctx = 32_768u64;
+            if let Ok(resp) = client
+                .get("http://127.0.0.1:13305/api/v1/models")
+                .send()
+                && let Ok(val) = resp.json::<Value>()
+                && let Some(arr) = val.get("data").and_then(|v| v.as_array())
+                && let Some(mi) = arr
+                    .iter()
+                    .find(|x| x.get("id").and_then(|s| s.as_str()) == Some(model_name.as_str()))
+                && let Some(max_c) = mi.get("max_context_window").and_then(|v| v.as_u64())
+            {
+                ctx = max_c;
+            }
+            let low = model_name.to_ascii_lowercase();
+            if low.contains("lfm2") {
+                ctx = ctx.min(65_536);
+            }
+            let cap = if vram_mode_gb <= 64 { 131_072 } else { 262_144 };
+            ctx = ctx.min(cap);
+            if low.contains("inkling") && ctx < 65_536 {
+                ctx = 131_072;
+            }
+            let _ = client.post("http://127.0.0.1:13305/api/v1/unload").send();
+            let _ = client
+                .post("http://127.0.0.1:13305/api/v1/load")
+                .json(&json!({
+                    "model_name": model_name,
+                    "llamacpp_backend": backend,
+                    "ctx_size": ctx,
+                }))
+                .send();
+        })
+        .ok();
 }
 
 /// Adopts live detached workloads persisted across an A/B slot swap.
@@ -258,10 +758,45 @@ pub fn parse_llama_metrics(raw: &str) -> LlamaMetrics {
     out
 }
 
+/// Parses llama.cpp / Gufo `/slots` JSON array into `(busy_slots, total_slots, samples)`.
+/// Each sample is `(slot_id, id_task, n_decoded, is_processing)`.
+pub fn parse_slots_json(raw: &str) -> Option<(u64, u64, Vec<(i64, i64, u64, bool)>)> {
+    let arr: Vec<Value> = serde_json::from_str(raw).ok()?;
+    let total = arr.len() as u64;
+    let mut busy = 0u64;
+    let mut samples = Vec::with_capacity(arr.len());
+    for s in &arr {
+        let id = s.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let task = s.get("id_task").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let is_proc = s
+            .get("is_processing")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if is_proc {
+            busy += 1;
+        }
+        let decoded = match s.get("next_token") {
+            Some(Value::Array(items)) => items
+                .first()
+                .and_then(|o| o.get("n_decoded"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            Some(Value::Object(obj)) => obj
+                .get("n_decoded")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            _ => 0,
+        };
+        samples.push((id, task, decoded, is_proc));
+    }
+    Some((busy, total, samples))
+}
+
 pub fn probe_runner(
     client: &reqwest::blocking::Client,
     runner: &RunnerManifest,
     managed: Option<&ActiveWorkload>,
+    slot_tracker: &mut HashMap<(u16, i64), (i64, u64, Instant)>,
 ) -> RunnerTelemetry {
     let base = runner.base_url();
     let openai_compat = runner.is_openai_compat();
@@ -314,6 +849,35 @@ pub fn probe_runner(
             && let Ok(txt) = resp.text()
         {
             metrics = parse_llama_metrics(&txt);
+        }
+
+        let slots_url = format!("{base}/slots");
+        if let Ok(resp) = client.get(&slots_url).send()
+            && resp.status().is_success()
+            && let Ok(txt) = resp.text()
+            && let Some((busy, total, samples)) = parse_slots_json(&txt)
+        {
+            metrics.busy_slots = Some(busy);
+            metrics.total_slots = Some(total);
+            let now = Instant::now();
+            let mut rate = 0.0f64;
+            for (slot_id, task_id, decoded, is_proc) in samples {
+                let key = (runner.port, slot_id);
+                if is_proc {
+                    if let Some(&(prev_task, prev_dec, prev_t)) = slot_tracker.get(&key) {
+                        let secs = now.duration_since(prev_t).as_secs_f64();
+                        if prev_task == task_id && decoded >= prev_dec && secs > 0.2 {
+                            rate += (decoded - prev_dec) as f64 / secs;
+                        }
+                    }
+                    slot_tracker.insert(key, (task_id, decoded, now));
+                } else {
+                    slot_tracker.remove(&key);
+                }
+            }
+            if busy > 0 {
+                metrics.slot_tok_per_sec = Some((rate * 10.0).round() / 10.0);
+            }
         }
     }
 
@@ -377,6 +941,59 @@ llamacpp:requests_deferred 0
         assert_eq!(m.kv_cache_tokens, Some(16384));
         assert_eq!(m.requests_processing, Some(1));
         assert_eq!(m.requests_deferred, Some(0));
+    }
+
+    #[test]
+    fn parses_gufo_control_commands() {
+        assert_eq!(
+            parse_control_command("start"),
+            Some(ControlCommand::StartGufo(None))
+        );
+        assert_eq!(
+            parse_control_command("start|qwen4\n"),
+            Some(ControlCommand::StartGufo(Some("qwen4".into())))
+        );
+        assert_eq!(
+            parse_control_command("stop"),
+            Some(ControlCommand::StopForLemonade)
+        );
+        assert_eq!(
+            parse_control_command("halobox|model.gguf|mtp"),
+            Some(ControlCommand::StartHalobox {
+                file: "model.gguf".into(),
+                mode: Some("mtp".into()),
+            })
+        );
+        assert_eq!(
+            parse_control_command("halobox|model.gguf"),
+            Some(ControlCommand::StartHalobox {
+                file: "model.gguf".into(),
+                mode: None,
+            })
+        );
+        assert_eq!(
+            parse_control_command("pair"),
+            Some(ControlCommand::StartPair)
+        );
+        assert_eq!(
+            parse_control_command("restart-bridge"),
+            Some(ControlCommand::RestartBridge)
+        );
+        assert_eq!(parse_control_command("restart-tray"), None);
+        assert_eq!(parse_control_command(""), None);
+    }
+
+    #[test]
+    fn parses_slots_json_array_and_object() {
+        let raw = r#"[
+            {"id":0,"id_task":7,"is_processing":true,"next_token":[{"n_decoded":42}]},
+            {"id":1,"id_task":8,"is_processing":false,"next_token":{"n_decoded":0}}
+        ]"#;
+        let (busy, total, samples) = parse_slots_json(raw).unwrap();
+        assert_eq!(busy, 1);
+        assert_eq!(total, 2);
+        assert_eq!(samples[0], (0, 7, 42, true));
+        assert_eq!(samples[1], (1, 8, 0, false));
     }
 
     #[test]

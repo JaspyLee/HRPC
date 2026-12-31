@@ -3,6 +3,43 @@
 use crate::config::{AuraMode, AuraSpeed};
 
 pub const AURA_REPORT_ID: u8 = 0x5D;
+pub const INPUT_REPORT_ID: u8 = 0x5A;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HidEvent {
+    Z13SideButton,     // EventID 95
+    CyclePerformance,  // EventID 174 / 153 / 93 (Fn+F5)
+    CycleBacklight,    // EventID 199 (Z13 Fn+F11)
+    BacklightDown,     // EventID 197 (Fn+F2)
+    BacklightUp,       // EventID 196 (Fn+F3)
+    CycleAuraMode,     // EventID 179 / 178 (Fn+F4)
+    ToggleFnLock,      // EventID 158 (Fn+C)
+    TabletModeChanged, // EventID 189
+    RawKey(u8),
+}
+
+/// Pure decoder for ASUS `0x5A` vendor HID hotkey reports (unit-testable on all OSes).
+pub fn decode_asus_hotkey(report: &[u8]) -> Option<HidEvent> {
+    if report.len() < 2 || report[0] != INPUT_REPORT_ID {
+        return None;
+    }
+    let code = report[1];
+    if code == 0 || code == 236 {
+        return None;
+    }
+    let ev = match code {
+        95 => HidEvent::Z13SideButton,
+        174 | 153 | 93 => HidEvent::CyclePerformance,
+        199 => HidEvent::CycleBacklight,
+        197 => HidEvent::BacklightDown,
+        196 => HidEvent::BacklightUp,
+        179 | 178 => HidEvent::CycleAuraMode,
+        158 => HidEvent::ToggleFnLock,
+        189 => HidEvent::TabletModeChanged,
+        other => HidEvent::RawKey(other),
+    };
+    Some(ev)
+}
 
 /// Pure 17-byte ASUS Aura HID packet builder (unit-testable on all OSes).
 pub fn build_aura_message(
@@ -36,10 +73,15 @@ pub fn build_aura_message(
 
 #[cfg(target_os = "windows")]
 mod win {
-    use super::{build_aura_message, AURA_REPORT_ID};
+    use super::{build_aura_message, decode_asus_hotkey, HidEvent, AURA_REPORT_ID, INPUT_REPORT_ID};
     use crate::config::{AuraMode, AuraPowerConfig, AuraSpeed};
+    use crossbeam_channel::Sender;
     use parking_lot::Mutex;
     use std::mem::size_of;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread::JoinHandle;
+    use std::time::Duration;
     use windows::core::{GUID, PCWSTR};
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
         SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
@@ -50,20 +92,25 @@ mod win {
         HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
         HidD_SetFeature, HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS, PHIDP_PREPARSED_DATA,
     };
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_IO_PENDING, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
     };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED,
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 
     pub const ASUS_VID: u16 = 0x0B05;
+    pub const Z13_KEYBOARD_PID: u16 = 0x1A30;
     pub const Z13_REAR_LIGHT_PID: u16 = 0x18C6;
     pub const MAIN_AURA_PIDS: &[u16] = &[
         0x1A30, 0x1854, 0x1869, 0x1866, 0x19B6, 0x1822, 0x1837, 0x184A, 0x183D, 0x8502, 0x1807,
         0x17E0, 0x1ABE, 0x1B4C, 0x1B6E, 0x1B2C, 0x8854, 0x1CE7, 0x1CE6, 0x1BF2, 0x1BF3, 0x1CD7,
         0x1CD8, 0x4B42,
     ];
-    pub const INPUT_REPORT_ID: u8 = 0x5A;
     const MESSAGE_APPLY: &[u8] = &[AURA_REPORT_ID, 0xB4];
     const MESSAGE_SET: &[u8] = &[AURA_REPORT_ID, 0xB5, 0x00, 0x00, 0x00];
 
@@ -76,6 +123,7 @@ mod win {
         pub pid: u16,
         pub feature_len: usize,
         pub output_len: usize,
+        pub input_len: usize,
     }
 
     pub fn enumerate_asus_hid(pids: Option<&[u16]>) -> Vec<HidEndpoint> {
@@ -197,6 +245,7 @@ mod win {
                                 pid: attrs.ProductID,
                                 feature_len: caps.FeatureReportByteLength as usize,
                                 output_len: caps.OutputReportByteLength as usize,
+                                input_len: caps.InputReportByteLength as usize,
                             });
                         }
                     }
@@ -390,12 +439,137 @@ mod win {
         }
         ok
     }
+
+    fn open_rw_overlapped(path: &[u16]) -> Option<HANDLE> {
+        let h = unsafe {
+            CreateFileW(
+                PCWSTR(path.as_ptr()),
+                (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
+                None,
+            )
+        };
+        match h {
+            Ok(h) if h != INVALID_HANDLE_VALUE && !h.is_invalid() => Some(h),
+            _ => None,
+        }
+    }
+
+    /// Spawns an overlapped vendor HID input listener that exits cleanly within <=250 ms
+    /// when `stop` is raised during dual-slot `yield_exclusive()` / `stop()`.
+    pub fn spawn_input_listener(
+        tx: Sender<HidEvent>,
+        stop: Arc<AtomicBool>,
+    ) -> Option<JoinHandle<()>> {
+        std::thread::Builder::new()
+            .name("hrpc-z13-hid-listener".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let endpoints = {
+                        let _g = HID_LOCK.lock();
+                        enumerate_asus_hid(None)
+                    };
+                    let target = endpoints
+                        .iter()
+                        .find(|ep| ep.pid == Z13_KEYBOARD_PID && ep.input_len > 1)
+                        .or_else(|| endpoints.iter().find(|ep| ep.input_len > 1))
+                        .cloned();
+
+                    let Some(ep) = target else {
+                        for _ in 0..12 {
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                        continue;
+                    };
+
+                    let Some(h) = open_rw_overlapped(&ep.path) else {
+                        for _ in 0..8 {
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                        continue;
+                    };
+
+                    let Ok(ev) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
+                        unsafe {
+                            let _ = CloseHandle(h);
+                        }
+                        return;
+                    };
+
+                    let mut buf = vec![0u8; ep.input_len.max(16)];
+                    while !stop.load(Ordering::Relaxed) {
+                        unsafe {
+                            let _ = ResetEvent(ev);
+                        }
+                        let mut ov = OVERLAPPED {
+                            hEvent: ev,
+                            ..Default::default()
+                        };
+                        let mut read = 0u32;
+                        let res = unsafe { ReadFile(h, Some(&mut buf), Some(&mut read), Some(&mut ov)) };
+                        let ready = if res.is_ok() {
+                            true
+                        } else if unsafe { GetLastError() } == ERROR_IO_PENDING {
+                            let mut got = false;
+                            loop {
+                                if stop.load(Ordering::Relaxed) {
+                                    unsafe {
+                                        let _ = CancelIoEx(h, Some(&ov));
+                                    }
+                                    break;
+                                }
+                                let wait = unsafe { WaitForSingleObject(ev, 200) };
+                                if wait == WAIT_OBJECT_0 {
+                                    got = unsafe { GetOverlappedResult(h, &ov, &mut read, false).is_ok() };
+                                    break;
+                                } else if wait != WAIT_TIMEOUT {
+                                    break;
+                                }
+                            }
+                            got
+                        } else {
+                            break;
+                        };
+
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if !ready || read < 2 {
+                            break;
+                        }
+                        if let Some(hid_ev) = decode_asus_hotkey(&buf[..read as usize]) {
+                            let _ = tx.send(hid_ev);
+                        }
+                    }
+
+                    unsafe {
+                        let _ = CancelIoEx(h, None);
+                        let _ = CloseHandle(ev);
+                        let _ = CloseHandle(h);
+                    }
+                    if !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                }
+            })
+            .ok()
+    }
 }
 
 #[cfg(target_os = "windows")]
 pub use win::{
     apply_aura_power, apply_keyboard_aura, apply_rear_window_aura, detect_counts, init_hid,
-    set_keyboard_brightness,
+    set_keyboard_brightness, spawn_input_listener,
 };
 
 #[cfg(test)]
@@ -432,5 +606,24 @@ mod tests {
         let off = build_aura_message(AuraMode::Static, [0, 0, 0], [0, 0, 0], AuraSpeed::Fast);
         assert_eq!(off[7], 0xF5);
         assert_eq!(off[9], 0xFF);
+    }
+
+    #[test]
+    fn hotkey_report_decoder() {
+        assert_eq!(decode_asus_hotkey(&[0x5A, 95]), Some(HidEvent::Z13SideButton));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 174]), Some(HidEvent::CyclePerformance));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 153]), Some(HidEvent::CyclePerformance));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 93]), Some(HidEvent::CyclePerformance));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 199]), Some(HidEvent::CycleBacklight));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 197]), Some(HidEvent::BacklightDown));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 196]), Some(HidEvent::BacklightUp));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 179]), Some(HidEvent::CycleAuraMode));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 178]), Some(HidEvent::CycleAuraMode));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 158]), Some(HidEvent::ToggleFnLock));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 189]), Some(HidEvent::TabletModeChanged));
+        assert_eq!(decode_asus_hotkey(&[0x5A, 236]), None);
+        assert_eq!(decode_asus_hotkey(&[0x5A, 0]), None);
+        assert_eq!(decode_asus_hotkey(&[0x5D, 95]), None);
+        assert_eq!(decode_asus_hotkey(&[0x5A]), None);
     }
 }

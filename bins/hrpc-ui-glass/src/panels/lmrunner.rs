@@ -23,6 +23,25 @@ impl LmRunnerPanel {
         let bin = st
             .and_then(|v| v.get("llama_server_bin").and_then(|x| x.as_str()))
             .unwrap_or("Not slotted in");
+        let active_runner = st
+            .and_then(|v| v.get("active_runner").and_then(|x| x.as_str()))
+            .unwrap_or("gufo");
+        let bridge_online = st
+            .and_then(|v| v.get("bridge_online").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+        let bridge_url = st
+            .and_then(|v| v.get("bridge_url").and_then(|x| x.as_str()))
+            .unwrap_or("http://127.0.0.1:8089/")
+            .to_string();
+        let mutex_held = st
+            .and_then(|v| v.get("control_mutex_held").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+        let vram_gb = st
+            .and_then(|v| v.get("vram_mode_gb").and_then(|x| x.as_u64()))
+            .unwrap_or(96);
+        let large_ctx = st
+            .and_then(|v| v.get("large_context").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
 
         ui.card(|ui| {
             ui.horizontal(|ui| {
@@ -37,9 +56,118 @@ impl LmRunnerPanel {
                         Color::gray(0.6)
                     },
                 );
+                ui.space(4.0);
+                badge_pill(
+                    ui,
+                    if bridge_online { "BRIDGE UP" } else { "BRIDGE OFF" },
+                    if bridge_online {
+                        Color::hex(0x38BDF8)
+                    } else {
+                        Color::gray(0.6)
+                    },
+                );
+                ui.space(4.0);
+                badge_pill(
+                    ui,
+                    if mutex_held { "OWNED" } else { "INACTIVE" },
+                    if mutex_held {
+                        Color::hex(0x34D399)
+                    } else {
+                        Color::hex(0xFBBF24)
+                    },
+                );
             });
             ui.secondary(&format!("Active URL: {active_url}"));
             ui.caption(&format!("Server Binary (zero-copy): {bin}"));
+
+            ui.horizontal(|ui| {
+                ui.caption("Runner:");
+                for (key, lbl) in [
+                    ("gufo", "Gufo"),
+                    ("halobox", "halo-box"),
+                    ("lemonade", "Lemonade"),
+                    ("pair", "Coding Pair"),
+                ] {
+                    let btn = if active_runner.eq_ignore_ascii_case(key) {
+                        ui.prominent_button(lbl)
+                    } else {
+                        ui.button(lbl)
+                    };
+                    if btn.clicked() {
+                        ctx.client.call_rpc(
+                            "lmrunner.switch_runner",
+                            json!({ "runner": key }),
+                            Some(format!("Switching runner -> {lbl}")),
+                            true,
+                        );
+                    }
+                }
+                if ui.add(Button::new("Stop Active LLM").tinted(Color::RED)).clicked() {
+                    ctx.client.call_rpc(
+                        "lmrunner.stop_all_llm",
+                        json!({}),
+                        Some("Stopped active LLM backend".into()),
+                        true,
+                    );
+                }
+            });
+
+            ui.horizontal(|ui| {
+                if ui.button("Open LM Chat ↗").clicked() {
+                    let _ = hrpc_hal::open_url_in_browser(&bridge_url);
+                }
+                if ui.button(if bridge_online { "Restart Bridge" } else { "Start Bridge" }).clicked() {
+                    ctx.client.call_rpc(
+                        "lmrunner.bridge_start",
+                        json!({ "restart": bridge_online }),
+                        Some("Search bridge starting…".into()),
+                        true,
+                    );
+                }
+                if bridge_online && ui.button("Stop Bridge").clicked() {
+                    ctx.client.call_rpc(
+                        "lmrunner.bridge_stop",
+                        json!({}),
+                        Some("Search bridge stopped".into()),
+                        true,
+                    );
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.caption("VRAM Profile:");
+                for gb in [64u64, 96u64] {
+                    let lbl = format!("{gb} GB");
+                    let btn = if vram_gb == gb {
+                        ui.prominent_button(&lbl)
+                    } else {
+                        ui.button(&lbl)
+                    };
+                    if btn.clicked() {
+                        ctx.client.call_rpc(
+                            "lmrunner.set_vram_mode",
+                            json!({ "gb": gb }),
+                            Some(format!("VRAM profile -> {gb} GB")),
+                            true,
+                        );
+                    }
+                }
+                if ui
+                    .button(if large_ctx {
+                        "409k Context: ON"
+                    } else {
+                        "409k Context: OFF"
+                    })
+                    .clicked()
+                {
+                    ctx.client.call_rpc(
+                        "lmrunner.set_large_context",
+                        json!({ "enabled": !large_ctx }),
+                        Some(format!("409k context -> {}", !large_ctx)),
+                        true,
+                    );
+                }
+            });
 
             if let Some(runners) = st.and_then(|v| v.get("runners").and_then(|x| x.as_array())) {
                 ui.separator();
@@ -55,13 +183,16 @@ impl LmRunnerPanel {
                     let tok_s = r
                         .pointer("/metrics/predicted_tok_per_sec")
                         .and_then(|x| x.as_f64())
+                        .or_else(|| r.pointer("/metrics/slot_tok_per_sec").and_then(|x| x.as_f64()))
                         .map(|t| format!("{t:.1} tok/s"))
                         .unwrap_or_else(|| "—".into());
-                    let pp_s = r
-                        .pointer("/metrics/prompt_tok_per_sec")
-                        .and_then(|x| x.as_f64())
-                        .map(|t| format!("{t:.0} pp/s"))
-                        .unwrap_or_else(|| "—".into());
+                    let slots_s = match (
+                        r.pointer("/metrics/busy_slots").and_then(|x| x.as_u64()),
+                        r.pointer("/metrics/total_slots").and_then(|x| x.as_u64()),
+                    ) {
+                        (Some(b), Some(t)) => format!("{b}/{t} slots"),
+                        _ => "—".into(),
+                    };
                     let kv = r
                         .pointer("/metrics/kv_cache_usage_ratio")
                         .and_then(|x| x.as_f64())
@@ -79,7 +210,7 @@ impl LmRunnerPanel {
                             },
                         );
                         ui.space(6.0);
-                        ui.label(&format!("{name} (:{port})  •  {tok_s}  •  {pp_s}  •  {kv}"));
+                        ui.label(&format!("{name} (:{port})  •  {tok_s}  •  {slots_s}  •  {kv}"));
                         if let Some(p) = pid
                             && ui.add(Button::new("Unload").tinted(Color::RED)).clicked()
                         {
@@ -220,6 +351,62 @@ impl LmRunnerPanel {
     }
 
     fn render_models_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let gresp = ctx.snap.rpc("lmrunner.gufo_models");
+        let gufo_presets = gresp
+            .and_then(|v| v.get("models").and_then(|x| x.as_array()))
+            .cloned()
+            .unwrap_or_default();
+        let active_gufo = gresp
+            .and_then(|v| v.get("active_model").and_then(|x| x.as_str()))
+            .unwrap_or("");
+
+        if !gufo_presets.is_empty() {
+            ui.card(|ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("Quick Presets");
+                    ui.space(8.0);
+                    badge_pill(
+                        ui,
+                        &format!("{} presets", gufo_presets.len()),
+                        ui.ctx.theme.accent,
+                    );
+                });
+                for p in &gufo_presets {
+                    let key = p.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                    let label = p.get("label").and_then(|v| v.as_str()).unwrap_or(key);
+                    let est = p.get("est_vram_gb").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let fits = p.get("fits_vram").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let is_act = key.eq_ignore_ascii_case(active_gufo);
+                    ui.horizontal(|ui| {
+                        badge_pill(
+                            ui,
+                            if fits { "FITS" } else { ">VRAM" },
+                            if fits {
+                                Color::hex(0x34D399)
+                            } else {
+                                Color::hex(0xFBBF24)
+                            },
+                        );
+                        ui.space(6.0);
+                        ui.label(&format!("{label}  (~{est:.0} GB)"));
+                        let btn = if is_act {
+                            ui.prominent_button("Active")
+                        } else {
+                            ui.button("Switch")
+                        };
+                        if btn.clicked() && fits {
+                            ctx.client.call_rpc(
+                                "lmrunner.switch_runner",
+                                json!({ "runner": "gufo", "model": key }),
+                                Some(format!("Loading preset {key}…")),
+                                true,
+                            );
+                        }
+                    });
+                }
+            });
+        }
+
         let mresp = ctx.snap.rpc("lmrunner.models");
         let models = mresp
             .and_then(|v| v.get("models").and_then(|x| x.as_array()))
@@ -289,7 +476,12 @@ impl GlassPanel for LmRunnerPanel {
     }
 
     fn poll_methods(&self, _snap: &UiSnapshot) -> Vec<&'static str> {
-        vec!["lmrunner.status", "lmrunner.models", "lmrunner.datasets"]
+        vec![
+            "lmrunner.status",
+            "lmrunner.gufo_models",
+            "lmrunner.models",
+            "lmrunner.datasets",
+        ]
     }
 
     fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {

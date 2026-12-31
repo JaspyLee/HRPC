@@ -323,9 +323,88 @@ pub fn clamp_tdp_triplet(spl: u32, sppt: u32, fppt: u32) -> (u32, u32, u32) {
     (s, sp, fp)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SideButtonAction {
+    #[default]
+    ToggleWindow,
+    CyclePerformance,
+    ToggleRefreshRate,
+    ToggleBuiltInDisplay,
+    ToggleBacklight,
+    None,
+}
+
+impl SideButtonAction {
+    pub const ALL: [SideButtonAction; 6] = [
+        SideButtonAction::ToggleWindow,
+        SideButtonAction::CyclePerformance,
+        SideButtonAction::ToggleRefreshRate,
+        SideButtonAction::ToggleBuiltInDisplay,
+        SideButtonAction::ToggleBacklight,
+        SideButtonAction::None,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SideButtonAction::ToggleWindow => "toggle_window",
+            SideButtonAction::CyclePerformance => "cycle_performance",
+            SideButtonAction::ToggleRefreshRate => "toggle_refresh_rate",
+            SideButtonAction::ToggleBuiltInDisplay => "toggle_builtin_display",
+            SideButtonAction::ToggleBacklight => "toggle_backlight",
+            SideButtonAction::None => "none",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SideButtonAction::ToggleWindow => "Toggle UI",
+            SideButtonAction::CyclePerformance => "Cycle Mode",
+            SideButtonAction::ToggleRefreshRate => "Toggle Hz",
+            SideButtonAction::ToggleBuiltInDisplay => "Toggle Panel",
+            SideButtonAction::ToggleBacklight => "Backlight",
+            SideButtonAction::None => "Off",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+            "toggle_window" | "togglewindow" | "ui" | "window" => Some(Self::ToggleWindow),
+            "cycle_performance" | "cycleperformance" | "cycle_mode" | "mode" => {
+                Some(Self::CyclePerformance)
+            }
+            "toggle_refresh_rate" | "togglerefreshrate" | "toggle_hz" | "hz" => {
+                Some(Self::ToggleRefreshRate)
+            }
+            "toggle_builtin_display"
+            | "togglebuiltindisplay"
+            | "toggle_panel"
+            | "panel"
+            | "display" => Some(Self::ToggleBuiltInDisplay),
+            "toggle_backlight" | "togglebacklight" | "backlight" => Some(Self::ToggleBacklight),
+            "none" | "off" | "disabled" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
 /// Clamps battery charge cap percentage safely to ASUS EC bounds (`40..=100`).
 pub fn clamp_battery_limit(limit: u8) -> u8 {
     limit.clamp(40, 100)
+}
+
+/// Clamps CPU Curve Optimizer undervolt steps safely (`-40..=0`).
+pub fn clamp_cpu_undervolt(v: i32) -> i32 {
+    v.clamp(-40, 0)
+}
+
+/// Clamps iGPU Curve Optimizer undervolt steps safely (`-30..=0`).
+pub fn clamp_igpu_undervolt(v: i32) -> i32 {
+    v.clamp(-30, 0)
+}
+
+/// Clamps CPU thermal limit safely (`60..=95` °C).
+pub fn clamp_temp_limit(v: u32) -> u32 {
+    v.clamp(60, 95)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -335,6 +414,10 @@ pub struct ModeProfile {
     pub spl_watts: u32,
     pub sppt_watts: u32,
     pub fppt_watts: u32,
+    pub apply_smu: bool,
+    pub cpu_undervolt: i32,
+    pub igpu_undervolt: i32,
+    pub cpu_temp_limit: u32,
     pub apply_fans: bool,
     pub cpu_fan: FanCurve,
     pub gpu_fan: FanCurve,
@@ -357,6 +440,10 @@ impl ModeProfile {
                 spl_watts: 35,
                 sppt_watts: 45,
                 fppt_watts: 55,
+                apply_smu: false,
+                cpu_undervolt: 0,
+                igpu_undervolt: 0,
+                cpu_temp_limit: 95,
                 apply_fans: false,
                 cpu_fan: FanCurve::default_cpu(mode),
                 gpu_fan: FanCurve::default_gpu(mode),
@@ -369,6 +456,10 @@ impl ModeProfile {
                 spl_watts: 50,
                 sppt_watts: 62,
                 fppt_watts: 84,
+                apply_smu: false,
+                cpu_undervolt: 0,
+                igpu_undervolt: 0,
+                cpu_temp_limit: 95,
                 apply_fans: false,
                 cpu_fan: FanCurve::default_cpu(mode),
                 gpu_fan: FanCurve::default_gpu(mode),
@@ -381,6 +472,10 @@ impl ModeProfile {
                 spl_watts: 70,
                 sppt_watts: 80,
                 fppt_watts: 93,
+                apply_smu: false,
+                cpu_undervolt: 0,
+                igpu_undervolt: 0,
+                cpu_temp_limit: 95,
                 apply_fans: false,
                 cpu_fan: FanCurve::default_cpu(mode),
                 gpu_fan: FanCurve::default_gpu(mode),
@@ -419,6 +514,8 @@ pub struct Z13Config {
     pub fn_lock: bool,
     pub boot_sound: bool,
     pub status_led: bool,
+    pub side_button_action: SideButtonAction,
+    pub keep_awake: bool,
 }
 
 impl Default for Z13Config {
@@ -452,6 +549,8 @@ impl Default for Z13Config {
             fn_lock: false,
             boot_sound: false,
             status_led: true,
+            side_button_action: SideButtonAction::ToggleWindow,
+            keep_awake: false,
         }
     }
 }
@@ -605,5 +704,58 @@ mod tests {
         assert_eq!(cfg.max_refresh_rate, 180);
         assert_eq!(cfg.profile(PerformanceMode::Turbo).spl_watts, 93);
         assert_eq!(cfg.profile(PerformanceMode::Silent).spl_watts, 35);
+    }
+
+    #[test]
+    fn side_button_and_smu_clamping() {
+        assert_eq!(
+            SideButtonAction::parse("toggle_builtin_display"),
+            Some(SideButtonAction::ToggleBuiltInDisplay)
+        );
+        assert_eq!(
+            SideButtonAction::parse("CyclePerformance"),
+            Some(SideButtonAction::CyclePerformance)
+        );
+        assert_eq!(SideButtonAction::parse("off"), Some(SideButtonAction::None));
+        assert_eq!(SideButtonAction::parse("bogus"), None);
+
+        assert_eq!(clamp_cpu_undervolt(-60), -40);
+        assert_eq!(clamp_cpu_undervolt(5), 0);
+        assert_eq!(clamp_cpu_undervolt(-20), -20);
+        assert_eq!(clamp_igpu_undervolt(-45), -30);
+        assert_eq!(clamp_igpu_undervolt(10), 0);
+        assert_eq!(clamp_temp_limit(40), 60);
+        assert_eq!(clamp_temp_limit(105), 95);
+        assert_eq!(clamp_temp_limit(85), 85);
+    }
+
+    #[test]
+    fn legacy_import_ignores_tv_wake_and_imports_smu_and_side_button() {
+        let legacy = r#"{
+            "active_mode": "Balanced",
+            "side_button_action": "ToggleBuiltInDisplay",
+            "keep_awake": true,
+            "tv_wake": { "enabled": true, "mac": "AA:BB:CC:DD:EE:FF" },
+            "profiles": {
+                "balanced": {
+                    "apply_power": true,
+                    "spl_watts": 60,
+                    "sppt_watts": 70,
+                    "fppt_watts": 85,
+                    "apply_smu": true,
+                    "cpu_undervolt": -18,
+                    "igpu_undervolt": -10,
+                    "cpu_temp_limit": 88
+                }
+            }
+        }"#;
+        let cfg = Z13Config::import_legacy_json(legacy).unwrap();
+        assert_eq!(cfg.side_button_action, SideButtonAction::ToggleBuiltInDisplay);
+        assert!(cfg.keep_awake);
+        let p = cfg.profile(PerformanceMode::Balanced);
+        assert!(p.apply_smu);
+        assert_eq!(p.cpu_undervolt, -18);
+        assert_eq!(p.igpu_undervolt, -10);
+        assert_eq!(p.cpu_temp_limit, 88);
     }
 }

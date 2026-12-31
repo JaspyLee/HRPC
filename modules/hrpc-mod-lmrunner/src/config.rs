@@ -67,6 +67,11 @@ impl RunnerManifest {
     }
 }
 
+/// Returns whether an estimated VRAM footprint (GB) fits safely under the selected VRAM allocation mode.
+pub fn fits_vram_mode(est_gb: f64, vram_mode_gb: u32) -> bool {
+    vram_mode_gb >= 96 || est_gb <= 60.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LmRunnerConfig {
@@ -78,6 +83,21 @@ pub struct LmRunnerConfig {
     pub preferred_trainer_peer: String,
     pub eco_fallback_peer: String,
     pub off_grid_offload: bool,
+    pub vram_mode_gb: u32,
+    pub large_context: bool,
+    pub active_runner: String,
+    pub gufo_model: String,
+    pub halobox_model: String,
+    pub halobox_mode: String,
+    pub lemonade_model: String,
+    pub lemonade_backend: String,
+    pub bridge_python: String,
+    pub bridge_script: String,
+    pub bridge_port: u16,
+    pub lemond_bin: String,
+    pub claim_control_mutex: bool,
+    pub auto_start_bridge: bool,
+    pub keep_awake_while_busy: bool,
     pub runners: Vec<RunnerManifest>,
 }
 
@@ -92,6 +112,21 @@ impl Default for LmRunnerConfig {
             preferred_trainer_peer: "pc-9800x3d-5070".to_string(),
             eco_fallback_peer: "mac-mini-m4".to_string(),
             off_grid_offload: true,
+            vram_mode_gb: 96,
+            large_context: false,
+            active_runner: "gufo".to_string(),
+            gufo_model: "flashnext".to_string(),
+            halobox_model: String::new(),
+            halobox_mode: "mtp".to_string(),
+            lemonade_model: String::new(),
+            lemonade_backend: "vulkan".to_string(),
+            bridge_python: String::new(),
+            bridge_script: String::new(),
+            bridge_port: 8089,
+            lemond_bin: String::new(),
+            claim_control_mutex: true,
+            auto_start_bridge: true,
+            keep_awake_while_busy: true,
             runners: Vec::new(),
         }
     }

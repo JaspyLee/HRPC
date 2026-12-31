@@ -262,7 +262,7 @@ async fn internal_shutdown(State(st): State<Arc<DaemonState>>) -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     let args = Args::parse();
     let slot = SlotId::parse(&args.slot).unwrap_or(SlotId::A);

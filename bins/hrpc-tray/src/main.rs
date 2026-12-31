@@ -20,10 +20,10 @@ const MODULE_ITEMS: &[(&str, &str)] = &[
     ("power", "Wall Power Estimator"),
     ("telemetry", "Hardware Telemetry"),
     ("tuning", "Performance & Tuning"),
-    ("surfaces", "RYUO III & Aura RGB"),
+    ("surfaces", "Lighting & Surfaces"),
     ("peripherals", "Controllers & Haptics"),
     ("ds_bt_mic", "DualSense BT Mic Bridge"),
-    ("av", "Display & LG C1 AV"),
+    ("av", "Display & AV"),
     ("ops", "Services, Updates & Logs"),
     ("ai", "AI / ComfyUI & CivitAI"),
     ("lmrunner", "LM-Runner / Local LLM"),
@@ -34,8 +34,13 @@ struct TraySnapshot {
     online: bool,
     status_line: String,
     comfy_line: String,
+    lm_line: String,
+    bridge_url: String,
+    vram_gb: u64,
     controllers_line: String,
     peers_line: String,
+    has_tv_wake: bool,
+    has_panel_power_off: bool,
     module_enabled: HashMap<String, bool>,
 }
 
@@ -65,8 +70,13 @@ fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
             online: false,
             status_line: "HRPC Edge: Offline".into(),
             comfy_line: "ComfyUI: —".into(),
+            lm_line: "LM-Runner: —".into(),
+            bridge_url: "http://127.0.0.1:8089/".into(),
+            vram_gb: 96,
             controllers_line: "Controllers: —".into(),
             peers_line: "Fleet Peers: —".into(),
+            has_tv_wake: false,
+            has_panel_power_off: false,
             module_enabled: HashMap::new(),
         };
     };
@@ -100,8 +110,49 @@ fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
         .ok()
         .and_then(|r| r.json().ok())
         .unwrap_or_default();
+    let has_tv_wake = modules
+        .iter()
+        .any(|m| m.enabled && m.capabilities.iter().any(|c| c == "tv_wake"));
+    let has_panel_power_off = modules
+        .iter()
+        .any(|m| m.enabled && m.capabilities.iter().any(|c| c == "panel_power_off"));
     let module_enabled: HashMap<String, bool> =
         modules.into_iter().map(|m| (m.id, m.enabled)).collect();
+
+    let (lm_line, bridge_url, vram_gb) = match call_rpc(client, "lmrunner.status", json!({})) {
+        Some(lm) => {
+            let runner = lm
+                .get("active_runner")
+                .and_then(|v| v.as_str())
+                .unwrap_or("idle");
+            let br_up = lm
+                .get("bridge_online")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let br_url = lm
+                .get("bridge_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("http://127.0.0.1:8089/")
+                .to_string();
+            let vgb = lm
+                .get("vram_mode_gb")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(96);
+            (
+                format!(
+                    "LM-Runner: {runner} • Bridge {} • {vgb} GB",
+                    if br_up { "UP" } else { "OFF" }
+                ),
+                br_url,
+                vgb,
+            )
+        }
+        None => (
+            "LM-Runner: Module Off".into(),
+            "http://127.0.0.1:8089/".into(),
+            96,
+        ),
+    };
 
     let comfy_line = match call_rpc(client, "ai.status", json!({})) {
         Some(a) => {
@@ -148,8 +199,13 @@ fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
             edge.active_slot.as_str().to_uppercase()
         ),
         comfy_line,
+        lm_line,
+        bridge_url,
+        vram_gb,
         controllers_line,
         peers_line,
+        has_tv_wake,
+        has_panel_power_off,
         module_enabled,
     }
 }
@@ -308,6 +364,33 @@ fn main() {
         &item_ai_tab,
     ]);
 
+    let sub_lm = Submenu::new("LM-Runner / Local LLM", true);
+    let item_lm_status = MenuItem::new("LM-Runner: —", false, None);
+    let item_lm_chat = MenuItem::new("Open LM Chat (Web)", true, None);
+    let item_lm_gufo = MenuItem::new("Switch Runner: Gufo", true, None);
+    let item_lm_hb = MenuItem::new("Switch Runner: halo-box", true, None);
+    let item_lm_lem = MenuItem::new("Switch Runner: Lemonade", true, None);
+    let item_lm_pair = MenuItem::new("Switch Runner: Coding Pair", true, None);
+    let item_lm_stop = MenuItem::new("Stop Active LLM", true, None);
+    let item_lm_bridge = MenuItem::new("Restart Search Bridge (:8089)", true, None);
+    let item_lm_vram = MenuItem::new("Toggle VRAM Mode (64 / 96 GB)", true, None);
+    let item_lm_tab = MenuItem::new("Open LLM Tab (Glass UI)", true, None);
+    let _ = sub_lm.append_items(&[
+        &item_lm_status,
+        &PredefinedMenuItem::separator(),
+        &item_lm_chat,
+        &item_lm_tab,
+        &PredefinedMenuItem::separator(),
+        &item_lm_gufo,
+        &item_lm_hb,
+        &item_lm_lem,
+        &item_lm_pair,
+        &item_lm_stop,
+        &PredefinedMenuItem::separator(),
+        &item_lm_bridge,
+        &item_lm_vram,
+    ]);
+
     let sub_ctrl = Submenu::new("Controllers", true);
     let item_ctrl_status = MenuItem::new("Connected: —", false, None);
     let item_ctrl_disconnect = MenuItem::new("Disconnect All Controllers", true, None);
@@ -318,7 +401,7 @@ fn main() {
     ]);
 
     let item_hz = MenuItem::new("Toggle Refresh Rate (60 / Max Hz)", true, None);
-    let item_wake_tv = MenuItem::new("Wake LG C1 TV", true, None);
+    let item_av_extra = MenuItem::new("External AV: Detecting…", false, None);
     let item_swap = MenuItem::new("Hot-Swap Daemon Slot (A ↔ B)", true, None);
     let item_quit_tray = MenuItem::new("Quit HRPC Tray", true, None);
     let item_stop_all = MenuItem::new("Stop HRPC Service & Tray", true, None);
@@ -335,10 +418,11 @@ fn main() {
         &PredefinedMenuItem::separator(),
         &sub_modules,
         &sub_ai,
+        &sub_lm,
         &sub_ctrl,
         &PredefinedMenuItem::separator(),
         &item_hz,
-        &item_wake_tv,
+        &item_av_extra,
         &item_swap,
         &PredefinedMenuItem::separator(),
         &item_quit_tray,
@@ -393,9 +477,18 @@ fn main() {
     let id_comfy_open = item_comfy_open.id().clone();
     let id_smart_sorter = item_smart_sorter.id().clone();
     let id_ai_tab = item_ai_tab.id().clone();
+    let id_lm_chat = item_lm_chat.id().clone();
+    let id_lm_gufo = item_lm_gufo.id().clone();
+    let id_lm_hb = item_lm_hb.id().clone();
+    let id_lm_lem = item_lm_lem.id().clone();
+    let id_lm_pair = item_lm_pair.id().clone();
+    let id_lm_stop = item_lm_stop.id().clone();
+    let id_lm_bridge = item_lm_bridge.id().clone();
+    let id_lm_vram = item_lm_vram.id().clone();
+    let id_lm_tab = item_lm_tab.id().clone();
     let id_ctrl_disconnect = item_ctrl_disconnect.id().clone();
     let id_hz = item_hz.id().clone();
-    let id_wake_tv = item_wake_tv.id().clone();
+    let id_av_extra = item_av_extra.id().clone();
     let id_swap = item_swap.id().clone();
     let id_quit_tray = item_quit_tray.id().clone();
     let id_stop_all = item_stop_all.id().clone();
@@ -458,12 +551,41 @@ fn main() {
                 let _ = hrpc_hal::open_url_in_browser(&format!("{BASE_URL}/models"));
             } else if ev.id == id_ai_tab {
                 toggle_native_glass_ui(Some("ai"));
+            } else if ev.id == id_lm_chat {
+                let url = shared.lock().bridge_url.clone();
+                let _ = hrpc_hal::open_url_in_browser(if url.is_empty() {
+                    "http://127.0.0.1:8089/"
+                } else {
+                    &url
+                });
+            } else if ev.id == id_lm_tab {
+                toggle_native_glass_ui(Some("lmrunner"));
+            } else if ev.id == id_lm_gufo {
+                spawn_action("lmrunner.switch_runner", json!({ "runner": "gufo" }));
+            } else if ev.id == id_lm_hb {
+                spawn_action("lmrunner.switch_runner", json!({ "runner": "halobox" }));
+            } else if ev.id == id_lm_lem {
+                spawn_action("lmrunner.switch_runner", json!({ "runner": "lemonade" }));
+            } else if ev.id == id_lm_pair {
+                spawn_action("lmrunner.switch_runner", json!({ "runner": "pair" }));
+            } else if ev.id == id_lm_stop {
+                spawn_action("lmrunner.stop_all_llm", json!({}));
+            } else if ev.id == id_lm_bridge {
+                spawn_action("lmrunner.bridge_start", json!({ "restart": true }));
+            } else if ev.id == id_lm_vram {
+                let next_gb = if shared.lock().vram_gb <= 64 { 96 } else { 64 };
+                spawn_action("lmrunner.set_vram_mode", json!({ "gb": next_gb }));
             } else if ev.id == id_ctrl_disconnect {
                 spawn_action("peripherals.disconnect_all", json!({}));
             } else if ev.id == id_hz {
                 spawn_action("av.toggle_hz", json!({}));
-            } else if ev.id == id_wake_tv {
-                spawn_action("av.wake_tv", json!({}));
+            } else if ev.id == id_av_extra {
+                let snap = shared.lock().clone();
+                if snap.has_tv_wake {
+                    spawn_action("av.wake_tv", json!({}));
+                } else if snap.has_panel_power_off {
+                    spawn_action("av.toggle_panel", json!({}));
+                }
             } else if ev.id == id_swap {
                 spawn_edge_post("/edge/v1/swap");
             } else if ev.id == id_quit_tray {
@@ -489,7 +611,18 @@ fn main() {
             item_status.set_text(&snap.status_line);
             item_peers.set_text(&snap.peers_line);
             item_comfy_status.set_text(&snap.comfy_line);
+            item_lm_status.set_text(&snap.lm_line);
             item_ctrl_status.set_text(&snap.controllers_line);
+            if snap.has_tv_wake {
+                item_av_extra.set_text("Wake LG C1 TV");
+                item_av_extra.set_enabled(true);
+            } else if snap.has_panel_power_off {
+                item_av_extra.set_text("Toggle Built-In Panel");
+                item_av_extra.set_enabled(true);
+            } else {
+                item_av_extra.set_text("External AV: N/A");
+                item_av_extra.set_enabled(false);
+            }
             for (_, mod_key, chk) in &mod_ids {
                 if let Some(&en) = snap.module_enabled.get(mod_key) {
                     chk.set_checked(en);

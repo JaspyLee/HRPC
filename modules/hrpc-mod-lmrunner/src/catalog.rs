@@ -1,9 +1,10 @@
 //! Zero-copy LM-Runner / LocalAI discovery, multi-shard GGUF catalog, and LoRA dataset scanner.
 
-use crate::config::{LmRunnerConfig, RunnerManifest};
+use crate::config::{fits_vram_mode, LmRunnerConfig, RunnerManifest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -11,10 +12,24 @@ use walkdir::WalkDir;
 pub struct SlotInReport {
     pub root_dir: String,
     pub llama_server_bin: String,
+    pub bridge_script: String,
+    pub lemond_bin: String,
     pub runners_found: usize,
     pub model_dirs: Vec<String>,
     pub sidecar_dirs: Vec<String>,
     pub models_found: usize,
+    pub gufo_models_found: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GufoModelPreset {
+    pub key: String,
+    pub label: String,
+    pub served_id: String,
+    pub path: String,
+    pub est_vram_gb: f64,
+    pub fits_vram: bool,
+    pub npu_ready: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,8 +142,259 @@ pub fn classify_quant(name: &str) -> (String, &'static str, &'static str) {
     (q.to_string(), tier, tc)
 }
 
+fn find_lemond(root: &Path) -> Option<PathBuf> {
+    let exe = if cfg!(target_os = "windows") {
+        "lemond.exe"
+    } else {
+        "lemond"
+    };
+    let lem_dir = root.join("lemonade");
+    if !lem_dir.is_dir() {
+        return None;
+    }
+    for entry in WalkDir::new(&lem_dir).max_depth(3).follow_links(false).into_iter().flatten() {
+        if entry.file_type().is_file()
+            && entry.file_name().to_string_lossy().eq_ignore_ascii_case(exe)
+        {
+            return Some(entry.into_path());
+        }
+    }
+    None
+}
+
+fn find_bridge_python(root: &Path) -> Option<String> {
+    let candidates = [
+        root.join("mcp-venv").join("Scripts").join("python.exe"),
+        root.join("mcp-venv").join("bin").join("python"),
+        root.join(".venv").join("Scripts").join("python.exe"),
+        root.join(".venv").join("bin").join("python"),
+    ];
+    for c in candidates {
+        if c.is_file() {
+            return Some(c.to_string_lossy().to_string());
+        }
+    }
+    Some(if cfg!(target_os = "windows") {
+        "python.exe".to_string()
+    } else {
+        "python3".to_string()
+    })
+}
+
+/// Scans installed Gufo preset GGUFs under `<root_dir>/gufo-models/` zero-copy.
+pub fn scan_gufo_models(root_dir: &str, vram_mode_gb: u32) -> Vec<GufoModelPreset> {
+    if root_dir.trim().is_empty() {
+        return Vec::new();
+    }
+    let root = Path::new(root_dir);
+    let gdir = root.join("gufo-models");
+    let npu_k = root.join("gufo").join("npu-tools").join("runtime_k").is_dir();
+    let npu_mk = root.join("gufo").join("npu-tools").join("runtime_mk").is_dir();
+
+    let specs: &[(&str, &str, &str, &str, f64, bool)] = &[
+        (
+            "qwen36heretic",
+            "Qwen3.6-35B-A3B Heretic Q4_K_XL (+ NPU + DFlash2/MTP)",
+            "qwen36-35b-heretic",
+            "qwen36-35b-heretic/Qwen3.6-35B-A3B-heretic.Q4_K_XL.gguf",
+            30.0,
+            npu_k,
+        ),
+        (
+            "qwen4",
+            "Unsloth Qwen4-35B-A3B UD-Q4_K_XL (+ Vision + MTP)",
+            "qwen4-35b",
+            "qwen4-35b/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+            44.0,
+            npu_mk,
+        ),
+        (
+            "qwen4heretic",
+            "Qwen4-35B-A3B Heretic UD-Q4_K_XL (+ Vision + MTP)",
+            "qwen4-35b-heretic",
+            "qwen4-35b-heretic/UD-Q4_K_XL/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf",
+            44.0,
+            npu_mk,
+        ),
+        (
+            "qwen4q6",
+            "Qwen4-35B-A3B Uncensored UD-Q6_K_XL (+ Vision + DFlash2)",
+            "qwen4-35b-q6",
+            "qwen4-35b-q6/unsloth/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+            44.0,
+            false,
+        ),
+        (
+            "nemochonk",
+            "NemoChonk 95B Heretic UD-Q4_K_XL (+ Vision + MTP)",
+            "nemochonk-95b-heretic",
+            "nemochonk-95b-heretic/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Heretic-Uncensored-UD-Q4_K_XL-00001-of-00002.gguf",
+            64.0,
+            false,
+        ),
+        (
+            "flashnext",
+            "Unsloth Qwen3.8-Flash-Next UD-Q4_K_XL",
+            "flash-next",
+            "flash-next/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00003.gguf",
+            92.0,
+            false,
+        ),
+        (
+            "orca",
+            "NeosQ Qwen3.8-Flash-Next-Uncensored UD-Q4_K_XL (+ NPU + DFlash2)",
+            "flash-next-uncensored",
+            "flash-next-uncensored-ud/Qwen3.8-Flash-Next-Uncensored-UD-Q4_K_XL-00003-of-00003.gguf",
+            92.0,
+            npu_k || npu_mk,
+        ),
+    ];
+
+    let mut out = Vec::new();
+    for &(key, label, served_id, rel, est, npu_ready) in specs {
+        let p = gdir.join(rel);
+        let exists = p.is_file() || (key == "flashnext" && gdir.is_dir());
+        if !exists {
+            continue;
+        }
+        out.push(GufoModelPreset {
+            key: key.to_string(),
+            label: label.to_string(),
+            served_id: served_id.to_string(),
+            path: p.to_string_lossy().to_string(),
+            est_vram_gb: est,
+            fits_vram: fits_vram_mode(est, vram_mode_gb),
+            npu_ready,
+        });
+    }
+    out
+}
+
+/// Estimates VRAM requirement (GB) for a halo-box GGUF file (matching `qwen-tray.ps1`).
+pub fn estimate_halobox_vram_gb(root_dir: &str, file: &str) -> f64 {
+    if file.trim().is_empty() {
+        return 0.0;
+    }
+    let dir = Path::new(root_dir).join("halobox").join("models");
+    let path = dir.join(file);
+    if !path.is_file() {
+        return 0.0;
+    }
+    let low = file.to_ascii_lowercase();
+    let mut bytes = 0u64;
+    if low.contains("flash-next") && low.ends_with("-00001-of-00002.gguf") {
+        bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    } else if let Some((base, Some(_))) = Some(split_shard_key(file))
+        && file.contains("-of-")
+        && let Ok(entries) = fs::read_dir(&dir)
+    {
+        for e in entries.flatten() {
+            let fn_s = e.file_name().to_string_lossy().to_string();
+            if let (eb, Some(_)) = split_shard_key(&fn_s)
+                && eb.eq_ignore_ascii_case(&base)
+            {
+                bytes = bytes.saturating_add(e.metadata().map(|m| m.len()).unwrap_or(0));
+            }
+        }
+    } else {
+        bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    }
+
+    let size_gb = bytes as f64 / 1_073_741_824.0;
+    let is_ssm = fs_header_contains(&path, b".ssm.", 4 * 1024 * 1024);
+    let kv = if low.contains("flash-next") {
+        9.0
+    } else if is_ssm || low.contains("qwen4") {
+        6.5
+    } else {
+        (size_gb * 0.45).clamp(2.0, 12.0) + 1.5
+    };
+    ((size_gb + kv) * 10.0).round() / 10.0
+}
+
+/// Detects the best speculative decoding mode (`dflash`, `mtp`, or `ngram`) for a halo-box model.
+pub fn detect_best_halobox_mode(root_dir: &str, file: &str) -> String {
+    let root = Path::new(root_dir);
+    let path = root.join("halobox").join("models").join(file);
+    if !path.is_file() {
+        return "mtp".to_string();
+    }
+    let mut has_mtp = fs_header_contains(&path, b"nextn_predict_layers", 8 * 1024 * 1024);
+    let low = file.to_ascii_lowercase();
+    if !has_mtp
+        && (low.contains("muse-glimmer") || low.contains("muse_glimmer") || low.contains("muse glimmer"))
+        && root
+            .join("halobox")
+            .join("mtp")
+            .join("dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
+            .is_file()
+    {
+        return "dflash".to_string();
+    }
+    if !has_mtp
+        && low.contains("flash-next")
+        && root
+            .join("halobox")
+            .join("mtp")
+            .join("mtp-Qwen3.8-Flash-Next-Q4_0.gguf")
+            .is_file()
+    {
+        has_mtp = true;
+    } else if !has_mtp
+        && low.contains("qwen4")
+        && root
+            .join("halobox")
+            .join("mtp")
+            .join("mtp-Qwen4-35B-A3B-Q8_0.gguf")
+            .is_file()
+    {
+        has_mtp = true;
+    }
+    if has_mtp {
+        "mtp".to_string()
+    } else {
+        "ngram".to_string()
+    }
+}
+
+fn fs_header_contains(path: &Path, needle: &[u8], max_bytes: usize) -> bool {
+    if needle.is_empty() || max_bytes < needle.len() {
+        return false;
+    }
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let overlap = needle.len() - 1;
+    let chunk_size = 64 * 1024;
+    let mut buf = vec![0u8; chunk_size + overlap];
+    let mut carry = 0usize;
+    let mut scanned = 0usize;
+
+    while scanned < max_bytes {
+        let to_read = chunk_size.min(max_bytes - scanned);
+        let Ok(n) = f.read(&mut buf[carry..carry + to_read]) else {
+            return false;
+        };
+        if n == 0 {
+            break;
+        }
+        let filled = carry + n;
+        if buf[..filled].windows(needle.len()).any(|w| w == needle) {
+            return true;
+        }
+        scanned += n;
+        if filled >= overlap {
+            buf.copy_within(filled - overlap..filled, 0);
+            carry = overlap;
+        } else {
+            carry = filled;
+        }
+    }
+    false
+}
+
 /// Zero-copy slot-in of an existing LM-Runner / LocalAI / llama.cpp directory.
-/// Reads manifests and discovers binaries & GGUF folders without copying or modifying any files.
+/// Reads manifests, state files, and discovers binaries & GGUF folders without copying or modifying any files.
 pub fn slot_in(cfg: &mut LmRunnerConfig, root_path: &Path) -> Result<SlotInReport, String> {
     if !root_path.exists() {
         return Err(format!("path does not exist: {}", root_path.display()));
@@ -177,6 +443,65 @@ pub fn slot_in(cfg: &mut LmRunnerConfig, root_path: &Path) -> Result<SlotInRepor
         cfg.llama_server_bin = bin.to_string_lossy().to_string();
     }
 
+    // Discover gufo-search-bridge.py, Python venv, and lemond.exe zero-copy
+    let bridge_cand = root_p.join("gufo-search-bridge.py");
+    if bridge_cand.is_file() {
+        cfg.bridge_script = bridge_cand.to_string_lossy().to_string();
+        if let Some(py) = find_bridge_python(root_p) {
+            cfg.bridge_python = py;
+        }
+    }
+    if let Some(lem) = find_lemond(root_p) {
+        cfg.lemond_bin = lem.to_string_lossy().to_string();
+    }
+
+    // Read-only import of existing shared tray/chat state files if present
+    if let Ok(raw) = fs::read_to_string(root_p.join("vram-mode.txt")) {
+        let trimmed = raw.trim();
+        if trimmed == "64" {
+            cfg.vram_mode_gb = 64;
+        } else if trimmed == "96" {
+            cfg.vram_mode_gb = 96;
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(root_p.join("context-mode.txt")) {
+        cfg.large_context = raw.trim().eq_ignore_ascii_case("large");
+    }
+    if let Ok(raw) = fs::read_to_string(root_p.join("model.txt")) {
+        let m = raw.trim();
+        if !m.is_empty() {
+            cfg.gufo_model = m.to_string();
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(root_p.join("runner.txt")) {
+        let parts: Vec<&str> = raw.trim().split('|').collect();
+        if let Some(&r) = parts.first()
+            && matches!(r, "gufo" | "lemonade" | "halobox" | "pair")
+        {
+            cfg.active_runner = r.to_string();
+        }
+        if let Some(&lm) = parts.get(1)
+            && !lm.is_empty()
+        {
+            cfg.lemonade_model = lm.to_string();
+        }
+        if let Some(&be) = parts.get(2)
+            && matches!(be, "vulkan" | "rocm")
+        {
+            cfg.lemonade_backend = be.to_string();
+        }
+        if let Some(&hb) = parts.get(3)
+            && !hb.is_empty()
+        {
+            cfg.halobox_model = hb.to_string();
+        }
+        if let Some(&hm) = parts.get(4)
+            && matches!(hm, "mtp" | "dflash" | "dflash2" | "ngram" | "plain")
+        {
+            cfg.halobox_mode = hm.to_string();
+        }
+    }
+
     // Discover GGUF model & sidecar directories zero-copy
     let mut model_dirs = Vec::new();
     let mut sidecar_dirs = Vec::new();
@@ -219,17 +544,29 @@ pub fn slot_in(cfg: &mut LmRunnerConfig, root_path: &Path) -> Result<SlotInRepor
         let ds_cand = root_p.join("Datasets");
         if ds_cand.is_dir() {
             cfg.datasets_dir = ds_cand.to_string_lossy().to_string();
+        } else if let Some(prof) = std::env::var_os("USERPROFILE") {
+            let docs_ds = PathBuf::from(prof)
+                .join("Documents")
+                .join("LM-Runner")
+                .join("Datasets");
+            if docs_ds.is_dir() {
+                cfg.datasets_dir = docs_ds.to_string_lossy().to_string();
+            }
         }
     }
 
     let models = scan_gguf_models(&cfg.model_dirs, &cfg.sidecar_dirs);
+    let gufo_models = scan_gufo_models(&cfg.root_dir, cfg.vram_mode_gb);
     Ok(SlotInReport {
         root_dir: cfg.root_dir.clone(),
         llama_server_bin: cfg.llama_server_bin.clone(),
+        bridge_script: cfg.bridge_script.clone(),
+        lemond_bin: cfg.lemond_bin.clone(),
         runners_found: cfg.runners.len(),
         model_dirs: cfg.model_dirs.clone(),
         sidecar_dirs: cfg.sidecar_dirs.clone(),
         models_found: models.len(),
+        gufo_models_found: gufo_models.len(),
     })
 }
 

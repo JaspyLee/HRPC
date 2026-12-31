@@ -6,6 +6,7 @@
 
 param(
     [string]$HrpcBinDir = "",
+    [string]$LegacySmuBin = "D:\G-Helper\app\Pawn\RyzenSMU.bin",
     [switch]$NonInteractive,
     [switch]$KeepInference = $true
 )
@@ -56,10 +57,10 @@ Write-Host "Stopping legacy LM-Runner tray/web wrapper processes (KeepInference=
 $legacyProcs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
     $cmd = [string]$_.CommandLine
     if (-not $cmd) { return $false }
-    if ($KeepInference -and $cmd -match 'llama-server|gufo\.exe|lemond\.exe|ComfyUI\\main\.py') {
+    if ($KeepInference -and $cmd -match 'llama-server|gufo\.exe|lemond\.exe|gufo-search-bridge\.py|ComfyUI\\main\.py') {
         return $false
     }
-    $cmd -match 'qwen-tray\.ps1|remote_web\.py|agent_proxy\.py|LM-Runner'
+    $cmd -match 'qwen-tray\.ps1|remote_web\.py|agent_proxy\.py'
 }
 foreach ($p in $legacyProcs) {
     Write-Host "  Stopping legacy wrapper PID $($p.ProcessId): $($p.Name)"
@@ -89,6 +90,14 @@ foreach ($regPath in @(
             Write-Host "Removed legacy autostart entry '$($p.Name)' from $regPath."
         }
     }
+}
+
+# 4b. Stage PawnIO RyzenSMU.bin outside Git for Strix Halo SMU Curve Optimizer / PM Table access.
+if (-not [string]::IsNullOrWhiteSpace($LegacySmuBin) -and (Test-Path $LegacySmuBin)) {
+    $assetsDir = Join-Path $env:APPDATA "HRPC\assets"
+    New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+    Copy-Item $LegacySmuBin (Join-Path $assetsDir "RyzenSMU.bin") -Force
+    Write-Host "Staged RyzenSMU.bin to $assetsDir\RyzenSMU.bin (outside Git)."
 }
 
 # 5. Register \HRPC-Edge (HighestAvailable for ATKACPI/WMI) and \HRPC-Tray (interactive Limited).

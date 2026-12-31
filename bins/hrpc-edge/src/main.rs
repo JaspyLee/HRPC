@@ -582,7 +582,7 @@ fn acquire_single_instance() -> bool {
     true
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     #[cfg(target_os = "windows")]
     if !acquire_single_instance() {
