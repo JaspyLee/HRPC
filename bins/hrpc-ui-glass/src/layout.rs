@@ -85,7 +85,18 @@ pub fn resolve_tile_order<'a>(specs: &'a [TileSpec], saved_order: &[String]) -> 
     out
 }
 
-/// Packs tiles left-to-right into responsive rows with automatic edge flushing.
+#[inline]
+fn width_from_frac(frac: f32, avail_w: f32, gap: f32) -> f32 {
+    frac * (avail_w + gap) - gap
+}
+
+#[inline]
+fn frac_from_width(w: f32, avail_w: f32, gap: f32) -> f32 {
+    ((w + gap) / (avail_w + gap).max(1.0)).clamp(0.20, 1.0)
+}
+
+/// Packs tiles using compact 2D skyline/masonry placement with exact column-gap math
+/// so smaller panes tuck tightly underneath shorter neighbors beside taller panes.
 #[allow(clippy::too_many_arguments)]
 pub fn pack_tile_rows(
     origin: Vec2,
@@ -121,62 +132,92 @@ pub fn pack_tile_rows(
         return (placed, total);
     }
 
-    let mut y = origin.y;
-    let mut row_start = 0usize;
-    let mut row_x = 0.0f32;
-    let mut row_max_h = 0.0f32;
-
-    let finish_row = |placed: &mut Vec<PlacedTile>, start: usize, end: usize, row_x: f32| {
-        if end <= start {
-            return;
-        }
-        // Flush tiny trailing slack to the right edge so rows justify cleanly
-        let used_w = (row_x - gap).max(0.0);
-        let slack = avail_w - used_w;
-        if slack.abs() <= 16.0 || (slack > 0.0 && slack <= 20.0) {
-            if let Some(last) = placed.get_mut(end - 1) {
-                last.rect.max.x = origin.x + avail_w;
-            }
-        }
-    };
-
+    let clearance = (gap - 0.5).max(0.0);
     for (i, spec) in ordered.iter().enumerate() {
         let min_w = spec.min_width_pt.min(avail_w);
-        let frac = fracs[i].clamp(0.24, 1.0);
+        let frac = fracs[i].clamp(0.20, 1.0);
         let content_h = heights[i].max(80.0);
         let min_h = min_heights[i].max(0.0);
         let h = content_h.max(min_h);
+        let raw_w = width_from_frac(frac, avail_w, gap).clamp(min_w, avail_w);
 
-        // Compute ideal width subtracting inter-column gap share so two 50% cards fit cleanly on one row
-        let raw_w = (frac * avail_w - if frac < 0.99 { gap * 0.5 } else { 0.0 }).clamp(min_w, avail_w);
-        let mut w = raw_w;
-
-        if i > row_start && row_x + w > avail_w + 1.5 {
-            finish_row(&mut placed, row_start, i, row_x);
-            y += row_max_h + gap;
-            row_start = i;
-            row_x = 0.0;
-            row_max_h = 0.0;
+        // Candidate X offsets: left margin plus every placed tile's left edge and right+gap edge.
+        let mut candidates: Vec<f32> = Vec::with_capacity(1 + placed.len() * 2);
+        candidates.push(0.0);
+        for p in &placed {
+            candidates.push((p.rect.min.x - origin.x).max(0.0));
+            candidates.push((p.rect.max.x - origin.x + gap).max(0.0));
         }
-        // Clamp against remaining row width on wrapped or first item
-        if i == row_start {
-            w = w.min(avail_w);
+        candidates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        candidates.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+
+        let mut best: Option<(f32, f32, f32)> = None; // (y, x, w)
+        for cand_x in candidates {
+            let rem_w = avail_w - cand_x;
+            if rem_w < min_w - 0.5 {
+                continue;
+            }
+            if cand_x + raw_w > avail_w + 12.0 {
+                continue;
+            }
+            let slack = rem_w - raw_w;
+            let cand_w = if slack <= 0.0 || slack <= 18.0 {
+                rem_w
+            } else {
+                raw_w
+            };
+
+            // Drop to the lowest non-overlapping Y position at (cand_x, cand_w).
+            let mut cand_y = 0.0f32;
+            loop {
+                let mut bumped = false;
+                for p in &placed {
+                    let px0 = p.rect.min.x - origin.x;
+                    let px1 = p.rect.max.x - origin.x;
+                    let py0 = p.rect.min.y - origin.y;
+                    let py1 = p.rect.max.y - origin.y;
+                    let overlap_x = cand_x < px1 + clearance && cand_x + cand_w > px0 - clearance;
+                    let overlap_y = cand_y < py1 + clearance && cand_y + h > py0 - clearance;
+                    if overlap_x && overlap_y {
+                        cand_y = (py1 + gap).max(cand_y);
+                        bumped = true;
+                    }
+                }
+                if !bumped {
+                    break;
+                }
+            }
+
+            let better = match best {
+                None => true,
+                Some((by, bx, _)) => cand_y < by - 1.0 || ((cand_y - by).abs() <= 1.0 && cand_x < bx),
+            };
+            if better {
+                best = Some((cand_y, cand_x, cand_w));
+            }
         }
 
-        let x = origin.x + row_x;
+        let (best_y, best_x, best_w) = best.unwrap_or_else(|| {
+            let bottom = placed
+                .iter()
+                .map(|p| p.rect.max.y - origin.y + gap)
+                .fold(0.0f32, f32::max);
+            (bottom, 0.0, raw_w.min(avail_w))
+        });
+
         placed.push(PlacedTile {
             id: spec.id,
-            rect: rect(x, y, w, h),
+            rect: rect(origin.x + best_x, origin.y + best_y, best_w, h),
             width_frac: frac,
             content_h,
             min_height: min_h,
         });
-        row_x += w + gap;
-        row_max_h = row_max_h.max(h);
     }
-    let end = placed.len();
-    finish_row(&mut placed, row_start, end, row_x);
-    let total_h = (y + row_max_h - origin.y).max(0.0);
+
+    let total_h = placed
+        .iter()
+        .map(|t| t.rect.max.y - origin.y)
+        .fold(0.0f32, f32::max);
     (placed, total_h)
 }
 
@@ -206,7 +247,7 @@ pub fn snap_tile_resize(
         let ratio_w = if ratio >= 0.999 {
             avail_w
         } else {
-            (avail_w * ratio - gap * 0.5).max(eff_min_w)
+            width_from_frac(ratio, avail_w, gap).max(eff_min_w)
         };
         let target_right = tile_rect.min.x + ratio_w;
         if target_right > origin.x + avail_w + 1.0 || ratio_w < eff_min_w - 0.5 {
@@ -265,13 +306,17 @@ pub fn snap_tile_resize(
         best_y = Some((auto_dist, auto_bot, true, "Auto H".into()));
     }
     for other in others {
-        let target_bot = other.max.y;
-        if target_bot < tile_rect.min.y + min_h - 0.5 {
-            continue;
-        }
-        let dist = (desired_bot - target_bot).abs();
-        if dist <= SNAP_Y_RADIUS && best_y.as_ref().is_none_or(|b| dist < b.0) {
-            best_y = Some((dist, target_bot, false, "Align Bottom".into()));
+        for (target_bot, lbl) in [
+            (other.max.y, "Align Bottom"),
+            (other.min.y - gap, "Flush Above"),
+        ] {
+            if target_bot < tile_rect.min.y + min_h - 0.5 {
+                continue;
+            }
+            let dist = (desired_bot - target_bot).abs();
+            if dist <= SNAP_Y_RADIUS && best_y.as_ref().is_none_or(|b| dist < b.0) {
+                best_y = Some((dist, target_bot, false, lbl.into()));
+            }
         }
     }
 
@@ -297,7 +342,7 @@ pub fn snap_tile_resize(
     let width_frac = if (final_w - avail_w).abs() <= 1.5 {
         1.0
     } else {
-        ((final_w + gap * 0.5) / avail_w).clamp(0.24, 1.0)
+        frac_from_width(final_w, avail_w, gap)
     };
     let snap_label = match (x_lbl, y_lbl) {
         (Some(x), Some(y)) => Some(format!("{x} • {y}")),
@@ -457,7 +502,7 @@ pub fn render_modular_grid<F>(
         return;
     }
 
-    let gap = ui.spacing.max(10.0);
+    let gap = ui.spacing.clamp(8.0, 12.0);
     let avail_w = ui.available_width().max(220.0);
     let origin = ui.next_pos();
     let layout_key = format!("{}::{}", ctx.display.display_key, panel_id);
@@ -832,12 +877,13 @@ mod tests {
             false,
         );
         assert_eq!(placed.len(), 3);
-        // First two fit on row 1, third wraps to row 2
+        // First two sit side-by-side; third tucks directly under shorter tile 0 with zero dead gap.
         assert_eq!(placed[0].rect.min.y, 20.0);
         assert_eq!(placed[1].rect.min.y, 20.0);
         assert!((placed[1].rect.max.x - 1010.0).abs() < 0.5);
-        assert_eq!(placed[2].rect.min.y, 180.0);
-        assert!((total_h - 260.0).abs() < 0.5);
+        assert!((placed[2].rect.min.x - 10.0).abs() < 0.5);
+        assert!((placed[2].rect.min.y - 150.0).abs() < 0.5);
+        assert!((total_h - 230.0).abs() < 0.5);
 
         // Handheld single-column stacks vertically at full width
         let (hh, _) = pack_tile_rows(
@@ -908,5 +954,65 @@ mod tests {
         );
         assert_eq!(s.snap_x, Some(495.0));
         assert_eq!(s.snap_y, Some(230.0));
+    }
+
+    #[test]
+    fn skyline_packs_small_panes_beside_tall_pane_without_gap() {
+        const FOUR: &[TileSpec] = &[
+            TileSpec { id: "tall", default_width_frac: 0.5, min_width_pt: 220.0 },
+            TileSpec { id: "s1", default_width_frac: 0.5, min_width_pt: 220.0 },
+            TileSpec { id: "s2", default_width_frac: 0.5, min_width_pt: 220.0 },
+            TileSpec { id: "s3", default_width_frac: 0.5, min_width_pt: 220.0 },
+        ];
+        let ordered: Vec<&TileSpec> = FOUR.iter().collect();
+        let (placed, total_h) = pack_tile_rows(
+            vec2(0.0, 0.0),
+            1000.0,
+            10.0,
+            &ordered,
+            &[0.5, 0.5, 0.5, 0.5],
+            &[420.0, 150.0, 160.0, 90.0],
+            &[0.0, 0.0, 0.0, 0.0],
+            false,
+        );
+        // s1, s2, s3 should all stack cleanly in the right column beside tall (x=505, max.x=1000)
+        for p in &placed[1..] {
+            assert!((p.rect.min.x - 505.0).abs() < 0.5, "expected right col for {}, got {}", p.id, p.rect.min.x);
+            assert!((p.rect.max.x - 1000.0).abs() < 0.5);
+        }
+        assert!((placed[1].rect.min.y - 0.0).abs() < 0.5);
+        assert!((placed[2].rect.min.y - 160.0).abs() < 0.5);
+        assert!((placed[3].rect.min.y - 330.0).abs() < 0.5);
+        assert!((total_h - 420.0).abs() < 0.5);
+
+        // Exact column-gap math: 3x33.3% and 4x25% fit on one row flush to avail_w.
+        let thirds: Vec<&TileSpec> = FOUR[..3].iter().collect();
+        let (p3, h3) = pack_tile_rows(
+            vec2(0.0, 0.0),
+            1000.0,
+            10.0,
+            &thirds,
+            &[1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+            &[120.0, 120.0, 120.0],
+            &[0.0, 0.0, 0.0],
+            false,
+        );
+        assert!(p3.iter().all(|t| t.rect.min.y == 0.0));
+        assert!((p3[2].rect.max.x - 1000.0).abs() < 0.5);
+        assert!((h3 - 120.0).abs() < 0.5);
+
+        let (p4, h4) = pack_tile_rows(
+            vec2(0.0, 0.0),
+            1000.0,
+            10.0,
+            &ordered,
+            &[0.25, 0.25, 0.25, 0.25],
+            &[120.0, 120.0, 120.0, 120.0],
+            &[0.0, 0.0, 0.0, 0.0],
+            false,
+        );
+        assert!(p4.iter().all(|t| t.rect.min.y == 0.0));
+        assert!((p4[3].rect.max.x - 1000.0).abs() < 0.5);
+        assert!((h4 - 120.0).abs() < 0.5);
     }
 }
