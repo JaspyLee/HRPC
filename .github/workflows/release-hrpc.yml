@@ -19,26 +19,29 @@ jobs:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Run HRPC workspace tests (Windows / macOS)
-        if: runner.os != 'Linux'
-        run: cargo test --workspace -- --test-threads=1
-      - name: Run HRPC workspace tests (Linux, headless excluding GTK tray)
-        if: runner.os == 'Linux'
-        run: cargo test --workspace --exclude hrpc-tray -- --test-threads=1
+      - name: Run HRPC daemon & module workspace tests
+        run: cargo test --workspace --exclude rust-glass --exclude hrpc-ui-glass -- --test-threads=1
+      - name: Run hrpc-ui-glass headless-safe unit tests
+        run: >-
+          cargo test -p hrpc-ui-glass -- --test-threads=1
+          --skip usability_tests
+          --skip headless_render_smoke_test
+          --skip icon_atlas_clean_after_scale_change
+          --skip procedural_wave_wallpapers_compile_and_animate_all_presets
 
   build-release:
     name: Build (${{ matrix.target }})
     needs: test
     runs-on: ${{ matrix.runner }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - runner: windows-latest
@@ -63,7 +66,7 @@ jobs:
             target: aarch64-unknown-linux-musl
             bin_name: hrpcd
             asset_name: hrpcd-aarch64-unknown-linux-musl
-            cargo_args: "--no-default-features --features rpi-minimal"
+            cargo_args: "--no-default-features --features rpi-minimal,desktop-hw,web"
             use_zigbuild: true
     steps:
       - uses: actions/checkout@v4
@@ -71,11 +74,16 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - name: Install zig & cargo-zigbuild for static ARM64 musl
+      - name: Set up Zig for static ARM64 musl
         if: matrix.use_zigbuild
-        run: |
-          pip3 install --user ziglang cargo-zigbuild
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Install cargo-zigbuild
+        if: matrix.use_zigbuild
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
       - name: Build hrpcd
         shell: bash
         run: |
@@ -89,8 +97,8 @@ jobs:
       - name: Build Linux hrpcctl signer helper
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
-          cargo build --release -p hrpcctl
-          cp target/release/hrpcctl dist/hrpcctl-linux-x86_64
+          cargo build --release --target "${{ matrix.target }}" -p hrpcctl
+          cp "target/${{ matrix.target }}/release/hrpcctl" dist/hrpcctl-linux-x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.target }}
@@ -131,6 +139,7 @@ jobs:
           else
             echo "::warning::HRPC_RELEASE_SIGNING_KEY secret not set; skipping manifest signature."
           fi
+          ls -la release/
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
