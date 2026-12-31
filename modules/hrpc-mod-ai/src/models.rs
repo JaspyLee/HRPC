@@ -164,6 +164,26 @@ fn find_preview_rel(models_root: &Path, model_path: &Path) -> Option<String> {
     None
 }
 
+fn category_matches(folder_cat: &str, filter: &str) -> bool {
+    let cat = folder_cat.to_ascii_lowercase();
+    let f = filter.to_ascii_lowercase();
+    if cat == f {
+        return true;
+    }
+    match f.as_str() {
+        "stablediffusion" | "checkpoints" | "checkpoint" => {
+            matches!(
+                cat.as_str(),
+                "stablediffusion" | "checkpoints" | "diffusion_models" | "unet"
+            )
+        }
+        "lora" | "loras" => matches!(cat.as_str(), "lora" | "loras"),
+        "esrgan" | "upscale_models" => matches!(cat.as_str(), "esrgan" | "upscale_models"),
+        "text_encoders" | "clip" => matches!(cat.as_str(), "text_encoders" | "clip"),
+        _ => false,
+    }
+}
+
 pub fn list_models(
     models_dir: &str,
     category_filter: Option<&str>,
@@ -211,7 +231,7 @@ pub fn list_models(
         let rel_posix = rel.to_string_lossy().replace('\\', "/");
         let category = rel_posix.split('/').next().unwrap_or("Other").to_string();
         if let Some(ref cf) = cat_f
-            && category.to_ascii_lowercase() != *cf
+            && !category_matches(&category, cf)
         {
             continue;
         }
@@ -548,5 +568,31 @@ mod tests {
             nsfw: false,
         };
         assert_eq!(classify_theme(&lora), "Quality Modifiers");
+    }
+
+    #[test]
+    fn category_filter_matches_comfy_and_sm_aliases() {
+        let base = std::env::temp_dir().join(format!("hrpc_models_cat_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for rel in [
+            "checkpoints/sdxl_base.safetensors",
+            "diffusion_models/flux_klein.safetensors",
+            "loras/style_ref.safetensors",
+        ] {
+            let p = base.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"mock").unwrap();
+        }
+        let dir = base.to_string_lossy();
+        let all = list_models(&dir, Some("All"), None, None, None, true, 0);
+        assert_eq!(all.len(), 3);
+        let sd = list_models(&dir, Some("StableDiffusion"), None, None, None, true, 0);
+        assert_eq!(sd.len(), 2);
+        let ckpt = list_models(&dir, Some("checkpoints"), None, None, None, true, 0);
+        assert_eq!(ckpt.len(), 2);
+        let lora = list_models(&dir, Some("Lora"), None, None, None, true, 0);
+        assert_eq!(lora.len(), 1);
+        assert_eq!(lora[0].name, "style_ref.safetensors");
+        let _ = fs::remove_dir_all(&base);
     }
 }

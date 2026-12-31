@@ -85,14 +85,16 @@ pub fn comfy_system_stats(comfy_url: &str) -> Option<Value> {
 }
 
 fn detect_python_exe(comfy_root: &Path) -> Option<PathBuf> {
-    let candidates = [
+    let mut candidates = vec![
         comfy_root.join("venv/Scripts/python.exe"),
         comfy_root.join(".venv/Scripts/python.exe"),
         comfy_root.join("python_embeded/python.exe"),
-        comfy_root.join("../python_embeded/python.exe"),
-        comfy_root.join("venv/bin/python"),
-        comfy_root.join(".venv/bin/python"),
     ];
+    if let Some(parent) = comfy_root.parent() {
+        candidates.push(parent.join("python_embeded/python.exe"));
+    }
+    candidates.push(comfy_root.join("venv/bin/python"));
+    candidates.push(comfy_root.join(".venv/bin/python"));
     candidates.into_iter().find(|p| p.exists())
 }
 
@@ -138,7 +140,8 @@ fn extract_launch_args_from_settings(settings: &Value) -> Vec<String> {
 }
 
 /// Slots an existing ComfyUI installation directly into HRPC without copying or re-downloading.
-/// Accepts either a direct ComfyUI directory (`main.py`) OR a parent/Stability Matrix data dir (`Packages/ComfyUI/main.py`).
+/// Accepts a direct ComfyUI directory (`main.py`), a Windows Portable root (`ComfyUI/main.py`),
+/// OR a parent/Stability Matrix data dir (`Packages/ComfyUI/main.py`).
 pub fn slot_in_comfy(
     cfg: &mut AiConfig,
     input_path: &str,
@@ -158,9 +161,12 @@ pub fn slot_in_comfy(
         (raw.to_path_buf(), maybe_parent)
     } else if raw.join("Packages/ComfyUI/main.py").exists() {
         (raw.join("Packages/ComfyUI"), Some(raw.to_path_buf()))
+    } else if raw.join("ComfyUI/main.py").exists() {
+        (raw.join("ComfyUI"), None)
     } else {
         return Err(format!(
-            "could not locate main.py in '{}' or '{}/Packages/ComfyUI'",
+            "could not locate main.py in '{}', '{}/ComfyUI', or '{}/Packages/ComfyUI'",
+            raw.display(),
             raw.display(),
             raw.display()
         ));
@@ -180,6 +186,8 @@ pub fn slot_in_comfy(
     let extra_yaml = comfy_root.join("extra_model_paths.yaml");
     if extra_yaml.exists() {
         cfg.comfy.extra_model_paths = extra_yaml.to_string_lossy().into_owned();
+    } else {
+        cfg.comfy.extra_model_paths.clear();
     }
 
     if let Some(data_dir) = parent_data_dir {
@@ -198,11 +206,31 @@ pub fn slot_in_comfy(
             }
         }
     } else {
+        cfg.data_dir.clear();
         if comfy_root.join("models").exists() {
             cfg.models_dir = comfy_root.join("models").to_string_lossy().into_owned();
         }
         if comfy_root.join("output").exists() {
             cfg.images_dir = comfy_root.join("output").to_string_lossy().into_owned();
+        }
+        if import_launch_args {
+            if cfg
+                .comfy
+                .python_exe
+                .to_ascii_lowercase()
+                .contains("python_embeded")
+            {
+                let mut args = vec!["--windows-standalone-build".to_string()];
+                if comfy_root
+                    .parent()
+                    .is_some_and(|p| p.join("run_amd_gpu_enable_dynamic_vram.bat").exists())
+                {
+                    args.push("--enable-dynamic-vram".to_string());
+                }
+                cfg.comfy.launch_args = args;
+            } else {
+                cfg.comfy.launch_args.clear();
+            }
         }
     }
 
@@ -417,7 +445,16 @@ pub fn launch_comfy(cfg: &AiConfig) -> Result<String, String> {
         detect_python_exe(&pkg_dir).unwrap_or_else(|| PathBuf::from("python"))
     };
 
-    let mut args = vec!["-u".to_string(), "main.py".to_string()];
+    let mut args = Vec::new();
+    if python
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("python_embeded")
+    {
+        args.push("-s".to_string());
+    }
+    args.push("-u".to_string());
+    args.push("main.py".to_string());
     if !cfg.comfy.launch_args.is_empty() {
         args.extend(cfg.comfy.launch_args.iter().cloned());
     } else if !cfg.data_dir.is_empty() {
@@ -596,19 +633,46 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn slots_in_windows_portable_and_clears_stale_fields() {
+        let base =
+            std::env::temp_dir().join(format!("hrpc_comfy_portable_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let comfy_dir = base.join("ComfyUI");
+        let py_dir = base.join("python_embeded");
+        fs::create_dir_all(comfy_dir.join("models/checkpoints")).unwrap();
+        fs::create_dir_all(comfy_dir.join("output")).unwrap();
+        fs::create_dir_all(&py_dir).unwrap();
+        fs::write(comfy_dir.join("main.py"), "# mock portable").unwrap();
+        fs::write(py_dir.join("python.exe"), b"").unwrap();
+        fs::write(base.join("run_amd_gpu_enable_dynamic_vram.bat"), "").unwrap();
+
+        let mut cfg = AiConfig::default();
+        cfg.data_dir = "C:\\stale\\StabilityMatrix".into();
+        cfg.comfy.extra_model_paths = "C:\\stale\\extra_model_paths.yaml".into();
+        cfg.comfy.launch_args = vec!["--reserve-vram".into(), "0.9".into()];
+
+        let insp = inspect_with_temp(&mut cfg, &base);
+        assert!(insp.configured);
+        assert!(insp.python_exists);
+        assert!(!insp.python_exe.contains(".."));
+        assert!(cfg.data_dir.is_empty());
+        assert!(insp.extra_model_paths.is_empty());
+        assert!(Path::new(&insp.models_dir).ends_with("models"));
+        assert!(Path::new(&insp.images_dir).ends_with("output"));
+        assert!(insp
+            .launch_args
+            .contains(&"--windows-standalone-build".to_string()));
+        assert!(insp
+            .launch_args
+            .contains(&"--enable-dynamic-vram".to_string()));
+        assert!(!insp.launch_args.contains(&"--reserve-vram".to_string()));
+        let _ = fs::remove_dir_all(&base);
+    }
+
     fn inspect_with_temp(cfg: &mut AiConfig, path: &Path) -> ComfyInspection {
-        let old = std::env::var_os("HRPC_CONFIG_DIR");
         let tmp_cfg = path.join("cfg");
-        unsafe {
-            std::env::set_var("HRPC_CONFIG_DIR", &tmp_cfg);
-        }
-        let insp = slot_in_comfy(cfg, &path.to_string_lossy(), true).unwrap();
-        unsafe {
-            match old {
-                Some(v) => std::env::set_var("HRPC_CONFIG_DIR", v),
-                None => std::env::remove_var("HRPC_CONFIG_DIR"),
-            }
-        }
-        insp
+        let _guard = crate::test_env::ConfigDirGuard::new(&tmp_cfg);
+        slot_in_comfy(cfg, &path.to_string_lossy(), true).unwrap()
     }
 }

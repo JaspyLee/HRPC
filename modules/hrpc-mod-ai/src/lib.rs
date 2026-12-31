@@ -10,6 +10,42 @@ pub mod images;
 pub mod models;
 pub mod updates;
 
+#[cfg(test)]
+pub(crate) mod test_env {
+    use parking_lot::{Mutex, MutexGuard};
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    static CONFIG_DIR_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) struct ConfigDirGuard {
+        _lock: MutexGuard<'static, ()>,
+        prev: Option<OsString>,
+    }
+
+    impl ConfigDirGuard {
+        pub(crate) fn new(dir: &Path) -> Self {
+            let lock = CONFIG_DIR_LOCK.lock();
+            let prev = std::env::var_os("HRPC_CONFIG_DIR");
+            unsafe {
+                std::env::set_var("HRPC_CONFIG_DIR", dir);
+            }
+            Self { _lock: lock, prev }
+        }
+    }
+
+    impl Drop for ConfigDirGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match self.prev.take() {
+                    Some(v) => std::env::set_var("HRPC_CONFIG_DIR", v),
+                    None => std::env::remove_var("HRPC_CONFIG_DIR"),
+                }
+            }
+        }
+    }
+}
+
 use civitai::DownloadMap;
 use config::AiConfig;
 use hrpc_core::HrpcModule;

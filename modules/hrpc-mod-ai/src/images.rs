@@ -777,10 +777,7 @@ mod tests {
         push_png_chunk(&mut png, b"IEND", &[]);
         fs::write(img_dir.join("test_gen.png"), &png).unwrap();
 
-        let old_cfg = std::env::var_os("HRPC_CONFIG_DIR");
-        unsafe {
-            std::env::set_var("HRPC_CONFIG_DIR", &cfg_dir);
-        }
+        let _cfg_guard = crate::test_env::ConfigDirGuard::new(&cfg_dir);
 
         let rec = set_image_meta(
             "rog-flow/test_gen.png",
@@ -818,12 +815,7 @@ mod tests {
         assert_eq!(hero.local_rel_path.as_deref(), Some("Lora/Flux/HeroStyle.safetensors"));
         assert!((hero.strength.unwrap() - 0.85).abs() < 0.01);
 
-        unsafe {
-            match old_cfg {
-                Some(v) => std::env::set_var("HRPC_CONFIG_DIR", v),
-                None => std::env::remove_var("HRPC_CONFIG_DIR"),
-            }
-        }
+        drop(_cfg_guard);
         let _ = fs::remove_dir_all(&base);
     }
 }
