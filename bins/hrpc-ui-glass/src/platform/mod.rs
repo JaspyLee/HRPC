@@ -31,6 +31,7 @@ pub struct PlatformCapabilities {
     pub supports_native_borderless_fullscreen: bool,
     pub supports_taskbar_hide: bool,
     pub supports_desktop_wallpaper: bool,
+    pub uses_left_stoplight_controls: bool,
 }
 
 #[derive(Debug, Clone)]

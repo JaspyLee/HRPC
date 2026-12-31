@@ -78,6 +78,7 @@ impl PlatformHost {
             supports_native_borderless_fullscreen: true,
             supports_taskbar_hide: true,
             supports_desktop_wallpaper: true,
+            uses_left_stoplight_controls: false,
         }
     }
 

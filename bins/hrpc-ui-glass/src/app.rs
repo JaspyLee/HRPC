@@ -322,8 +322,21 @@ impl HrpcGlassApp {
         let mut close_now = false;
 
         let touch = display.is_touch();
+        let left_stoplights = self.platform.capabilities().uses_left_stoplight_controls;
+        let (stoplight_group, stoplight_orbs) = stoplight_button_rects(bar_rect, touch);
+        let left_inset = if left_stoplights {
+            stoplight_group.max.x - bar_rect.min.x + 8.0
+        } else {
+            8.0
+        };
         let ctrl_h = if touch { display.control_height.max(40.0) } else { 32.0 };
-        let controls_w = if touch { (ctrl_h + 6.0) * 4.0 + 2.0 } else { 148.0 };
+        let controls_w = if left_stoplights {
+            if touch { ctrl_h + 6.0 } else { 38.0 }
+        } else if touch {
+            (ctrl_h + 6.0) * 4.0 + 2.0
+        } else {
+            148.0
+        };
         Panel::new("unified_top_bar", bar_rect)
             .corner(Corner::Capsule)
             .padding(if touch { 6.0 } else { 8.0 })
@@ -331,9 +344,9 @@ impl HrpcGlassApp {
             .show(ctx, |ui| {
                 if !self.cfg.borderless_fullscreen {
                     let drag_rect = rect(
-                        bar_rect.min.x + 8.0,
+                        bar_rect.min.x + left_inset,
                         bar_rect.min.y,
-                        (bar_rect.width() - controls_w - 20.0).max(80.0),
+                        (bar_rect.width() - left_inset - controls_w - 12.0).max(80.0),
                         bar_rect.height(),
                     );
                     let drag_resp = ui.interact(ui.make_id("window_drag"), drag_rect, Sense::Press);
@@ -346,12 +359,15 @@ impl HrpcGlassApp {
 
                 let old_clip = ui.clip;
                 ui.clip = ui.clip.intersect(rect(
-                    bar_rect.min.x + 8.0,
+                    bar_rect.min.x + left_inset,
                     bar_rect.min.y,
-                    (bar_rect.width() - controls_w - 22.0).max(80.0),
+                    (bar_rect.width() - left_inset - controls_w - 14.0).max(80.0),
                     bar_rect.height(),
                 ));
                 ui.horizontal(|ui| {
+                    if left_stoplights {
+                        ui.space((left_inset - 8.0).max(0.0));
+                    }
                     ui.space(6.0);
                     ui.styled_text(
                         "HRPC",
@@ -460,53 +476,170 @@ impl HrpcGlassApp {
                     controls_w,
                     ctrl_h,
                 );
-                ui.row_in_rect("window_controls", right_rect, |ui| {
-                    let theme_icon = if dark { Icon::Moon } else { Icon::Sun };
-                    let (fs_icon, fs_tip) = if self.cfg.borderless_fullscreen {
-                        (Icon::Shrink, "Exit Borderless Fullscreen (F11)")
-                    } else {
-                        (Icon::Expand, "Borderless Fullscreen (F11)")
-                    };
-                    let items = [
-                        (theme_icon, "Toggle Dark / Light"),
-                        (fs_icon, fs_tip),
-                        (Icon::Minus, "Minimize"),
-                        (Icon::Close, "Close UI (0 MB Idle)"),
+                let theme_icon = if dark { Icon::Moon } else { Icon::Sun };
+                if left_stoplights {
+                    let r_close =
+                        ui.interact(ui.make_id("stoplight_close"), stoplight_orbs[0].expand(3.0), Sense::Click);
+                    let r_min =
+                        ui.interact(ui.make_id("stoplight_min"), stoplight_orbs[1].expand(3.0), Sense::Click);
+                    let r_full =
+                        ui.interact(ui.make_id("stoplight_full"), stoplight_orbs[2].expand(3.0), Sense::Click);
+                    let group_hovered = r_close.hovered || r_min.hovered || r_full.hovered;
+
+                    let specs = [
+                        (
+                            stoplight_orbs[0],
+                            r_close.held,
+                            Color::hex(0xFF6961),
+                            Color::hex(0xFF5F57),
+                            Color::hex(0xD9453E),
+                            Color::hex(0xE0443E),
+                            Color::hex(0x4D0000).alpha(0.85),
+                        ),
+                        (
+                            stoplight_orbs[1],
+                            r_min.held,
+                            Color::hex(0xFFD04E),
+                            Color::hex(0xFEBC2E),
+                            Color::hex(0xD69A1F),
+                            Color::hex(0xD89E24),
+                            Color::hex(0x7A4400).alpha(0.85),
+                        ),
+                        (
+                            stoplight_orbs[2],
+                            r_full.held,
+                            Color::hex(0x38DC52),
+                            Color::hex(0x28C840),
+                            Color::hex(0x1EA633),
+                            Color::hex(0x1AAB29),
+                            Color::hex(0x004D00).alpha(0.85),
+                        ),
                     ];
-                    let grp = ButtonGroup::new(&items).compact().accent_last(Color::hex(0xEB263C));
-                    if let Some(idx) = grp.show(ui) {
-                        match idx {
-                            0 => {
-                                dark = !dark;
-                                self.cfg.dark_theme = dark;
-                                self.config_dirty_since = Some(Instant::now());
-                            }
-                            1 => {
-                                self.cfg.borderless_fullscreen = !self.cfg.borderless_fullscreen;
-                                self.config_dirty_since = Some(Instant::now());
-                                ui.ctx.toast(
-                                    Some(if self.cfg.borderless_fullscreen {
-                                        Icon::Expand
-                                    } else {
-                                        Icon::Shrink
-                                    }),
+                    let mut p = ui.painter();
+                    for (idx, (orb, held, c_top, c_bot, c_held, c_stroke, c_glyph)) in
+                        specs.into_iter().enumerate()
+                    {
+                        let top = if held { c_held } else { c_top };
+                        let bot = if held { c_held } else { c_bot };
+                        p.gradient(orb, Corner::Capsule, top, bot, vec2(0.0, 1.0));
+                        p.stroke(orb, Corner::Capsule, 0.75, c_stroke);
+                        let gleam = rect(
+                            orb.min.x + orb.width() * 0.22,
+                            orb.min.y + orb.height() * 0.14,
+                            orb.width() * 0.56,
+                            orb.height() * 0.26,
+                        );
+                        p.fill(gleam, Corner::Capsule, Color::WHITE.alpha(0.32));
+
+                        if group_hovered {
+                            let c = orb.center();
+                            let d = orb.width() * 0.22;
+                            match idx {
+                                0 => {
+                                    p.line(vec2(c.x - d, c.y - d), vec2(c.x + d, c.y + d), 1.3, c_glyph);
+                                    p.line(vec2(c.x - d, c.y + d), vec2(c.x + d, c.y - d), 1.3, c_glyph);
+                                }
+                                1 => {
+                                    p.line(vec2(c.x - d - 0.5, c.y), vec2(c.x + d + 0.5, c.y), 1.35, c_glyph);
+                                }
+                                2 => {
                                     if self.cfg.borderless_fullscreen {
-                                        "Borderless Fullscreen"
+                                        p.line(vec2(c.x - d, c.y), vec2(c.x, c.y - d), 1.2, c_glyph);
+                                        p.line(vec2(c.x, c.y + d), vec2(c.x + d, c.y), 1.2, c_glyph);
                                     } else {
-                                        "Windowed Mode"
-                                    },
-                                );
+                                        p.line(vec2(c.x - d, c.y - d), vec2(c.x + d, c.y + d), 1.25, c_glyph);
+                                        p.line(vec2(c.x - d, c.y - d), vec2(c.x - d + d * 0.85, c.y - d), 1.2, c_glyph);
+                                        p.line(vec2(c.x - d, c.y - d), vec2(c.x - d, c.y - d + d * 0.85), 1.2, c_glyph);
+                                        p.line(vec2(c.x + d, c.y + d), vec2(c.x + d - d * 0.85, c.y + d), 1.2, c_glyph);
+                                        p.line(vec2(c.x + d, c.y + d), vec2(c.x + d, c.y + d - d * 0.85), 1.2, c_glyph);
+                                    }
+                                }
+                                _ => {}
                             }
-                            2 => {
-                                self.platform.set_taskbar_hidden(false);
-                                self.last_taskbar_hidden = Some(false);
-                                ui.ctx.minimize_window();
-                            }
-                            3 => close_now = true,
-                            _ => {}
                         }
                     }
-                });
+
+                    if r_close.clicked {
+                        close_now = true;
+                    }
+                    if r_min.clicked {
+                        self.platform.set_taskbar_hidden(false);
+                        self.last_taskbar_hidden = Some(false);
+                        ui.ctx.minimize_window();
+                    }
+                    if r_full.clicked {
+                        self.cfg.borderless_fullscreen = !self.cfg.borderless_fullscreen;
+                        self.config_dirty_since = Some(Instant::now());
+                        ui.ctx.toast(
+                            Some(if self.cfg.borderless_fullscreen {
+                                Icon::Expand
+                            } else {
+                                Icon::Shrink
+                            }),
+                            if self.cfg.borderless_fullscreen {
+                                "Borderless Fullscreen"
+                            } else {
+                                "Windowed Mode"
+                            },
+                        );
+                    }
+
+                    ui.row_in_rect("window_controls_theme", right_rect, |ui| {
+                        let items = [(theme_icon, "Toggle Dark / Light")];
+                        if ButtonGroup::new(&items).compact().show(ui) == Some(0) {
+                            dark = !dark;
+                            self.cfg.dark_theme = dark;
+                            self.config_dirty_since = Some(Instant::now());
+                        }
+                    });
+                } else {
+                    ui.row_in_rect("window_controls", right_rect, |ui| {
+                        let (fs_icon, fs_tip) = if self.cfg.borderless_fullscreen {
+                            (Icon::Shrink, "Exit Borderless Fullscreen (F11)")
+                        } else {
+                            (Icon::Expand, "Borderless Fullscreen (F11)")
+                        };
+                        let items = [
+                            (theme_icon, "Toggle Dark / Light"),
+                            (fs_icon, fs_tip),
+                            (Icon::Minus, "Minimize"),
+                            (Icon::Close, "Close UI (0 MB Idle)"),
+                        ];
+                        let grp = ButtonGroup::new(&items).compact().accent_last(Color::hex(0xEB263C));
+                        if let Some(idx) = grp.show(ui) {
+                            match idx {
+                                0 => {
+                                    dark = !dark;
+                                    self.cfg.dark_theme = dark;
+                                    self.config_dirty_since = Some(Instant::now());
+                                }
+                                1 => {
+                                    self.cfg.borderless_fullscreen = !self.cfg.borderless_fullscreen;
+                                    self.config_dirty_since = Some(Instant::now());
+                                    ui.ctx.toast(
+                                        Some(if self.cfg.borderless_fullscreen {
+                                            Icon::Expand
+                                        } else {
+                                            Icon::Shrink
+                                        }),
+                                        if self.cfg.borderless_fullscreen {
+                                            "Borderless Fullscreen"
+                                        } else {
+                                            "Windowed Mode"
+                                        },
+                                    );
+                                }
+                                2 => {
+                                    self.platform.set_taskbar_hidden(false);
+                                    self.last_taskbar_hidden = Some(false);
+                                    ui.ctx.minimize_window();
+                                }
+                                3 => close_now = true,
+                                _ => {}
+                            }
+                        }
+                    });
+                }
             });
 
         if close_now {
@@ -851,6 +984,20 @@ impl App for HrpcGlassApp {
     }
 }
 
+pub fn stoplight_button_rects(bar_rect: Rect, touch: bool) -> (Rect, [Rect; 3]) {
+    let dia = if touch { 16.0 } else { 13.0 };
+    let gap = 8.0;
+    let x0 = bar_rect.min.x + 14.0;
+    let y0 = bar_rect.min.y + (bar_rect.height() - dia) * 0.5;
+    let orbs = [
+        rect(x0, y0, dia, dia),
+        rect(x0 + dia + gap, y0, dia, dia),
+        rect(x0 + (dia + gap) * 2.0, y0, dia, dia),
+    ];
+    let group_rect = rect(x0, y0, dia * 3.0 + gap * 2.0, dia);
+    (group_rect, orbs)
+}
+
 #[cfg(test)]
 impl HrpcGlassApp {
     pub fn borderless_fullscreen(&self) -> bool {
@@ -877,5 +1024,31 @@ impl HrpcGlassApp {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stoplight_rects_are_left_justified_non_overlapping_and_ordered() {
+        let bar = rect(12.0, 10.0, 960.0, 48.0);
+        let (group, orbs) = stoplight_button_rects(bar, false);
+        assert!(group.min.x > bar.min.x && group.min.x < bar.min.x + 24.0);
+        assert!(group.max.x < bar.min.x + 90.0);
+        assert!(orbs[0].min.x < orbs[1].min.x && orbs[1].min.x < orbs[2].min.x);
+        assert!(orbs[0].max.x < orbs[1].min.x);
+        assert!(orbs[1].max.x < orbs[2].min.x);
+        for orb in orbs {
+            assert!(orb.min.y >= bar.min.y && orb.max.y <= bar.max.y);
+            assert!(orb.min.x >= bar.min.x && orb.max.x <= bar.max.x);
+        }
+    }
+
+    #[test]
+    fn macos_enables_left_stoplight_controls_capability() {
+        let caps = PlatformHost::new().capabilities();
+        assert_eq!(caps.uses_left_stoplight_controls, cfg!(target_os = "macos"));
     }
 }

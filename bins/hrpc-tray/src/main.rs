@@ -19,12 +19,15 @@ const BASE_URL: &str = "http://127.0.0.1:7472";
 const MODULE_ITEMS: &[(&str, &str)] = &[
     ("power", "Wall Power Estimator"),
     ("telemetry", "Hardware Telemetry"),
+    ("compute", "Compute Arbiter"),
     ("tuning", "Performance & Tuning"),
     ("surfaces", "Lighting & Surfaces"),
     ("peripherals", "Controllers & Haptics"),
     ("ds_bt_mic", "DualSense BT Mic Bridge"),
     ("av", "Display & AV"),
     ("ops", "Services, Updates & Logs"),
+    ("assets", "Backup Vault Mirror"),
+    ("library", "Save-Sync & Relay Spool"),
     ("ai", "AI / ComfyUI & CivitAI"),
     ("lmrunner", "LM-Runner / Local LLM"),
 ];
@@ -225,6 +228,132 @@ fn acquire_single_instance() -> bool {
     true
 }
 
+#[cfg(unix)]
+fn acquire_single_instance() -> bool {
+    use std::fs::{File, OpenOptions};
+    use std::os::unix::io::AsRawFd;
+    use std::sync::OnceLock;
+
+    static TRAY_LOCK: OnceLock<File> = OnceLock::new();
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+
+    let lock_path = hrpc_hal::runtime_dir().join("hrpc-tray.lock");
+    if let Some(parent) = lock_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(file) = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+    else {
+        return true;
+    };
+    if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+        return false;
+    }
+    let _ = TRAY_LOCK.set(file);
+    true
+}
+
+#[cfg(target_os = "macos")]
+mod macos_app {
+    use std::ffi::{c_char, c_void};
+
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {}
+    #[link(name = "Foundation", kind = "framework")]
+    unsafe extern "C" {
+        static NSDefaultRunLoopMode: *mut c_void;
+    }
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+        fn objc_autoreleasePoolPush() -> *mut c_void;
+        fn objc_autoreleasePoolPop(pool: *mut c_void);
+    }
+
+    pub fn init() -> *mut c_void {
+        unsafe {
+            let pool = objc_autoreleasePoolPush();
+            let msg_ptr0: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_set_policy: extern "C" fn(*mut c_void, *mut c_void, isize) -> i8 =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_void0: extern "C" fn(*mut c_void, *mut c_void) =
+                std::mem::transmute(objc_msgSend as *const ());
+
+            let cls = objc_getClass(c"NSApplication".as_ptr());
+            let app = msg_ptr0(cls, sel_registerName(c"sharedApplication".as_ptr()));
+            if !app.is_null() {
+                // NSApplicationActivationPolicyAccessory = 1 (menu bar icon only, no Dock icon).
+                let _ = msg_set_policy(
+                    app,
+                    sel_registerName(c"setActivationPolicy:".as_ptr()),
+                    1,
+                );
+                msg_void0(app, sel_registerName(c"finishLaunching".as_ptr()));
+            }
+            objc_autoreleasePoolPop(pool);
+            app
+        }
+    }
+
+    pub fn pump_events(app: *mut c_void, wait_secs: f64) {
+        if app.is_null() {
+            std::thread::sleep(std::time::Duration::from_secs_f64(wait_secs.max(0.005)));
+            return;
+        }
+        unsafe {
+            let pool = objc_autoreleasePoolPush();
+            let msg_date_now: extern "C" fn(*mut c_void, *mut c_void, f64) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_ptr0: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_next_event: extern "C" fn(
+                *mut c_void,
+                *mut c_void,
+                usize,
+                *mut c_void,
+                *mut c_void,
+                i8,
+            ) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+            let msg_send_event: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_void0: extern "C" fn(*mut c_void, *mut c_void) =
+                std::mem::transmute(objc_msgSend as *const ());
+
+            let ns_date_cls = objc_getClass(c"NSDate".as_ptr());
+            let sel_next = sel_registerName(
+                c"nextEventMatchingMask:untilDate:inMode:dequeue:".as_ptr(),
+            );
+            let sel_send = sel_registerName(c"sendEvent:".as_ptr());
+            let mode = NSDefaultRunLoopMode;
+
+            let until = msg_date_now(
+                ns_date_cls,
+                sel_registerName(c"dateWithTimeIntervalSinceNow:".as_ptr()),
+                wait_secs,
+            );
+            let mut ev = msg_next_event(app, sel_next, usize::MAX, until, mode, 1);
+            let distant_past = msg_ptr0(ns_date_cls, sel_registerName(c"distantPast".as_ptr()));
+            while !ev.is_null() {
+                msg_send_event(app, sel_send, ev);
+                ev = msg_next_event(app, sel_next, usize::MAX, distant_past, mode, 1);
+            }
+            msg_void0(app, sel_registerName(c"updateWindows".as_ptr()));
+            objc_autoreleasePoolPop(pool);
+        }
+    }
+}
+
 fn spawn_action(method: &'static str, params: Value) {
     std::thread::spawn(move || {
         if let Ok(client) = reqwest::blocking::Client::builder()
@@ -316,10 +445,12 @@ fn toggle_native_glass_ui(tab: Option<&str>) {
 }
 
 fn main() {
-    #[cfg(target_os = "windows")]
     if !acquire_single_instance() {
         return;
     }
+
+    #[cfg(target_os = "macos")]
+    let ns_app = macos_app::init();
 
     let (rgba, w, h) = icon::tray_icon_rgba();
     let Ok(tray_icon_img) = Icon::from_rgba(rgba, w, h) else {
@@ -431,7 +562,7 @@ fn main() {
 
     let Ok(tray) = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
+        .with_menu_on_left_click(cfg!(target_os = "macos"))
         .with_tooltip("HRPC Management Tray")
         .with_icon(tray_icon_img)
         .build()
@@ -623,9 +754,18 @@ fn main() {
                 item_av_extra.set_text("External AV: N/A");
                 item_av_extra.set_enabled(false);
             }
+            let has_tuning = snap.module_enabled.contains_key("tuning");
+            item_silent.set_enabled(has_tuning);
+            item_balanced.set_enabled(has_tuning);
+            item_turbo.set_enabled(has_tuning);
+            item_hz.set_enabled(snap.module_enabled.contains_key("av"));
             for (_, mod_key, chk) in &mod_ids {
                 if let Some(&en) = snap.module_enabled.get(mod_key) {
+                    chk.set_enabled(true);
                     chk.set_checked(en);
+                } else {
+                    chk.set_checked(false);
+                    chk.set_enabled(false);
                 }
             }
             let tip = if snap.online {
@@ -636,6 +776,27 @@ fn main() {
             let _ = tray.set_tooltip(Some(tip));
         }
 
+        #[cfg(target_os = "macos")]
+        macos_app::pump_events(ns_app, 0.03);
+        #[cfg(not(target_os = "macos"))]
         std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn module_items_contain_core_ids_without_duplicates() {
+        let mut seen = HashSet::new();
+        for &(id, label) in MODULE_ITEMS {
+            assert!(!label.is_empty(), "empty label for {id}");
+            assert!(seen.insert(id), "duplicate module id '{id}'");
+        }
+        for required in ["compute", "assets", "library", "telemetry", "power"] {
+            assert!(seen.contains(required), "missing required module '{required}'");
+        }
     }
 }
