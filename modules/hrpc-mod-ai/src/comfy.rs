@@ -3,8 +3,8 @@
 use crate::config::AiConfig;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -86,15 +86,15 @@ pub fn comfy_system_stats(comfy_url: &str) -> Option<Value> {
 
 fn detect_python_exe(comfy_root: &Path) -> Option<PathBuf> {
     let mut candidates = vec![
-        comfy_root.join("venv/Scripts/python.exe"),
-        comfy_root.join(".venv/Scripts/python.exe"),
-        comfy_root.join("python_embeded/python.exe"),
+        comfy_root.join("venv").join("Scripts").join("python.exe"),
+        comfy_root.join(".venv").join("Scripts").join("python.exe"),
+        comfy_root.join("python_embeded").join("python.exe"),
     ];
     if let Some(parent) = comfy_root.parent() {
-        candidates.push(parent.join("python_embeded/python.exe"));
+        candidates.push(parent.join("python_embeded").join("python.exe"));
     }
-    candidates.push(comfy_root.join("venv/bin/python"));
-    candidates.push(comfy_root.join(".venv/bin/python"));
+    candidates.push(comfy_root.join("venv").join("bin").join("python"));
+    candidates.push(comfy_root.join(".venv").join("bin").join("python"));
     candidates.into_iter().find(|p| p.exists())
 }
 
@@ -159,9 +159,9 @@ pub fn slot_in_comfy(
             .filter(|d| d.join("settings.json").exists() || d.join("Models").exists())
             .map(|p| p.to_path_buf());
         (raw.to_path_buf(), maybe_parent)
-    } else if raw.join("Packages/ComfyUI/main.py").exists() {
-        (raw.join("Packages/ComfyUI"), Some(raw.to_path_buf()))
-    } else if raw.join("ComfyUI/main.py").exists() {
+    } else if raw.join("Packages").join("ComfyUI").join("main.py").exists() {
+        (raw.join("Packages").join("ComfyUI"), Some(raw.to_path_buf()))
+    } else if raw.join("ComfyUI").join("main.py").exists() {
         (raw.join("ComfyUI"), None)
     } else {
         return Err(format!(
@@ -242,7 +242,7 @@ pub fn inspect_comfy(cfg: &AiConfig) -> ComfyInspection {
     let root_str = if !cfg.comfy.root_dir.is_empty() {
         cfg.comfy.root_dir.clone()
     } else if !cfg.data_dir.is_empty() {
-        let p = Path::new(&cfg.data_dir).join("Packages/ComfyUI");
+        let p = Path::new(&cfg.data_dir).join("Packages").join("ComfyUI");
         if p.exists() {
             p.to_string_lossy().into_owned()
         } else {
@@ -428,6 +428,36 @@ pub fn list_packages(cfg: &AiConfig) -> Vec<PackageInfo> {
     out
 }
 
+pub(crate) fn build_comfy_launch_args(cfg: &AiConfig, python: &Path, port: u16) -> Vec<String> {
+    let mut args = Vec::new();
+    if python
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("python_embeded")
+    {
+        args.push("-s".to_string());
+    }
+    args.push("-u".to_string());
+    args.push("main.py".to_string());
+    if !cfg.comfy.launch_args.is_empty() {
+        args.extend(cfg.comfy.launch_args.iter().cloned());
+    } else if !cfg.data_dir.is_empty() {
+        args.extend(extract_launch_args_from_settings(&read_settings(&cfg.data_dir)));
+    }
+    if port != 8188 && !args.iter().any(|a| a == "--port") {
+        args.push("--port".into());
+        args.push(port.to_string());
+    }
+    if !cfg.comfy.extra_model_paths.is_empty()
+        && Path::new(&cfg.comfy.extra_model_paths).exists()
+        && !args.iter().any(|a| a == "--extra-model-paths-config")
+    {
+        args.push("--extra-model-paths-config".into());
+        args.push(cfg.comfy.extra_model_paths.clone());
+    }
+    args
+}
+
 pub fn launch_comfy(cfg: &AiConfig) -> Result<String, String> {
     let port = port_from_url(&cfg.comfy_url, 8188);
     if is_port_open(port) {
@@ -445,54 +475,82 @@ pub fn launch_comfy(cfg: &AiConfig) -> Result<String, String> {
         detect_python_exe(&pkg_dir).unwrap_or_else(|| PathBuf::from("python"))
     };
 
-    let mut args = Vec::new();
-    if python
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .contains("python_embeded")
-    {
-        args.push("-s".to_string());
-    }
-    args.push("-u".to_string());
-    args.push("main.py".to_string());
-    if !cfg.comfy.launch_args.is_empty() {
-        args.extend(cfg.comfy.launch_args.iter().cloned());
-    } else if !cfg.data_dir.is_empty() {
-        args.extend(extract_launch_args_from_settings(&read_settings(&cfg.data_dir)));
-    }
-    if !cfg.comfy.extra_model_paths.is_empty()
-        && Path::new(&cfg.comfy.extra_model_paths).exists()
-        && !args.iter().any(|a| a == "--extra-model-paths-config")
-    {
-        args.push("--extra-model-paths-config".into());
-        args.push(cfg.comfy.extra_model_paths.clone());
-    }
+    let args = build_comfy_launch_args(cfg, &python, port);
 
     let log_path = hrpc_hal::data_dir().join("comfyui_runner.log");
     if let Some(parent) = log_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let log_file = File::create(&log_path).map_err(|e| format!("create log: {e}"))?;
-    let log_err = log_file.try_clone().map_err(|e| format!("clone log: {e}"))?;
-
-    let mut cmd = Command::new(&python);
-    cmd.args(&args)
-        .current_dir(&pkg_dir)
-        .envs(&cfg.comfy.extra_env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log_file))
-        .stderr(Stdio::from(log_err));
-    hrpc_hal::hide_console_command(&mut cmd);
-    #[cfg(target_os = "windows")]
+    if let Ok(mut hdr) = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
     {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW);
+        let _ = writeln!(
+            hdr,
+            "[HRPC] Launching ComfyUI: {} {}",
+            python.display(),
+            args.join(" ")
+        );
     }
 
-    let child = cmd.spawn().map_err(|e| format!("spawn ComfyUI: {e}"))?;
+    let make_cmd = || -> Result<Command, String> {
+        let log_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .map_err(|e| format!("open log: {e}"))?;
+        let log_err = log_file.try_clone().map_err(|e| format!("clone log: {e}"))?;
+        let mut cmd = Command::new(&python);
+        cmd.args(&args)
+            .current_dir(&pkg_dir)
+            .envs(&cfg.comfy.extra_env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err));
+        hrpc_hal::hide_console_command(&mut cmd);
+        Ok(cmd)
+    };
+
+    #[cfg(target_os = "windows")]
+    let child = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+        let mut cmd = make_cmd()?;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+        match cmd.spawn() {
+            Ok(ch) => ch,
+            // Task Scheduler Job Objects commonly disallow breakaway (os error 5 / ERROR_ACCESS_DENIED).
+            Err(_) => {
+                let mut retry = make_cmd()?;
+                retry.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+                retry
+                    .spawn()
+                    .map_err(|e| format!("spawn ComfyUI: {e}"))?
+            }
+        }
+    };
+
+    #[cfg(unix)]
+    let child = {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = make_cmd()?;
+        unsafe {
+            cmd.pre_exec(|| {
+                unsafe extern "C" {
+                    fn setsid() -> i32;
+                }
+                let _ = setsid();
+                Ok(())
+            });
+        }
+        cmd.spawn().map_err(|e| format!("spawn ComfyUI: {e}"))?
+    };
+
     Ok(format!("Launched ComfyUI detached (PID {})", child.id()))
 }
 
@@ -548,7 +606,7 @@ fn collect_comfy_log_paths(cfg: &AiConfig) -> Vec<PathBuf> {
     let root = if !cfg.comfy.root_dir.is_empty() {
         Some(PathBuf::from(&cfg.comfy.root_dir))
     } else if !cfg.data_dir.is_empty() {
-        Some(Path::new(&cfg.data_dir).join("Packages/ComfyUI"))
+        Some(Path::new(&cfg.data_dir).join("Packages").join("ComfyUI"))
     } else {
         None
     };
@@ -715,5 +773,20 @@ mod tests {
         let tmp_cfg = path.join("cfg");
         let _guard = crate::test_env::ConfigDirGuard::new(&tmp_cfg);
         slot_in_comfy(cfg, &path.to_string_lossy(), true).unwrap()
+    }
+
+    #[test]
+    fn build_comfy_launch_args_includes_unbuffered_and_custom_port() {
+        let mut cfg = AiConfig::default();
+        cfg.comfy.launch_args = vec!["--reserve-vram".into(), "0.9".into()];
+
+        let default_port = build_comfy_launch_args(&cfg, Path::new("venv/Scripts/python.exe"), 8188);
+        assert_eq!(default_port, vec!["-u", "main.py", "--reserve-vram", "0.9"]);
+
+        let custom_port = build_comfy_launch_args(&cfg, Path::new("python_embeded/python.exe"), 8199);
+        assert_eq!(
+            custom_port,
+            vec!["-s", "-u", "main.py", "--reserve-vram", "0.9", "--port", "8199"]
+        );
     }
 }
