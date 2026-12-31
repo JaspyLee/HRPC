@@ -1744,6 +1744,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpc-mod-energy"
+version = "0.1.0"
+dependencies = [
+ "hrpc-core",
+ "hrpc-hal",
+ "hrpc-proto",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "hrpc-mod-library"
 version = "0.1.0"
 dependencies = [
@@ -1902,6 +1915,7 @@ dependencies = [
  "hrpc-mesh",
  "hrpc-mod-ai",
  "hrpc-mod-ally-hw",
+ "hrpc-mod-energy",
  "hrpc-mod-library",
  "hrpc-mod-lmrunner",
  "hrpc-mod-macos-hw",

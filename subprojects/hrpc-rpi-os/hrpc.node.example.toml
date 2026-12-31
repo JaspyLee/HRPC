@@ -55,15 +55,25 @@ oled_status_mirror = false
 [modules.energy]
 enabled = true
 provider = "bluetti_elite_300"
-# "auto" tries Modbus TCP first, then falls back seamlessly to BLE GATT when Wi-Fi is off
+# "auto" tries pure-Rust Modbus TCP first, then falls back to optional BLE bridge helper
 transport = "auto"
+protocol = "v2"           # "v2" (Bluetti Elite 300 sparse home block) | "v1" (legacy)
 host = ""                 # Optional LAN IP of Bluetti Elite 300 (e.g. "192.168.x.x")
 port = 502
+unit_id = 1
 ble_address = ""          # Optional BLE MAC for off-grid polling
+ble_helper_cmd = ""       # Optional external BLE bridge printing EnergySnapshot JSON (keeps musl binary C-free)
 poll_interval_secs = 30
 allow_output_switching = false
 # Fails over automatically to coordinator role when primary hub (e.g. Mac Mini M4) sleeps
 policy_coordinator = false
+
+[modules.energy.policy]
+tier1_min_soc_pct = 80.0
+tier2_min_soc_pct = 40.0
+tier3_min_soc_pct = 15.0
+hysteresis_pct = 5.0
+dwell_secs = 120
 
 [modules.energy.wan_backup]
 enabled = true

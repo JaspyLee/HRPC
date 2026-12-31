@@ -235,7 +235,205 @@ fn collect_power_peers(snap: &UiSnapshot) -> Vec<(String, String)> {
     out
 }
 
+#[derive(Debug, Clone)]
+pub struct FleetEnergySample {
+    pub host_name: String,
+    pub is_external: bool,
+    pub transport: String,
+    pub tier_label: String,
+    pub tier_id: String,
+    pub wan_label: String,
+    pub self_powered_rail: bool,
+    pub soc_pct: f32,
+    pub capacity_wh: f32,
+    pub remaining_wh: f32,
+    pub grid_present: bool,
+    pub ac_input_w: f32,
+    pub pv_input_w: f32,
+    pub ac_output_w: f32,
+    pub dc_output_w: f32,
+    pub net_power_w: f32,
+    pub eta_minutes: Option<u32>,
+    pub last_error: Option<String>,
+}
+
+fn parse_energy_status(
+    host_name: String,
+    is_external: bool,
+    val: &Value,
+) -> FleetEnergySample {
+    let snap = val.get("snapshot");
+    let f = |k: &str| {
+        snap.and_then(|s| s.get(k))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as f32
+    };
+    FleetEnergySample {
+        host_name,
+        is_external,
+        transport: snap
+            .and_then(|s| s.get("source_transport").and_then(|v| v.as_str()))
+            .or_else(|| val.get("transport_mode").and_then(|v| v.as_str()))
+            .unwrap_or("—")
+            .to_string(),
+        tier_label: val
+            .get("tier_label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown Tier")
+            .to_string(),
+        tier_id: val
+            .get("tier")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        wan_label: val
+            .get("wan_label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—")
+            .to_string(),
+        self_powered_rail: val
+            .pointer("/wan_backup/self_powered_rail")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        soc_pct: f("soc_pct").clamp(0.0, 100.0),
+        capacity_wh: f("capacity_wh").max(0.0),
+        remaining_wh: f("remaining_wh").max(0.0),
+        grid_present: snap
+            .and_then(|s| s.get("grid_present").and_then(|v| v.as_bool()))
+            .unwrap_or(false),
+        ac_input_w: f("ac_input_w"),
+        pv_input_w: f("pv_input_w"),
+        ac_output_w: f("ac_output_w"),
+        dc_output_w: f("dc_output_w"),
+        net_power_w: f("net_power_w"),
+        eta_minutes: snap
+            .and_then(|s| s.get("eta_minutes").and_then(|v| v.as_u64()))
+            .map(|m| m as u32),
+        last_error: val
+            .get("last_error")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+    }
+}
+
+fn collect_energy_hosts(snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
+    let mut out = Vec::new();
+    if snap.module_enabled("energy") {
+        out.push((None, snap.node_display_name()));
+    }
+    let current_node_id = snap.manifest.as_ref().map(|m| m.node_id.as_str());
+    let mut ext = Vec::new();
+    for p in &snap.peers {
+        if !p.online {
+            continue;
+        }
+        if let (Some(pid), Some(cur)) = (p.node_id.as_deref(), current_node_id)
+            && pid == cur
+        {
+            continue;
+        }
+        if !snap.is_local()
+            && (p.name.eq_ignore_ascii_case(&snap.target)
+                || p.address == snap.target
+                || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(&snap.target)))
+        {
+            continue;
+        }
+        let has_energy = p.modules.iter().any(|m| m.id == "energy" && m.enabled)
+            || (p.modules.is_empty() && p.capabilities.iter().any(|c| c == "energy_telemetry"));
+        if has_energy {
+            ext.push((Some(p.name.clone()), p.name.clone()));
+        }
+    }
+    ext.sort_by(|a, b| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()));
+    out.extend(ext);
+    out
+}
+
 impl FleetPanel {
+    fn render_fleet_energy_card(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let hosts = collect_energy_hosts(ctx.snap);
+        ui.horizontal_wrap(|ui| {
+            ui.heading("Bluetti Elite 300 / Off-Grid Energy");
+            ui.space(6.0);
+            badge_pill(
+                ui,
+                &format!("{} host(s)", hosts.len()),
+                Color::hex(0x34D399),
+            );
+        });
+
+        for (target_node, host_name) in hosts {
+            let is_ext = target_node.is_some();
+            let Some(val) = ctx.snap.rpc_for(target_node.as_deref(), "energy.status") else {
+                ui.horizontal_wrap(|ui| {
+                    if is_ext {
+                        badge_pill(ui, &format!("Ext. · {host_name}"), EXT_COLOR);
+                    } else {
+                        badge_pill(ui, &format!("Local · {host_name}"), Color::hex(0x34D399));
+                    }
+                    ui.space(6.0);
+                    ui.caption("Awaiting energy.status sample…");
+                });
+                continue;
+            };
+            let s = parse_energy_status(host_name, is_ext, val);
+            let tier_col = if s.tier_id.starts_with("tier1") {
+                Color::hex(0x34D399)
+            } else if s.tier_id.starts_with("tier2") {
+                Color::hex(0x38BDF8)
+            } else if s.tier_id.starts_with("tier3") {
+                Color::hex(0xFBBF24)
+            } else {
+                Color::hex(0xFB7185)
+            };
+
+            ui.horizontal_wrap(|ui| {
+                if s.is_external {
+                    badge_pill(ui, &format!("Ext. · {}", s.host_name), EXT_COLOR);
+                } else {
+                    badge_pill(ui, &format!("Local · {}", s.host_name), Color::hex(0x34D399));
+                }
+                ui.space(4.0);
+                badge_pill(ui, &s.tier_label, tier_col);
+                ui.space(4.0);
+                badge_pill(ui, &s.transport, ui.ctx.theme.accent);
+                if s.self_powered_rail {
+                    ui.space(4.0);
+                    badge_pill(ui, "12V Protected", Color::hex(0xFBBF24));
+                }
+            });
+
+            if s.capacity_wh > 0.0 {
+                ui.label(&format!(
+                    "SoC: {:.0}%  ({:.0} / {:.0} Wh)  •  {}  •  WAN: {}",
+                    s.soc_pct,
+                    s.remaining_wh,
+                    s.capacity_wh,
+                    if s.grid_present { "Grid Present" } else { "On Battery" },
+                    s.wan_label
+                ));
+                ui.progress((s.soc_pct / 100.0).clamp(0.0, 1.0));
+                let eta_str = s
+                    .eta_minutes
+                    .map(|m| {
+                        let h = m as f32 / 60.0;
+                        format!("{h:.1}h")
+                    })
+                    .unwrap_or_else(|| "—".into());
+                ui.secondary(&format!(
+                    "AC In {:.0} W  •  Solar PV {:.0} W  •  AC Out {:.0} W  •  12V DC Out {:.0} W  •  Net {:+.0} W  •  ETA {eta_str}",
+                    s.ac_input_w, s.pv_input_w, s.ac_output_w, s.dc_output_w, s.net_power_w
+                ));
+            } else {
+                ui.caption("No battery snapshot received yet.");
+            }
+            if let Some(ref err) = s.last_error {
+                ui.caption(&format!("Reader note: {err}"));
+            }
+        }
+    }
+
     fn render_fleet_power_card(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         let mut samples = Vec::new();
         let mut expected = 0usize;
@@ -512,32 +710,54 @@ impl GlassPanel for FleetPanel {
         true
     }
 
+    fn poll_methods(&self, snap: &UiSnapshot) -> Vec<&'static str> {
+        if snap.module_enabled("energy") {
+            vec!["energy.status"]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn targeted_polls(&self, snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
-        collect_power_peers(snap)
+        let mut out: Vec<(Option<String>, String)> = collect_power_peers(snap)
             .into_iter()
             .map(|(name, _)| (Some(name), "power.status".to_string()))
-            .collect()
+            .collect();
+        for (target, _) in collect_energy_hosts(snap) {
+            if target.is_some() {
+                out.push((target, "energy.status".to_string()));
+            }
+        }
+        out
     }
 
     fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        const SPECS: &[TileSpec] = &[
-            TileSpec {
-                id: "fleet_power",
+        let has_energy = !collect_energy_hosts(ctx.snap).is_empty();
+        let mut specs = Vec::new();
+        if has_energy {
+            specs.push(TileSpec {
+                id: "fleet_energy",
                 default_width_frac: 1.0,
                 min_width_pt: 360.0,
-            },
-            TileSpec {
-                id: "slots",
-                default_width_frac: 0.5,
-                min_width_pt: 320.0,
-            },
-            TileSpec {
-                id: "peers",
-                default_width_frac: 0.5,
-                min_width_pt: 320.0,
-            },
-        ];
-        render_modular_grid(ui, ctx, "fleet", SPECS, |ui, ctx, id| match id {
+            });
+        }
+        specs.push(TileSpec {
+            id: "fleet_power",
+            default_width_frac: 1.0,
+            min_width_pt: 360.0,
+        });
+        specs.push(TileSpec {
+            id: "slots",
+            default_width_frac: 0.5,
+            min_width_pt: 320.0,
+        });
+        specs.push(TileSpec {
+            id: "peers",
+            default_width_frac: 0.5,
+            min_width_pt: 320.0,
+        });
+        render_modular_grid(ui, ctx, "fleet", &specs, |ui, ctx, id| match id {
+            "fleet_energy" => self.render_fleet_energy_card(ui, ctx),
             "fleet_power" => self.render_fleet_power_card(ui, ctx),
             "slots" => self.render_slots_card(ui, ctx),
             "peers" => self.render_peers_card(ui, ctx),
@@ -637,5 +857,38 @@ mod tests {
         assert!((nom_h - (2652.7 / 300.0)).abs() < 0.02);
         assert!(lo_h < nom_h && nom_h < hi_h);
         assert!((sum.circuit_15a_pct - (300.0 / 1440.0 * 100.0)).abs() < 0.05);
+    }
+
+    #[test]
+    fn parse_energy_status_extracts_bluetti_snapshot_and_tier() {
+        let payload = json!({
+            "transport_mode": "auto",
+            "tier": "tier4a_dc_wan_lora",
+            "tier_label": "T4a DC WAN + LoRa",
+            "wan_label": "Outage (Fiber Active)",
+            "wan_backup": { "self_powered_rail": true },
+            "snapshot": {
+                "soc_pct": 14.0,
+                "capacity_wh": 3014.4,
+                "remaining_wh": 422.0,
+                "grid_present": false,
+                "ac_input_w": 0.0,
+                "pv_input_w": 18.0,
+                "ac_output_w": 0.0,
+                "dc_output_w": 24.0,
+                "net_power_w": -6.0,
+                "eta_minutes": 4220,
+                "source_transport": "modbus_tcp"
+            }
+        });
+        let s = parse_energy_status("rpi-station-g3".into(), true, &payload);
+        assert!(s.is_external);
+        assert_eq!(s.host_name, "rpi-station-g3");
+        assert_eq!(s.transport, "modbus_tcp");
+        assert_eq!(s.tier_id, "tier4a_dc_wan_lora");
+        assert!(s.self_powered_rail);
+        assert!((s.soc_pct - 14.0).abs() < 0.01);
+        assert!((s.dc_output_w - 24.0).abs() < 0.01);
+        assert_eq!(s.eta_minutes, Some(4220));
     }
 }

@@ -4,9 +4,15 @@
 
 mod client_modules;
 
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+#[cfg(feature = "ai")]
+use axum::extract::Query;
+use axum::extract::{Path as AxumPath, State};
+#[cfg(feature = "ai")]
+use axum::http::header;
+use axum::http::StatusCode;
+#[cfg(feature = "web")]
+use axum::response::Html;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
@@ -14,13 +20,18 @@ use hrpc_core::{
     load_or_create_node_id, ComputeConfig, ComputeModule, HrpcConfig, ModuleManager,
 };
 use hrpc_mesh::PeerTable;
+#[cfg(feature = "ai")]
 use hrpc_mod_ai::AiModule;
+#[cfg(feature = "energy")]
+use hrpc_mod_energy::EnergyModule;
+#[cfg(feature = "lmrunner")]
 use hrpc_mod_lmrunner::LmRunnerModule;
 use hrpc_mod_power::{PlatformPreset, PowerModule, PowerModuleConfig};
 use hrpc_proto::{
     HardwareSummary, ModuleToggleRequest, NodeManifest, PeerInfo, RpcRequest, RpcResponse, SlotId,
     SlotRole, PROTOCOL_VERSION,
 };
+#[cfg(feature = "ai")]
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -46,6 +57,7 @@ struct DaemonState {
     role_tags: Vec<String>,
     hardware: HardwareSummary,
     modules: Arc<ModuleManager>,
+    #[cfg(feature = "ai")]
     ai_mod: Arc<AiModule>,
     peers: PeerTable,
     web_enabled: bool,
@@ -74,25 +86,49 @@ impl DaemonState {
 }
 
 async fn serve_index(State(st): State<Arc<DaemonState>>) -> Response {
-    if !st.web_enabled {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
-        )
-            .into_response();
+    #[cfg(feature = "web")]
+    {
+        if !st.web_enabled {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
+            )
+                .into_response();
+        }
+        return Html(hrpc_web::INDEX_HTML).into_response();
     }
-    Html(hrpc_web::INDEX_HTML).into_response()
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = st.web_enabled;
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "web UI not compiled in this build" })),
+        )
+            .into_response()
+    }
 }
 
 async fn serve_smart_sorter(State(st): State<Arc<DaemonState>>) -> Response {
-    if !st.web_enabled {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
-        )
-            .into_response();
+    #[cfg(feature = "web")]
+    {
+        if !st.web_enabled {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
+            )
+                .into_response();
+        }
+        return Html(hrpc_web::MODELS_STUDIO_HTML).into_response();
     }
-    Html(hrpc_web::MODELS_STUDIO_HTML).into_response()
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = st.web_enabled;
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "web UI not compiled in this build" })),
+        )
+            .into_response()
+    }
 }
 
 async fn get_manifest(State(st): State<Arc<DaemonState>>) -> Json<NodeManifest> {
@@ -169,6 +205,7 @@ async fn post_call(
     Json(resp)
 }
 
+#[cfg(feature = "ai")]
 #[derive(Deserialize)]
 struct PreviewQuery {
     path: String,
@@ -176,6 +213,7 @@ struct PreviewQuery {
     target: Option<String>,
 }
 
+#[cfg(feature = "ai")]
 async fn proxy_ai_media(
     st: &DaemonState,
     target: &str,
@@ -199,6 +237,7 @@ async fn proxy_ai_media(
     }
 }
 
+#[cfg(feature = "ai")]
 async fn get_ai_preview(
     State(st): State<Arc<DaemonState>>,
     Query(q): Query<PreviewQuery>,
@@ -227,6 +266,7 @@ async fn get_ai_preview(
     ([(header::CONTENT_TYPE, mime)], bytes).into_response()
 }
 
+#[cfg(feature = "ai")]
 async fn get_ai_image(
     State(st): State<Arc<DaemonState>>,
     Query(q): Query<PreviewQuery>,
@@ -258,6 +298,15 @@ async fn get_ai_image(
             (header::CACHE_CONTROL, "private, max-age=300"),
         ],
         bytes,
+    )
+        .into_response()
+}
+
+#[cfg(not(feature = "ai"))]
+async fn get_ai_not_compiled() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "ok": false, "error": "ai module not compiled in this build" })),
     )
         .into_response()
 }
@@ -339,8 +388,16 @@ async fn main() {
     let compute_mod = ComputeModule::new(ComputeConfig::from_hrpc_config(&cfg));
     modules.register(compute_mod, cfg.module_enabled("compute").unwrap_or(true));
 
+    // Register optional Bluetti Elite 300 / generic energy storage reader when configured.
+    #[cfg(feature = "energy")]
+    if cfg.module_table("energy").is_some() {
+        let energy_mod = EnergyModule::from_config(&cfg);
+        modules.register(energy_mod, cfg.default_module_enabled("energy", true));
+    }
+
     // Auto-detect ASUS portable hardware first, then macOS Apple Silicon, then Linux handheld,
     // otherwise platform desktop/stub modules.
+    #[cfg(feature = "desktop-hw")]
     let hardware = if hrpc_mod_z13_hw::is_asus_portable_hardware() {
         hrpc_mod_z13_hw::register_z13_modules(&modules, power_mod.clone(), &cfg)
     } else if let Some(mac_hw) =
@@ -355,6 +412,17 @@ async fn main() {
         )
         .unwrap_or_else(|| hrpc_mod_x3d_hw::register_platform_modules(&modules, power_mod, &cfg))
     };
+    #[cfg(not(feature = "desktop-hw"))]
+    let hardware = {
+        let _ = &power_mod;
+        HardwareSummary {
+            cpu: hrpc_hal::arch_name().to_string(),
+            board: format!("{} headless", hrpc_hal::os_name()),
+            bios: String::new(),
+            gpus: Vec::new(),
+            is_admin: hrpc_hal::is_elevated(),
+        }
+    };
 
     // Register optional lightweight client-only vault mirror & save-sync modules when configured.
     if cfg.module_table("assets").is_some() {
@@ -363,6 +431,7 @@ async fn main() {
             cfg.default_module_enabled("assets", true),
         );
     }
+    #[cfg(feature = "library")]
     if cfg.module_table("library").is_some() {
         modules.register(
             client_modules::LibraryClientModule::from_config(&cfg),
@@ -371,12 +440,19 @@ async fn main() {
     }
 
     // Register cross-platform AI / ComfyUI & CivitAI module (opt-in when [modules] is configured).
-    let ai_mod = AiModule::new(tokio::runtime::Handle::current());
-    modules.register(ai_mod.clone(), cfg.default_module_enabled("ai", true));
+    #[cfg(feature = "ai")]
+    let ai_mod = {
+        let m = AiModule::new(tokio::runtime::Handle::current());
+        modules.register(m.clone(), cfg.default_module_enabled("ai", true));
+        m
+    };
 
     // Register cross-platform zero-copy LM-Runner / Local LLM module.
-    let lmrunner_mod = LmRunnerModule::new(tokio::runtime::Handle::current(), Arc::clone(&peers));
-    modules.register(lmrunner_mod, cfg.module_enabled("lmrunner").unwrap_or(true));
+    #[cfg(feature = "lmrunner")]
+    {
+        let lmrunner_mod = LmRunnerModule::new(tokio::runtime::Handle::current(), Arc::clone(&peers));
+        modules.register(lmrunner_mod, cfg.module_enabled("lmrunner").unwrap_or(true));
+    }
 
     if args.check {
         let m = NodeManifest {
@@ -415,6 +491,7 @@ async fn main() {
         role_tags: cfg.tags,
         hardware,
         modules,
+        #[cfg(feature = "ai")]
         ai_mod,
         peers,
         web_enabled: cfg.web_enabled,
@@ -429,9 +506,16 @@ async fn main() {
         .route("/hrpc/v1/peers", get(get_peers))
         .route("/hrpc/v1/modules", get(get_modules))
         .route("/hrpc/v1/modules/{id}/toggle", post(post_toggle_module))
-        .route("/hrpc/v1/call", post(post_call))
+        .route("/hrpc/v1/call", post(post_call));
+    #[cfg(feature = "ai")]
+    let app = app
         .route("/hrpc/v1/ai/preview", get(get_ai_preview))
-        .route("/hrpc/v1/ai/image", get(get_ai_image))
+        .route("/hrpc/v1/ai/image", get(get_ai_image));
+    #[cfg(not(feature = "ai"))]
+    let app = app
+        .route("/hrpc/v1/ai/preview", get(get_ai_not_compiled))
+        .route("/hrpc/v1/ai/image", get(get_ai_not_compiled));
+    let app = app
         .route("/internal/health", get(internal_health))
         .route("/internal/assume_active", post(internal_assume_active))
         .route("/internal/yield_exclusive", post(internal_yield_exclusive))

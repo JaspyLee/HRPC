@@ -4,20 +4,36 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["desktop-hw", "ai", "lmrunner", "library", "energy", "web"]
+rpi-minimal = ["energy"]
+desktop-hw = [
+    "dep:hrpc-mod-x3d-hw",
+    "dep:hrpc-mod-ally-hw",
+    "dep:hrpc-mod-z13-hw",
+    "dep:hrpc-mod-macos-hw",
+]
+ai = ["dep:hrpc-mod-ai"]
+lmrunner = ["dep:hrpc-mod-lmrunner"]
+library = ["dep:hrpc-mod-library"]
+energy = ["dep:hrpc-mod-energy"]
+web = ["dep:hrpc-web"]
+
 [dependencies]
 hrpc-proto.workspace = true
 hrpc-hal.workspace = true
 hrpc-core.workspace = true
 hrpc-mesh.workspace = true
-hrpc-web.workspace = true
 hrpc-mod-power.workspace = true
-hrpc-mod-x3d-hw.workspace = true
-hrpc-mod-ally-hw.workspace = true
-hrpc-mod-z13-hw.workspace = true
-hrpc-mod-macos-hw.workspace = true
-hrpc-mod-ai.workspace = true
-hrpc-mod-lmrunner.workspace = true
-hrpc-mod-library.workspace = true
+hrpc-web = { workspace = true, optional = true }
+hrpc-mod-energy = { workspace = true, optional = true }
+hrpc-mod-x3d-hw = { workspace = true, optional = true }
+hrpc-mod-ally-hw = { workspace = true, optional = true }
+hrpc-mod-z13-hw = { workspace = true, optional = true }
+hrpc-mod-macos-hw = { workspace = true, optional = true }
+hrpc-mod-ai = { workspace = true, optional = true }
+hrpc-mod-lmrunner = { workspace = true, optional = true }
+hrpc-mod-library = { workspace = true, optional = true }
 tokio.workspace = true
 axum.workspace = true
 clap.workspace = true

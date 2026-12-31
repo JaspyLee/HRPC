@@ -152,9 +152,10 @@ impl HrpcModule for AssetsClientModule {
     }
 }
 
+#[cfg(feature = "library")]
 pub use hrpc_mod_library::LibraryModule as LibraryClientModule;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "library"))]
 mod tests {
     use super::*;
     use hrpc_proto::SlotRole;
