@@ -163,7 +163,6 @@ impl HrpcGlassApp {
         let want_hide_taskbar = caps.supports_taskbar_hide
             && self.cfg.borderless_fullscreen
             && self.cfg.fullscreen_hide_taskbar
-            && ctx.input.focused
             && !self.platform.is_window_minimized();
         if self.last_taskbar_hidden != Some(want_hide_taskbar) {
             self.last_taskbar_hidden = Some(want_hide_taskbar);

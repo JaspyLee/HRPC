@@ -23,19 +23,22 @@ use windows::Win32::Graphics::Gdi::{
     StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HBITMAP,
     HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::Shell::{ITaskbarList2, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetClientRect, GetSystemMetrics, GetWindowRect, IsIconic,
-    IsWindowVisible, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETDESKWALLPAPER,
-    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE,
+    FindWindowW, GetClientRect, GetSystemMetrics, GetWindowRect, IsIconic, SetForegroundWindow,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, HWND_NOTOPMOST,
+    HWND_TOP, HWND_TOPMOST, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SPI_GETDESKWALLPAPER, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 
 pub const WINDOW_TITLE: &str = "HRPC Liquid Glass";
@@ -48,7 +51,6 @@ pub struct PlatformHost {
     lens_wake: Arc<(StdMutex<bool>, Condvar)>,
     stop: Arc<AtomicBool>,
     saved_window_rect: Mutex<Option<RECT>>,
-    hidden_taskbars: Mutex<Vec<isize>>,
     fullscreen_active: AtomicBool,
 }
 
@@ -62,7 +64,6 @@ impl PlatformHost {
             lens_wake: Arc::new((StdMutex::new(false), Condvar::new())),
             stop: Arc::new(AtomicBool::new(false)),
             saved_window_rect: Mutex::new(None),
-            hidden_taskbars: Mutex::new(Vec::new()),
             fullscreen_active: AtomicBool::new(false),
         });
         host.start_lens_thread();
@@ -300,70 +301,17 @@ impl PlatformHost {
     }
 
     pub fn set_taskbar_hidden(&self, hide: bool) {
+        let Some(hwnd) = self.resolve_hwnd() else {
+            return;
+        };
+        let effective = hide && !unsafe { IsIconic(hwnd).as_bool() };
         unsafe {
-            if !hide {
-                let pending: Vec<isize> = self.hidden_taskbars.lock().drain(..).collect();
-                for raw in pending {
-                    if raw != 0 {
-                        let _ = ShowWindow(HWND(raw as *mut c_void), SW_SHOW);
-                    }
-                }
-                return;
-            }
-            let Some(hwnd) = self.resolve_hwnd() else {
-                return;
-            };
-            if IsIconic(hwnd).as_bool() {
-                self.set_taskbar_hidden(false);
-                return;
-            }
-            let our_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut hidden_any = false;
-            let mut hidden = self.hidden_taskbars.lock();
-
-            let primary_cls: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
-            if let Ok(tray) = FindWindowW(PCWSTR(primary_cls.as_ptr()), PCWSTR::null())
-                && !tray.0.is_null()
-                && IsWindowVisible(tray).as_bool()
-                && MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST) == our_mon
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            if let Ok(tb) =
+                CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
             {
-                let raw = tray.0 as isize;
-                let _ = ShowWindow(tray, SW_HIDE);
-                if !hidden.contains(&raw) {
-                    hidden.push(raw);
-                }
-                hidden_any = true;
-            }
-
-            let secondary_cls: Vec<u16> = "Shell_SecondaryTrayWnd\0".encode_utf16().collect();
-            let mut prev = HWND::default();
-            loop {
-                let Ok(tray) = FindWindowExW(
-                    None,
-                    if prev.0.is_null() { None } else { Some(prev) },
-                    PCWSTR(secondary_cls.as_ptr()),
-                    PCWSTR::null(),
-                ) else {
-                    break;
-                };
-                if tray.0.is_null() {
-                    break;
-                }
-                prev = tray;
-                if IsWindowVisible(tray).as_bool()
-                    && MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST) == our_mon
-                {
-                    let raw = tray.0 as isize;
-                    let _ = ShowWindow(tray, SW_HIDE);
-                    if !hidden.contains(&raw) {
-                        hidden.push(raw);
-                    }
-                    hidden_any = true;
-                }
-            }
-            drop(hidden);
-            if hidden_any {
-                self.notify_window_moved();
+                let _ = tb.HrInit();
+                let _ = tb.MarkFullscreenWindow(hwnd, effective);
             }
         }
     }

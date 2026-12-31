@@ -221,8 +221,8 @@ impl OsBackdropMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FullscreenBackdropMode {
-    #[default]
     LiveDesktop,
+    #[default]
     SystemWallpaper,
     GlassBackdrop,
 }
@@ -513,7 +513,7 @@ impl Default for UiGlassConfig {
             always_on_top: false,
             borderless_fullscreen: false,
             fullscreen_hide_taskbar: true,
-            fullscreen_backdrop: FullscreenBackdropMode::LiveDesktop,
+            fullscreen_backdrop: FullscreenBackdropMode::SystemWallpaper,
         }
     }
 }
