@@ -499,8 +499,9 @@ mod tests {
         regs.insert(142, 180); // 180W AC out
         regs.insert(144, 310); // 310W PV solar in
         regs.insert(146, 0); // 0W grid AC in
-        regs.insert(150, 1); // AC rail on
-        regs.insert(152, 1); // DC rail on
+        regs.insert(1314, 0); // 0.0V AC input (grid absent)
+        regs.insert(2011, 1); // AC rail on
+        regs.insert(2012, 1); // DC rail on
 
         let snap = decode_bluetti_registers(
             &regs,
@@ -518,6 +519,36 @@ mod tests {
         assert!((snap.net_power_w - 108.0).abs() < 0.1);
         assert!(snap.ac_rail_on && snap.dc_rail_on);
         assert!(snap.eta_minutes.is_some());
+    }
+
+    #[test]
+    fn decodes_el300_idle_on_grid_and_ignores_150_152_enums() {
+        let mut regs = BTreeMap::new();
+        regs.insert(102, 68);
+        regs.insert(140, 0);
+        regs.insert(142, 0);
+        regs.insert(144, 0);
+        regs.insert(146, 0);
+        // Live EL300 reports non-zero state enums on 150/152 even when both rails are off.
+        regs.insert(150, 3);
+        regs.insert(152, 4);
+        regs.insert(1314, 1214); // 121.4 V AC input present at 0 W draw
+        regs.insert(2011, 0); // AC rail off
+        regs.insert(2012, 0); // DC rail off
+
+        let snap = decode_bluetti_registers(
+            &regs,
+            &BluettiRegisterMap::elite_300_v2(),
+            BLUETTI_ELITE_300_CAPACITY_WH,
+            "modbus_tcp",
+            "v2",
+            "Bluetti Elite 300",
+        )
+        .unwrap();
+        assert!(snap.grid_present);
+        assert!(!snap.ups_on_battery);
+        assert!(!snap.ac_rail_on);
+        assert!(!snap.dc_rail_on);
     }
 
     #[test]

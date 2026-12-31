@@ -142,6 +142,13 @@ impl EnergyStorageProvider for MockEnergyProvider {
                 146 => st.ac_input_w.round() as u16,
                 150 => u16::from(st.ac_rail_on),
                 152 => u16::from(st.dc_rail_on),
+                1314 => if st.grid_present.unwrap_or(st.ac_input_w >= 5.0) {
+                    1200
+                } else {
+                    0
+                },
+                2011 => u16::from(st.ac_rail_on),
+                2012 => u16::from(st.dc_rail_on),
                 _ => 0,
             };
             out.insert(addr, val);
@@ -165,13 +172,42 @@ impl BluettiElite300Provider {
             return Err("modbus_tcp host not configured".into());
         }
         let map = self.cfg.register_map();
-        let regs = modbus_tcp_read_holding(
+        let mut regs = modbus_tcp_read_holding(
             host,
             self.cfg.port,
             self.cfg.unit_id,
             map.block_start,
             map.block_count,
         )?;
+        let block_end = map.block_start.saturating_add(map.block_count);
+        let in_block = |r: u16| r >= map.block_start && r < block_end;
+
+        // Best-effort reads for EL300 auxiliary registers outside the primary home block.
+        if let Some(r) = map.reg_ac_input_voltage_dv
+            && !in_block(r)
+            && let Ok(extra) = modbus_tcp_read_holding(host, self.cfg.port, self.cfg.unit_id, r, 1)
+        {
+            regs.extend(extra);
+        }
+        match (map.reg_ac_status, map.reg_dc_status) {
+            (Some(a), Some(b)) if !in_block(a) && !in_block(b) && b == a.saturating_add(1) => {
+                if let Ok(extra) =
+                    modbus_tcp_read_holding(host, self.cfg.port, self.cfg.unit_id, a, 2)
+                {
+                    regs.extend(extra);
+                }
+            }
+            (ac, dc) => {
+                for r in [ac, dc].into_iter().flatten() {
+                    if !in_block(r)
+                        && let Ok(extra) =
+                            modbus_tcp_read_holding(host, self.cfg.port, self.cfg.unit_id, r, 1)
+                    {
+                        regs.extend(extra);
+                    }
+                }
+            }
+        }
         decode_bluetti_registers(
             &regs,
             &map,

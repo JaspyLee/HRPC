@@ -203,6 +203,7 @@ pub struct BluettiRegisterMap {
     pub reg_ac_output_w: u16,
     pub reg_pv_input_w: u16,
     pub reg_ac_input_w: u16,
+    pub reg_ac_input_voltage_dv: Option<u16>,
     pub reg_ac_status: Option<u16>,
     pub reg_dc_status: Option<u16>,
     pub reg_pv_voltage_dv: Option<u16>,
@@ -214,6 +215,10 @@ pub struct BluettiRegisterMap {
 
 impl BluettiRegisterMap {
     /// Bluetti Protocol V2 sparse home block (Elite 300 / AC180P / AC200L / Apex 300 family).
+    ///
+    /// On live `EL300` hardware, registers `150`/`152` report non-zero state enums (`3`/`4`)
+    /// even when AC & DC outputs are OFF, whereas `2011`/`2012` accurately track rail switch
+    /// state and `1314` (`0.1 V`) detects `grid_present` even at `0 W` AC draw.
     pub fn elite_300_v2() -> Self {
         Self {
             block_start: 100,
@@ -223,8 +228,9 @@ impl BluettiRegisterMap {
             reg_ac_output_w: 142,
             reg_pv_input_w: 144,
             reg_ac_input_w: 146,
-            reg_ac_status: Some(150),
-            reg_dc_status: Some(152),
+            reg_ac_input_voltage_dv: Some(1314),
+            reg_ac_status: Some(2011),
+            reg_dc_status: Some(2012),
             reg_pv_voltage_dv: None,
             reg_pv_current_da: None,
             reg_ctrl_ac: 2011,
@@ -243,6 +249,7 @@ impl BluettiRegisterMap {
             reg_ac_output_w: 38,
             reg_pv_input_w: 36,
             reg_ac_input_w: 37,
+            reg_ac_input_voltage_dv: None,
             reg_ac_status: Some(48),
             reg_dc_status: Some(49),
             reg_pv_voltage_dv: None,

@@ -100,6 +100,17 @@ pre.log{
   background:rgba(12,18,36,.92);border:1px solid rgba(56,189,248,.45);display:none;z-index:50;
   box-shadow:0 10px 30px rgba(0,0,0,.45);
 }
+.hidden{display:none!important}
+.meter{height:8px;border-radius:999px;background:rgba(255,255,255,.09);overflow:hidden}
+.meter>div{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--emerald),var(--cyan));transition:.3s;width:0%}
+.meter>div.warn{background:linear-gradient(90deg,var(--amber),var(--rose))}
+.list{display:flex;flex-direction:column;gap:5px;max-height:190px;overflow-y:auto}
+.list-item{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:6px 9px;border-radius:10px;background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.09);font-size:12px;
+}
+.list-item .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#cbd5e1;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -132,7 +143,7 @@ pre.log{
 
   <!-- 1. CONTROL & POWER -->
   <section class="tab active" id="tab-control">
-    <div class="glass card">
+    <div class="glass card hidden" id="card-profile">
       <h3>Performance Profile <span class="sub" id="tune-backend"></span></h3>
       <div class="row">
         <button class="btn" id="mode-silent" onclick="setMode('silent')">Silent (65W Eco)</button>
@@ -151,7 +162,7 @@ pre.log{
           <span>Load</span><span id="cpu-util">—</span>
         </div>
       </div>
-      <div class="glass card">
+      <div class="glass card hidden" id="card-gpu">
         <h3>GPU <span class="sub" id="gpu-name"></span></h3>
         <div class="big" id="gpu-temp">— °C</div>
         <div class="kv">
@@ -159,7 +170,7 @@ pre.log{
           <span>VRAM</span><span id="gpu-vram">—</span>
           <span>Clock / Util</span><span id="gpu-clk">—</span>
         </div>
-        <label>Power Limit (<span id="gpu-lim-lbl">280</span> W)
+        <label id="gpu-lim-wrap" class="hidden">Power Limit (<span id="gpu-lim-lbl">280</span> W)
           <input type="range" id="gpu-lim" min="200" max="320" step="5" value="280" oninput="document.getElementById('gpu-lim-lbl').textContent=this.value" onchange="rpc('tuning.set_gpu_limit',{watts:+this.value}).then(()=>toast('GPU limit updated'))" />
         </label>
       </div>
@@ -187,7 +198,7 @@ pre.log{
           </select>
         </div>
       </div>
-      <div class="glass card">
+      <div class="glass card hidden" id="card-fans">
         <h3>Motherboard Fans</h3>
         <div class="kv">
           <span>CPU Fan</span><span id="fan-cpu">—</span>
@@ -195,9 +206,47 @@ pre.log{
           <span>AIO Pump</span><span id="fan-aio">—</span>
           <span>VRM Fan</span><span id="fan-vrm">—</span>
         </div>
-        <label>All-Core Curve Optimizer (<span id="co-lbl">-15</span>)
+        <label id="co-wrap" class="hidden">All-Core Curve Optimizer (<span id="co-lbl">-15</span>)
           <input type="range" id="co-val" min="-50" max="30" value="-15" oninput="document.getElementById('co-lbl').textContent=this.value" onchange="rpc('tuning.set_co',{all_core:+this.value}).then(()=>toast('CO applied'))" />
         </label>
+      </div>
+      <div class="glass card hidden" id="card-energy">
+        <h3>Energy Storage <span class="badge active" id="en-tier">—</span></h3>
+        <div class="big" id="en-soc">— %</div>
+        <div class="meter"><div id="en-bar"></div></div>
+        <div class="kv">
+          <span>Device &amp; Transport</span><span id="en-model">—</span>
+          <span>Remaining</span><span id="en-rem">—</span>
+          <span>AC / PV Input</span><span id="en-in">—</span>
+          <span>AC / DC Output</span><span id="en-out">—</span>
+          <span>Net / ETA</span><span id="en-net">—</span>
+          <span>Grid / WAN</span><span id="en-wan">—</span>
+          <span>Rails</span><span id="en-rails">—</span>
+          <span>Polls</span><span id="en-polls">—</span>
+          <span>Safety</span><span id="en-safety">—</span>
+        </div>
+      </div>
+      <div class="glass card hidden" id="card-lora">
+        <h3>LoRa Mesh <span class="badge stopped" id="lr-badge">—</span></h3>
+        <div class="big" id="lr-neigh">— neighbors</div>
+        <div class="sub" id="lr-node">—</div>
+        <div class="kv">
+          <span>Radio Mode</span><span id="lr-tx">—</span>
+          <span>Packets RX / TX</span><span id="lr-pkts">—</span>
+          <span>Ch Util / Air TX</span><span id="lr-util">—</span>
+          <span>Last Error</span><span id="lr-err">—</span>
+        </div>
+        <div class="list" id="lr-list"></div>
+      </div>
+      <div class="glass card hidden" id="card-rpi-ext">
+        <h3>Edge Services (Ext.) <a class="btn primary" href="/setup" style="text-decoration:none;padding:4px 10px;font-size:11.5px">Open /setup ↗</a></h3>
+        <div class="kv">
+          <span>WAN Sentinel</span><span id="rx-net">—</span>
+          <span>Wake-on-LAN</span><span id="rx-wake">—</span>
+          <span>BLE Radar</span><span id="rx-ble">—</span>
+          <span>GPIO / Buses</span><span id="rx-gpio">—</span>
+          <span>Fleet Beacon</span><span id="rx-beacon">—</span>
+        </div>
       </div>
     </div>
   </section>
@@ -336,7 +385,19 @@ pre.log{
         <h3>Fleet Peers (Tailscale / Static)</h3>
         <div id="peers-list" class="col sub">—</div>
       </div>
-      <div class="glass card">
+      <div class="glass card hidden" id="card-update">
+        <h3>Fleet Version &amp; Update <span class="badge stopped" id="up-state">—</span></h3>
+        <div class="kv">
+          <span>Running SHA</span><span id="up-sha">—</span>
+          <span>Mode / Channel</span><span id="up-mode">—</span>
+          <span>Verified Peers</span><span id="up-ver">—</span>
+          <span>Remote SHA</span><span id="up-rem">—</span>
+        </div>
+        <div class="row">
+          <button class="btn primary" onclick="rpc('update.check',{}).then(()=>{toast('Update check complete');refreshFleetExtra();}).catch(toast)">Check Updates</button>
+        </div>
+      </div>
+      <div class="glass card hidden" id="card-asus-ops">
         <h3>ASUS Services & Updates</h3>
         <div class="row">
           <button class="btn danger" onclick="rpc('ops.toggle_asus_services',{action:'stop'}).then(r=>toast('Stopped '+r.affected))">Stop ASUS Services</button>
@@ -355,7 +416,15 @@ pre.log{
 <div id="toast"></div>
 <script>
 const $ = id => document.getElementById(id);
+const RPI_EXT_IDS = ['wake_broker','net_sentinel','ble_beacon','gpio_bridge','fleet_beacon'];
+let nodeCaps = new Set();
+let nodeMods = new Set();
+let capsLoaded = false;
 let toastTimer;
+function esc(s){
+  return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function showEl(id, show){ const el=$(id); if(el) el.classList.toggle('hidden', !show); }
 function toast(msg){
   const t = $('toast'); t.textContent = String(msg); t.style.display = 'block';
   clearTimeout(toastTimer); toastTimer = setTimeout(()=>t.style.display='none', 2800);
@@ -402,36 +471,173 @@ function saveMatrix(){
 function saveAura(){
   rpc('surfaces.set_aura',{mode:$('aura-mode').value,ryuo_style:$('aura-style').value,brightness_pct:+$('aura-b').value,saturation_pct:+$('aura-s').value,hyper_saturation:$('aura-hyper').checked}).then(()=>toast('Aura saved')).catch(toast);
 }
+function applyCapabilities(t, tu){
+  if(!capsLoaded) return;
+  const tabShow = {
+    surfaces: nodeMods.has('surfaces'),
+    periph: nodeMods.has('peripherals') || nodeMods.has('av') || nodeMods.has('ds_bt_mic'),
+    ai: nodeMods.has('ai'),
+  };
+  let activeHidden = false;
+  document.querySelectorAll('#tabs button').forEach(btn=>{
+    const key = btn.dataset.tab;
+    if(key in tabShow){
+      btn.classList.toggle('hidden', !tabShow[key]);
+      if(!tabShow[key] && btn.classList.contains('active')) activeHidden = true;
+    }
+  });
+  if(activeHidden){
+    const ctrl = document.querySelector('#tabs button[data-tab="control"]');
+    if(ctrl) ctrl.click();
+  }
+  const hasGpu = nodeCaps.has('gpu_nvml') || nodeCaps.has('amdgpu_drm') || nodeCaps.has('gpu_metal') || Boolean(t?.gpu);
+  const hasFans = nodeCaps.has('hwmon_fans') || nodeCaps.has('apu_fans') || nodeMods.has('tuning') ||
+    (t?.mobo && (t.mobo.cpu_fan_rpm!=null || t.mobo.chassis_fan_rpm!=null || t.mobo.aio_pump_rpm!=null || t.mobo.vrm_fan_rpm!=null));
+  showEl('card-profile', nodeMods.has('tuning'));
+  showEl('card-gpu', hasGpu);
+  showEl('gpu-lim-wrap', nodeCaps.has('gpu_power_limit'));
+  showEl('card-fans', hasFans);
+  showEl('co-wrap', nodeMods.has('tuning') && Boolean((tu?.ryzen_backend||'').length));
+  showEl('card-energy', nodeMods.has('energy'));
+  showEl('card-lora', nodeMods.has('lora_mesh'));
+  showEl('card-rpi-ext', RPI_EXT_IDS.some(id=>nodeMods.has(id)));
+  showEl('card-asus-ops', nodeCaps.has('driver_updates'));
+  showEl('card-update', nodeMods.has('update'));
+}
 async function refreshHeader(){
   try{
-    const [m, e, p] = await Promise.all([
+    const [m, e, p, mods] = await Promise.all([
       fetch('/hrpc/v1/manifest').then(r=>r.json()),
       fetch('/edge/v1/status').then(r=>r.json()).catch(()=>null),
-      fetch('/hrpc/v1/peers').then(r=>r.json()).catch(()=>[])
+      fetch('/hrpc/v1/peers').then(r=>r.json()).catch(()=>[]),
+      fetch('/hrpc/v1/modules').then(r=>r.json()).catch(()=>null),
     ]);
+    nodeCaps = new Set(Array.isArray(m.capabilities)?m.capabilities:[]);
+    if(Array.isArray(mods)) nodeMods = new Set(mods.map(x=>x.id));
+    capsLoaded = true;
+    applyCapabilities(null, null);
     $('hdr-sub').textContent = `${m.hostname} • ${m.os}/${m.arch} ${m.hardware?.is_admin?'• Admin':''}`;
     if(e){
       $('pill-slot').textContent = `Slot ${e.active_slot.toUpperCase()} (${e.standby_mode})`;
       $('pill-rss').textContent = `Total ${(e.total_rss_bytes/1048576).toFixed(1)} MB`;
-      $('slots-info').innerHTML = e.slots.map(s=>`<div class="kv"><span>Slot ${s.slot.toUpperCase()} (${s.role})</span><span>${s.healthy?'Healthy':'Down'} • ${(s.rss_bytes/1048576).toFixed(1)} MB • PID ${s.pid||'-'}</span></div>`).join('') + (e.last_deploy?`<div class="sub">Last deploy: ${e.last_deploy}</div>`:'');
+      $('slots-info').innerHTML = e.slots.map(s=>`<div class="kv"><span>Slot ${esc(s.slot.toUpperCase())} (${esc(s.role)})</span><span>${s.healthy?'Healthy':'Down'} • ${(s.rss_bytes/1048576).toFixed(1)} MB • PID ${esc(s.pid||'-')}</span></div>`).join('') + (e.last_deploy?`<div class="sub">Last deploy: ${esc(e.last_deploy)}</div>`:'');
     }else{
       $('pill-slot').textContent = `Slot ${m.slot.toUpperCase()}`;
       $('pill-rss').textContent = `${(m.rss_bytes/1048576).toFixed(1)} MB`;
     }
     const online = (p||[]).filter(x=>x.online).length;
     $('pill-peers').textContent = `Peers ${online}/${(p||[]).length}`;
-    $('peers-list').innerHTML = (p||[]).length ? p.map(x=>`<div class="kv"><span>${x.name} (${x.os})</span><span>${x.online?'● Online':'○ Offline'} ${x.rtt_ms?x.rtt_ms+'ms':''}</span></div>`).join('') : 'No peers discovered yet.';
+    $('peers-list').innerHTML = (p||[]).length ? p.map(x=>{
+      const sha = x.update?.git_sha ? ` • ${esc(x.update.git_sha)}` : '';
+      const rtt = x.rtt_ms!=null ? ` ${esc(x.rtt_ms)}ms` : '';
+      return `<div class="kv"><span>${esc(x.name)} (${esc(x.os)})</span><span>${x.online?'● Online':'○ Offline'}${rtt}${sha}</span></div>`;
+    }).join('') : 'No peers discovered yet.';
+    refreshFleetExtra();
   }catch{}
+}
+async function refreshFleetExtra(){
+  if(!nodeMods.has('update')) return;
+  try{
+    const u = await rpc('update.status');
+    const st = u.state || 'unknown';
+    $('up-state').textContent = st;
+    $('up-state').className = 'badge '+(st==='up_to_date'?'active':(st==='update_available'?'standby':'degraded'));
+    $('up-sha').textContent = u.git_sha || '—';
+    $('up-mode').textContent = `${u.mode||'—'} / ${u.channel||'—'}`;
+    const vp = u.consensus?.verified_peers || [];
+    $('up-ver').textContent = vp.length ? `${vp.length} (${vp.join(', ')})` : `0 / ${u.consensus?.online_hrpc_peers??0}`;
+    $('up-rem').textContent = u.remote_sha ? `${u.remote_sha}${u.commits_behind?` (-${u.commits_behind})`:''}` : '—';
+  }catch{}
+}
+async function refreshOffgrid(){
+  if(nodeMods.has('energy')){
+    try{
+      const en = await rpc('energy.status');
+      const s = en.snapshot;
+      $('en-tier').textContent = en.tier_label || en.tier || '—';
+      if(s){
+        const soc = Math.max(0, Math.min(100, Number(s.soc_pct||0)));
+        $('en-soc').textContent = `${soc.toFixed(1)} %`;
+        const bar = $('en-bar');
+        bar.style.width = `${soc}%`;
+        bar.classList.toggle('warn', soc < 25 || !s.grid_present);
+        $('en-model').textContent = `${s.device_model||en.provider||'—'} (${s.source_transport||en.transport_mode||'—'})`;
+        $('en-rem').textContent = `${Number(s.remaining_wh||0).toFixed(0)} / ${Number(s.capacity_wh||0).toFixed(0)} Wh`;
+        $('en-in').textContent = `${Number(s.ac_input_w||0).toFixed(0)} W AC / ${Number(s.pv_input_w||0).toFixed(0)} W PV`;
+        $('en-out').textContent = `${Number(s.ac_output_w||0).toFixed(0)} W AC / ${Number(s.dc_output_w||0).toFixed(0)} W DC`;
+        const eta = s.eta_minutes!=null ? ` (${Math.floor(s.eta_minutes/60)}h ${s.eta_minutes%60}m)` : '';
+        $('en-net').textContent = `${Number(s.net_power_w||0).toFixed(0)} W${eta}`;
+        $('en-wan').textContent = `${s.grid_present?'Grid Present':'On Battery'} • ${en.wan_label||en.wan_state||'—'}`;
+        $('en-rails').textContent = `AC ${s.ac_rail_on?'ON':'OFF'} / DC ${s.dc_rail_on?'ON':'OFF'}`;
+      }else{
+        $('en-soc').textContent = '— %';
+        $('en-bar').style.width = '0%';
+        $('en-model').textContent = `${en.provider||'—'} (${en.transport_mode||'—'})`;
+        $('en-wan').textContent = en.wan_label || en.wan_state || '—';
+      }
+      $('en-polls').textContent = `${en.polls_ok??0} OK / ${en.polls_err??0} err (every ${en.poll_interval_secs??30}s)`;
+      $('en-safety').textContent = `switch=${en.allow_output_switching?'ON':'OFF'} • self_pwr=${en.wan_backup?.self_powered_rail?'YES':'NO'}`;
+    }catch{}
+  }
+  if(nodeMods.has('lora_mesh')){
+    try{
+      const [lr, nr] = await Promise.all([
+        rpc('lora_mesh.status'),
+        rpc('lora_mesh.nodes').catch(()=>({nodes:[]})),
+      ]);
+      const badge = $('lr-badge');
+      badge.textContent = lr.connected ? (lr.config_complete?'Online':'Syncing') : 'Disconnected';
+      badge.className = 'badge '+(lr.connected?'active':'degraded');
+      $('lr-neigh').textContent = `${lr.neighbor_count??0} neighbors`;
+      $('lr-node').textContent = `${lr.my_node_name||'—'} ${lr.my_node_id||''} • ${lr.provider||'—'} • ${lr.endpoint||'—'}`;
+      $('lr-tx').textContent = lr.tx_enabled ? 'TX Armed' : 'RX-Only (antenna_confirmed=false)';
+      $('lr-pkts').textContent = `${lr.packets_rx??0} / ${lr.packets_tx??0}`;
+      const ch = lr.channel_utilization_pct!=null ? `${Number(lr.channel_utilization_pct).toFixed(1)}%` : '—';
+      const air = lr.air_util_tx_pct!=null ? `${Number(lr.air_util_tx_pct).toFixed(1)}%` : '—';
+      $('lr-util').textContent = `${ch} / ${air}`;
+      $('lr-err').textContent = lr.last_error || 'None';
+      const nodes = (nr?.nodes || []).slice(0, 8);
+      $('lr-list').innerHTML = nodes.length ? nodes.map(n=>{
+        const name = esc(n.long_name || n.short_name || n.id_hex || 'unknown');
+        const sig = [];
+        if(n.rssi!=null) sig.push(`${esc(n.rssi)}dBm`);
+        if(n.snr!=null) sig.push(`SNR ${esc(Number(n.snr).toFixed(1))}`);
+        if(n.hops_away!=null) sig.push(`${esc(n.hops_away)}h`);
+        return `<div class="list-item"><span>${name}</span><span class="mono">${sig.join(' • ')||esc(n.id_hex||'')}</span></div>`;
+      }).join('') : '<div class="sub">No mesh neighbors heard yet.</div>';
+    }catch{}
+  }
+  const hasExt = RPI_EXT_IDS.some(id=>nodeMods.has(id));
+  if(hasExt){
+    const tasks = [];
+    const mapIdx = {};
+    RPI_EXT_IDS.forEach(id=>{
+      if(nodeMods.has(id)){ mapIdx[id] = tasks.length; tasks.push(rpc(id+'.status')); }
+    });
+    const res = await Promise.allSettled(tasks);
+    const get = id => (id in mapIdx && res[mapIdx[id]].status==='fulfilled') ? res[mapIdx[id]].value : null;
+    const net = get('net_sentinel');
+    if(net) $('rx-net').textContent = `${net.uplink||'—'} • ${net.samples??0} samples • ${net.outages??0} outages`;
+    const wake = get('wake_broker');
+    if(wake) $('rx-wake').textContent = `${wake.count??0} target(s)`;
+    const ble = get('ble_beacon');
+    if(ble) $('rx-ble').textContent = `adapter=${ble.adapter_present?'YES':'NO'} • ${ble.cached_devices??0} seen / ${ble.watch_count??0} watched`;
+    const gpio = get('gpio_bridge');
+    if(gpio) $('rx-gpio').textContent = `I2C:${gpio.i2c_buses?.length??0} SPI:${gpio.spi_devs?.length??0} UART:${gpio.serial_ports?.length??0}`;
+    const fb = get('fleet_beacon');
+    if(fb) $('rx-beacon').textContent = `${fb.alerts_count??0} alert(s) • ${fb.quorum_entries??0} quorum • clip ${fb.clipboard_bytes??0}B`;
+  }
 }
 async function refreshControl(){
   try{
     const [t, p, tu] = await Promise.all([
       rpc('telemetry.snapshot').catch(()=>null),
       rpc('power.status').catch(()=>null),
-      rpc('tuning.status').catch(()=>null),
+      nodeMods.has('tuning') ? rpc('tuning.status').catch(()=>null) : Promise.resolve(null),
     ]);
+    applyCapabilities(t, tu);
     if(t){
-      ['silent','balanced','turbo'].forEach(k=>$('mode-'+k).classList.toggle('primary', t.active_mode===k));
+      ['silent','balanced','turbo'].forEach(k=>{ const b=$('mode-'+k); if(b) b.classList.toggle('primary', t.active_mode===k); });
       $('cpu-temp').textContent = t.cpu.temp_c!=null ? `${t.cpu.temp_c.toFixed(1)} °C` : '— °C';
       $('cpu-ppt').textContent = t.cpu.ppt_w!=null ? `${t.cpu.ppt_w.toFixed(1)} W` : '—';
       $('cpu-clk').textContent = t.cpu.clock_mhz!=null ? `${t.cpu.clock_mhz} MHz` : '—';
@@ -465,19 +671,20 @@ async function refreshControl(){
       $('wp-loss').textContent = `${e.breakdown.vrm_loss_w.toFixed(1)} / ${e.breakdown.psu_loss_w.toFixed(1)} / ${e.breakdown.outlet_and_cord_loss_w.toFixed(1)} W`;
     }
     if(p?.config){ $('wp-supply').value = p.config.supply; $('wp-path').value = p.config.wall_path; }
+    refreshOffgrid();
   }catch{}
 }
 async function loadModules(){
   const list = await fetch('/hrpc/v1/modules').then(r=>r.json()).catch(()=>[]);
   $('modules-grid').innerHTML = list.map(m=>`
     <div class="glass card">
-      <h3>${m.name} <span class="badge ${m.state}">${m.state}</span></h3>
-      <div class="sub">${m.category} • id: <code>${m.id}</code> ${m.exclusive_hardware?'• Exclusive HW':''}</div>
-      <div class="sub">${m.description}</div>
-      ${m.last_error?`<div class="sub" style="color:var(--rose)">${m.last_error}</div>`:''}
+      <h3>${esc(m.name)} <span class="badge ${esc(m.state)}">${esc(m.state)}</span></h3>
+      <div class="sub">${esc(m.category)} • id: <code>${esc(m.id)}</code> ${m.exclusive_hardware?'• Exclusive HW':''}</div>
+      <div class="sub">${esc(m.description)}</div>
+      ${m.last_error?`<div class="sub" style="color:var(--rose)">${esc(m.last_error)}</div>`:''}
       <div class="row">
-        ${m.enabled?`<button class="btn danger" onclick="toggleModule('${m.id}',false)">Disable</button>`:`<button class="btn good" onclick="toggleModule('${m.id}',true)">Enable</button>`}
-        <button class="btn" onclick="restartModule('${m.id}')">Restart</button>
+        ${m.enabled?`<button class="btn danger" onclick="toggleModule('${esc(m.id)}',false)">Disable</button>`:`<button class="btn good" onclick="toggleModule('${esc(m.id)}',true)">Enable</button>`}
+        <button class="btn" onclick="restartModule('${esc(m.id)}')">Restart</button>
       </div>
     </div>`).join('');
 }
@@ -607,10 +814,10 @@ document.querySelectorAll('#tabs button').forEach(btn=>{
     if(btn.dataset.tab==='surfaces') loadSurfaces();
     if(btn.dataset.tab==='periph') loadPeriph();
     if(btn.dataset.tab==='ai'){ loadAi(); loadModels(); }
-    if(btn.dataset.tab==='fleet') loadLogs();
+    if(btn.dataset.tab==='fleet') { loadLogs(); refreshFleetExtra(); }
   };
 });
-function refreshAll(){ refreshHeader(); refreshControl(); }
+async function refreshAll(){ await refreshHeader(); refreshControl(); }
 if(location.hash==='#ai'){ document.querySelector('[data-tab="ai"]').click(); }
 refreshAll();
 setInterval(refreshAll, 2500);

@@ -238,7 +238,11 @@ pub fn decode_bluetti_registers(
     let cap = capacity_wh.max(1.0);
     let remaining_wh = (cap * soc_pct / 100.0).clamp(0.0, cap);
     let net_power_w = (ac_input_w + pv_input_w) - (ac_output_w + dc_output_w);
-    let grid_present = ac_input_w >= 5.0;
+    let ac_input_v = map
+        .reg_ac_input_voltage_dv
+        .and_then(|a| regs.get(&a))
+        .map(|&v| v as f32 / 10.0);
+    let grid_present = ac_input_v.is_some_and(|v| v >= 80.0) || ac_input_w >= 5.0;
     let ups_on_battery = !grid_present && (ac_output_w > 0.5 || dc_output_w > 0.5);
     let eta_minutes = if net_power_w < -5.0 {
         Some(((remaining_wh / (-net_power_w)) * 60.0).round() as u32)
