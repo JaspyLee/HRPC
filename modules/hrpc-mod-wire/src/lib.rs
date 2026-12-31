@@ -1727,7 +1727,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let mgr = Arc::new(ModuleManager::new(SlotRole::Active));
+        let mgr = Arc::new(ModuleManager::with_state_path(SlotRole::Active, None));
         if let Some(lm) = lora_mod {
             mgr.register(lm, true);
         }
@@ -1888,7 +1888,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let mgr = Arc::new(ModuleManager::new(SlotRole::Active));
+        let mgr = Arc::new(ModuleManager::with_state_path(SlotRole::Active, None));
         let peers = hrpc_mesh::new_peer_table();
         let m1 = WireModule::new_with_state_path(
             WireConfig::default(),
@@ -1997,7 +1997,7 @@ Conf linux-image-6.18.65-rpi-v8 (2 Debian:13/stable [arm64])
 
     #[test]
     fn wire_check_os_updates_rpc_returns_valid_snapshot() {
-        let mgr = Arc::new(ModuleManager::new(SlotRole::Active));
+        let mgr = Arc::new(ModuleManager::with_state_path(SlotRole::Active, None));
         let peers = hrpc_mesh::new_peer_table();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let m = WireModule::new(
