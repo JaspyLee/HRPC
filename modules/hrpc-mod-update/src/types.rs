@@ -9,6 +9,10 @@ use std::path::PathBuf;
 pub const DEFAULT_RELEASE_MANIFEST_URL: &str =
     "https://github.com/JaspyLee/HRPC/releases/latest/download/hrpc-release-manifest.json";
 
+/// Official Ed25519 public key (32 bytes hex) used to verify HRPC GitHub Release manifests.
+pub const DEFAULT_RELEASE_PUBLIC_KEY_HEX: &str =
+    "a8e3c151288905babad5002eb5a561e45f92b5a6f0f201642d6e14603e1d03b6";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateMode {
@@ -106,7 +110,7 @@ impl Default for UpdateConfig {
             remote: "origin".to_string(),
             branch: "main".to_string(),
             release_manifest_url: DEFAULT_RELEASE_MANIFEST_URL.to_string(),
-            release_public_key_hex: String::new(),
+            release_public_key_hex: DEFAULT_RELEASE_PUBLIC_KEY_HEX.to_string(),
             check_interval_secs: 300,
             reconnect_debounce_secs: 30,
             quorum_min_peers: 1,

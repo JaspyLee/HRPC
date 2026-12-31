@@ -250,8 +250,8 @@ mode = "notify"
 channel = "auto"
 remote = "origin"
 branch = "main"
-# Ed25519 public key hex from `hrpcctl release-keygen` (required for signed_release verification)
-release_public_key_hex = ""
+# Ed25519 public key hex from `hrpcctl release-keygen` (official HRPC fleet verification key prefilled)
+release_public_key_hex = "a8e3c151288905babad5002eb5a561e45f92b5a6f0f201642d6e14603e1d03b6"
 release_manifest_url = "https://github.com/JaspyLee/HRPC/releases/latest/download/hrpc-release-manifest.json"
 check_interval_secs = 300
 reconnect_debounce_secs = 30

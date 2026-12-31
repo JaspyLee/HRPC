@@ -97,7 +97,7 @@ enabled = true
 # Headless RPi nodes should only auto-apply signed prebuilt ARM64 musl releases verified by peers
 mode = "quorum_auto"
 channel = "signed_release"
-release_public_key_hex = "" # Paste pubkey from `hrpcctl release-keygen`
+release_public_key_hex = "a8e3c151288905babad5002eb5a561e45f92b5a6f0f201642d6e14603e1d03b6" # Official HRPC fleet Ed25519 verification key
 release_manifest_url = "https://github.com/JaspyLee/HRPC/releases/latest/download/hrpc-release-manifest.json"
 quorum_min_peers = 1
 soak_secs = 300

@@ -323,6 +323,30 @@ impl UpdateModule {
                     new_remote_tag = Some(manifest.tag);
                     new_behind = None;
                 }
+                Err(e)
+                    if self.cfg.channel == UpdateChannel::Auto
+                        && e.contains("404")
+                        && repo_dir.is_some() =>
+                {
+                    if let Some(ref dir) = repo_dir {
+                        match git_ops::inspect_git_repo(
+                            dir,
+                            &self.cfg.remote,
+                            &self.cfg.branch,
+                            true,
+                        ) {
+                            Ok(st) => {
+                                new_repo_head = Some(st.head_sha);
+                                new_dirty = st.dirty_tree;
+                                new_remote_sha = st.remote_sha;
+                                new_behind = st.commits_behind;
+                            }
+                            Err(git_err) => {
+                                err_msg = Some(git_err);
+                            }
+                        }
+                    }
+                }
                 Err(e) => {
                     err_msg = Some(e);
                 }
@@ -786,6 +810,13 @@ mod tests {
             }),
             last_seen_epoch_s: None,
         }
+    }
+
+    #[test]
+    fn default_config_ships_valid_ed25519_public_key() {
+        let cfg = UpdateConfig::default();
+        let pub_bytes = decode_hex(&cfg.release_public_key_hex).unwrap();
+        assert_eq!(pub_bytes.len(), 32);
     }
 
     #[test]
