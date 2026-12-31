@@ -1,0 +1,14 @@
+[Unit]
+Description=HRPC Edge Router & Dual-Slot Supervisor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/hrpc-edge
+Restart=on-failure
+RestartSec=3
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=default.target

@@ -23,6 +23,8 @@ pub struct SystemInfo {
     pub bios_version: String,
     pub cpu_name: String,
     pub is_rog_board: bool,
+    pub is_asus_board: bool,
+    pub is_amd_cpu: bool,
 }
 
 impl SystemInfo {
@@ -32,7 +34,7 @@ impl SystemInfo {
             r"HARDWARE\DESCRIPTION\System\BIOS",
             "BaseBoardManufacturer",
         )
-        .unwrap_or_else(|| "ASUS".to_string());
+        .unwrap_or_else(|| "Unknown".to_string());
 
         let board = read_reg_string(
             HKEY_LOCAL_MACHINE,
@@ -48,7 +50,7 @@ impl SystemInfo {
         let model = board
             .filter(|s| !s.eq_ignore_ascii_case("System Product Name"))
             .or(sys_prod)
-            .unwrap_or_else(|| "ASUS ROG Motherboard".to_string());
+            .unwrap_or_else(|| "Generic Desktop".to_string());
 
         let bios_version = read_reg_string(
             HKEY_LOCAL_MACHINE,
@@ -62,10 +64,14 @@ impl SystemInfo {
             r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
             "ProcessorNameString",
         )
-        .unwrap_or_else(|| "AMD Ryzen Processor".to_string());
+        .unwrap_or_else(|| "Unknown Processor".to_string());
 
+        let mfg_upper = manufacturer.to_uppercase();
         let upper = model.to_uppercase();
+        let cpu_upper = cpu_name.to_uppercase();
         let is_rog_board = upper.contains("ROG") || upper.contains("STRIX") || upper.contains("CROSSHAIR");
+        let is_asus_board = is_rog_board || mfg_upper.contains("ASUS") || mfg_upper.contains("ASUSTEK");
+        let is_amd_cpu = cpu_upper.contains("AMD") || cpu_upper.contains("RYZEN");
 
         Self {
             manufacturer,
@@ -73,6 +79,8 @@ impl SystemInfo {
             bios_version,
             cpu_name,
             is_rog_board,
+            is_asus_board,
+            is_amd_cpu,
         }
     }
 }

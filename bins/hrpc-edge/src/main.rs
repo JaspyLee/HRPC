@@ -86,9 +86,37 @@ fn slot_binary_path(slot: SlotId) -> PathBuf {
 }
 
 fn hash_file_short(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    let h = blake3::hash(&bytes).to_hex();
+    use std::io::Read;
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let h = hasher.finalize().to_hex();
     Some(h[..12].to_string())
+}
+
+fn install_slot_binary(src: &Path, dest: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = dest.with_extension("new");
+    fs::copy(src, &tmp)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(&tmp) {
+            let mut perm = meta.permissions();
+            perm.set_mode(0o755);
+            let _ = fs::set_permissions(&tmp, perm);
+        }
+    }
+    fs::rename(&tmp, dest)
 }
 
 fn seed_slots_from_sibling() {
@@ -102,19 +130,7 @@ fn seed_slots_from_sibling() {
             && let Some(ref src) = sibling
             && src.exists()
         {
-            if let Some(parent) = dest.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::copy(src, &dest);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(meta) = fs::metadata(&dest) {
-                    let mut perm = meta.permissions();
-                    perm.set_mode(0o755);
-                    let _ = fs::set_permissions(&dest, perm);
-                }
-            }
+            let _ = install_slot_binary(src, &dest);
         }
     }
 }
@@ -401,10 +417,7 @@ async fn edge_deploy(
     // 1. Stop inactive slot and copy new binary (zero file-lock collision with active slot!).
     state.stop_slot(target).await;
     let target_bin = slot_binary_path(target);
-    if let Some(parent) = target_bin.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Err(e) = fs::copy(&src, &target_bin) {
+    if let Err(e) = install_slot_binary(&src, &target_bin) {
         return Json(DeployResponse {
             ok: false,
             active_slot: old,
@@ -454,7 +467,7 @@ async fn edge_deploy(
     if req.sync_both {
         state.stop_slot(old).await;
         let old_bin = slot_binary_path(old);
-        if fs::copy(&src, &old_bin).is_ok() {
+        if install_slot_binary(&src, &old_bin).is_ok() {
             if state.cfg.standby_mode.eq_ignore_ascii_case("warm") {
                 let spawned = {
                     let mut s = state.slot_mutex(old).lock();

@@ -166,7 +166,9 @@ impl GlassPanel for PeripheralsPanel {
     }
 
     fn is_available(&self, snap: &UiSnapshot) -> bool {
-        snap.has_module("peripherals") || snap.has_module("ds_bt_mic") || snap.has_module("av")
+        snap.module_enabled("peripherals")
+            || snap.module_enabled("ds_bt_mic")
+            || snap.module_enabled("av")
     }
 
     fn poll_methods(&self, snap: &UiSnapshot) -> Vec<&'static str> {

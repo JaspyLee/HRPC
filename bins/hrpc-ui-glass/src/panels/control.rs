@@ -32,6 +32,8 @@ const PRESET_LABELS: &[&str] = &[
 #[derive(Default)]
 pub struct ControlPanel {
     gpu_limit_w: f32,
+    gpu_min_w: f32,
+    gpu_max_w: f32,
     co_all: f32,
     synced_limits: bool,
     supply_idx: usize,
@@ -47,7 +49,11 @@ impl ControlPanel {
             .and_then(|v| v.get("active_mode").and_then(|x| x.as_str()))
             .unwrap_or("—");
         let backend = tuning
-            .and_then(|v| v.get("ryzen_backend").and_then(|x| x.as_str()))
+            .and_then(|v| {
+                v.get("backend")
+                    .or_else(|| v.get("ryzen_backend"))
+                    .and_then(|x| x.as_str())
+            })
             .unwrap_or("OS Power");
 
         ui.card(|ui| {
@@ -92,10 +98,13 @@ impl ControlPanel {
 
             let slider_w = ctx.display.slider_width(ui.available_width());
             if ctx.snap.has_capability("gpu_power_limit") {
+                let lo = if self.gpu_min_w > 0.0 { self.gpu_min_w } else { 150.0 };
+                let hi = if self.gpu_max_w > lo { self.gpu_max_w } else { 340.0 };
+                self.gpu_limit_w = self.gpu_limit_w.clamp(lo, hi);
                 ui.label(&format!("GPU Power Limit: {:.0} W", self.gpu_limit_w));
                 if ui
                     .add(
-                        Slider::new(&mut self.gpu_limit_w, 150.0..=340.0)
+                        Slider::new(&mut self.gpu_limit_w, lo..=hi)
                             .step(5.0)
                             .width(slider_w),
                     )
@@ -268,10 +277,22 @@ impl GlassPanel for ControlPanel {
         if !self.synced_limits
             && let Some(t) = ctx.snap.rpc("tuning.status")
         {
+            let tel = ctx.snap.rpc("telemetry.snapshot");
+            self.gpu_min_w = t
+                .get("gpu_min_power_w")
+                .and_then(|v| v.as_f64())
+                .or_else(|| tel.and_then(|x| x.pointer("/gpu/min_power_w").and_then(|v| v.as_f64())))
+                .unwrap_or(150.0) as f32;
+            self.gpu_max_w = t
+                .get("gpu_max_power_w")
+                .and_then(|v| v.as_f64())
+                .or_else(|| tel.and_then(|x| x.pointer("/gpu/max_power_w").and_then(|v| v.as_f64())))
+                .unwrap_or(340.0) as f32;
             self.gpu_limit_w = t
                 .pointer("/profile/gpu_power_watts")
                 .and_then(|v| v.as_f64())
-                .unwrap_or(280.0) as f32;
+                .or_else(|| tel.and_then(|x| x.pointer("/gpu/power_limit_w").and_then(|v| v.as_f64())))
+                .unwrap_or(self.gpu_max_w as f64) as f32;
             self.co_all = t
                 .pointer("/profile/co_all_core")
                 .and_then(|v| v.as_f64())
@@ -350,13 +371,20 @@ impl GlassPanel for ControlPanel {
                         .and_then(|v| v.as_u64())
                         .map(|m| format!("{m} MHz"))
                         .unwrap_or_else(|| "—".into());
-                    let vc = tel
-                        .pointer("/cpu/vcore_v")
-                        .and_then(|v| v.as_f64())
-                        .map(|v| format!("{v:.3} V"))
-                        .unwrap_or_else(|| "—".into());
+                    let util = tel.pointer("/cpu/util_pct").and_then(|v| v.as_f64());
+                    let vc = tel.pointer("/cpu/vcore_v").and_then(|v| v.as_f64());
                     ui.secondary(&format!("PPT: {ppt}  •  {clk}"));
-                    ui.caption(&format!("Core Voltage: {vc}"));
+                    if let Some(u) = util {
+                        if let Some(v) = vc {
+                            ui.caption(&format!("Util: {u:.0}%  •  Core Voltage: {v:.3} V"));
+                        } else {
+                            ui.caption(&format!("Utilization: {u:.0}%"));
+                        }
+                    } else if let Some(v) = vc {
+                        ui.caption(&format!("Core Voltage: {v:.3} V"));
+                    } else {
+                        ui.caption("Core Voltage: —");
+                    }
                 });
             };
 

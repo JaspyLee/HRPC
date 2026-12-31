@@ -67,8 +67,74 @@ pub struct HrpcConfig {
     pub rollback_window_secs: u64,
     #[serde(default = "default_true")]
     pub tailscale_discovery: bool,
+    #[serde(default = "default_true")]
+    pub mdns_discovery: bool,
+    #[serde(default = "default_true")]
+    pub web_enabled: bool,
     #[serde(default)]
     pub static_peers: Vec<StaticPeerConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modules_config: BTreeMap<String, toml::Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawNodeSection {
+    name: Option<String>,
+    tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawMeshDiscoverySection {
+    tailscale: Option<bool>,
+    mdns: Option<bool>,
+    #[serde(default)]
+    static_peers: Vec<StaticPeerConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawMeshSection {
+    listen: Option<String>,
+    #[serde(default)]
+    static_peers: Vec<StaticPeerConfig>,
+    #[serde(default)]
+    discovery: Option<RawMeshDiscoverySection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawSlotsSection {
+    slot_a_port: Option<u16>,
+    slot_b_port: Option<u16>,
+    standby_mode: Option<String>,
+    rollback_window_secs: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawWebSection {
+    enabled: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawHrpcConfig {
+    // Legacy flat keys
+    node_name: Option<String>,
+    tags: Option<Vec<String>>,
+    listen: Option<String>,
+    slot_a_port: Option<u16>,
+    slot_b_port: Option<u16>,
+    standby_mode: Option<String>,
+    rollback_window_secs: Option<u64>,
+    tailscale_discovery: Option<bool>,
+    mdns_discovery: Option<bool>,
+    web_enabled: Option<bool>,
+    #[serde(default)]
+    static_peers: Vec<StaticPeerConfig>,
+    // Canonical nested sections
+    node: Option<RawNodeSection>,
+    mesh: Option<RawMeshSection>,
+    slots: Option<RawSlotsSection>,
+    web: Option<RawWebSection>,
+    #[serde(default)]
+    modules: BTreeMap<String, toml::Value>,
 }
 
 fn default_listen() -> String {
@@ -101,7 +167,10 @@ impl Default for HrpcConfig {
             standby_mode: default_standby_mode(),
             rollback_window_secs: default_rollback_secs(),
             tailscale_discovery: true,
+            mdns_discovery: true,
+            web_enabled: true,
             static_peers: Vec::new(),
+            modules_config: BTreeMap::new(),
         }
     }
 }
@@ -111,17 +180,146 @@ impl HrpcConfig {
         hrpc_hal::config_dir().join("hrpc.toml")
     }
 
+    pub fn from_toml_str(raw: &str) -> Result<Self, toml::de::Error> {
+        let parsed: RawHrpcConfig = toml::from_str(raw)?;
+        let mut cfg = Self::default();
+
+        // Apply legacy flat fields first.
+        if let Some(n) = parsed.node_name {
+            cfg.node_name = n;
+        }
+        if let Some(t) = parsed.tags {
+            cfg.tags = t;
+        }
+        if let Some(l) = parsed.listen {
+            cfg.listen = l;
+        }
+        if let Some(p) = parsed.slot_a_port {
+            cfg.slot_a_port = p;
+        }
+        if let Some(p) = parsed.slot_b_port {
+            cfg.slot_b_port = p;
+        }
+        if let Some(s) = parsed.standby_mode {
+            cfg.standby_mode = s;
+        }
+        if let Some(r) = parsed.rollback_window_secs {
+            cfg.rollback_window_secs = r;
+        }
+        if let Some(ts) = parsed.tailscale_discovery {
+            cfg.tailscale_discovery = ts;
+        }
+        if let Some(mdns) = parsed.mdns_discovery {
+            cfg.mdns_discovery = mdns;
+        }
+        if let Some(we) = parsed.web_enabled {
+            cfg.web_enabled = we;
+        }
+        cfg.static_peers.extend(parsed.static_peers);
+
+        // Apply canonical nested sections on top.
+        if let Some(node) = parsed.node {
+            if let Some(n) = node.name {
+                cfg.node_name = n;
+            }
+            if let Some(t) = node.tags {
+                cfg.tags = t;
+            }
+        }
+        if let Some(mesh) = parsed.mesh {
+            if let Some(l) = mesh.listen {
+                cfg.listen = l;
+            }
+            cfg.static_peers.extend(mesh.static_peers);
+            if let Some(disc) = mesh.discovery {
+                if let Some(ts) = disc.tailscale {
+                    cfg.tailscale_discovery = ts;
+                }
+                if let Some(mdns) = disc.mdns {
+                    cfg.mdns_discovery = mdns;
+                }
+                cfg.static_peers.extend(disc.static_peers);
+            }
+        }
+        if let Some(slots) = parsed.slots {
+            if let Some(p) = slots.slot_a_port {
+                cfg.slot_a_port = p;
+            }
+            if let Some(p) = slots.slot_b_port {
+                cfg.slot_b_port = p;
+            }
+            if let Some(s) = slots.standby_mode {
+                cfg.standby_mode = s;
+            }
+            if let Some(r) = slots.rollback_window_secs {
+                cfg.rollback_window_secs = r;
+            }
+        }
+        if let Some(web) = parsed.web
+            && let Some(en) = web.enabled
+        {
+            cfg.web_enabled = en;
+        }
+        if !parsed.modules.is_empty() {
+            cfg.modules_config = parsed.modules;
+        }
+
+        if cfg.node_name.trim().is_empty() {
+            cfg.node_name = hrpc_hal::hostname();
+        }
+        Ok(cfg)
+    }
+
     pub fn load() -> Self {
         let p = Self::path();
         if let Ok(raw) = fs::read_to_string(&p)
-            && let Ok(mut cfg) = toml::from_str::<HrpcConfig>(&raw)
+            && let Ok(cfg) = Self::from_toml_str(&raw)
         {
-            if cfg.node_name.trim().is_empty() {
-                cfg.node_name = hrpc_hal::hostname();
-            }
             return cfg;
         }
         Self::default()
+    }
+
+    pub fn has_module_config(&self) -> bool {
+        !self.modules_config.is_empty()
+    }
+
+    pub fn module_table(&self, id: &str) -> Option<&toml::map::Map<String, toml::Value>> {
+        self.modules_config.get(id)?.as_table()
+    }
+
+    pub fn module_enabled(&self, id: &str) -> Option<bool> {
+        self.module_table(id)?.get("enabled")?.as_bool()
+    }
+
+    pub fn default_module_enabled(&self, id: &str, fallback: bool) -> bool {
+        if let Some(explicit) = self.module_enabled(id) {
+            explicit
+        } else if self.has_module_config() {
+            false
+        } else {
+            fallback
+        }
+    }
+
+    pub fn module_str(&self, id: &str, key: &str) -> Option<&str> {
+        self.module_table(id)?.get(key)?.as_str()
+    }
+
+    pub fn module_bool(&self, id: &str, key: &str) -> Option<bool> {
+        self.module_table(id)?.get(key)?.as_bool()
+    }
+
+    pub fn module_f64(&self, id: &str, key: &str) -> Option<f64> {
+        let v = self.module_table(id)?.get(key)?;
+        v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
+    }
+
+    pub fn module_u64(&self, id: &str, key: &str) -> Option<u64> {
+        let v = self.module_table(id)?.get(key)?;
+        v.as_integer()
+            .and_then(|i| u64::try_from(i).ok())
+            .or_else(|| v.as_float().filter(|f| *f >= 0.0).map(|f| f as u64))
     }
 }
 
@@ -584,5 +782,107 @@ mod tests {
         let resp = mgr.dispatch_rpc("boom.crash", Value::Null);
         assert!(!resp.ok);
         assert_eq!(mgr.status_of("boom").unwrap().state, ModuleState::Degraded);
+    }
+
+    #[test]
+    fn parses_nested_node_example_toml() {
+        let raw = r#"
+[node]
+name = "pc-i7-8700-4060"
+tags = ["desktop", "gpu", "secondary-worker", "vault-mirror", "wol-target"]
+
+[mesh]
+listen = "0.0.0.0:7472"
+trust_mode = "both"
+
+[mesh.discovery]
+tailscale = true
+mdns = true
+
+[slots]
+slot_a_port = 7473
+slot_b_port = 7474
+standby_mode = "warm"
+rollback_window_secs = 10
+
+[web]
+enabled = false
+
+[modules.telemetry]
+enabled = true
+idle_interval_ms = 5000
+active_interval_ms = 1000
+
+[modules.power]
+enabled = true
+supply_mode = "atx_80plus_gold"
+psu_rated_w = 650.0
+wall_path = "surge_protector"
+allow_fuzzy_inference = true
+
+[modules.tuning]
+enabled = true
+default_profile = "balanced"
+
+[modules.assets]
+enabled = true
+
+[modules.library]
+enabled = true
+role = "client"
+library_host = false
+host_peer = "pc-9800x3d-5070"
+
+[modules.ops]
+enabled = true
+allow_service_control = false
+"#;
+        let cfg = HrpcConfig::from_toml_str(raw).unwrap();
+        assert_eq!(cfg.node_name, "pc-i7-8700-4060");
+        assert_eq!(cfg.tags.len(), 5);
+        assert_eq!(cfg.listen, "0.0.0.0:7472");
+        assert_eq!(cfg.slot_a_port, 7473);
+        assert_eq!(cfg.slot_b_port, 7474);
+        assert_eq!(cfg.standby_mode, "warm");
+        assert_eq!(cfg.rollback_window_secs, 10);
+        assert!(cfg.tailscale_discovery);
+        assert!(cfg.mdns_discovery);
+        assert!(!cfg.web_enabled);
+        assert!(cfg.default_module_enabled("telemetry", false));
+        assert!(cfg.default_module_enabled("power", false));
+        assert!(cfg.default_module_enabled("tuning", false));
+        assert!(cfg.default_module_enabled("ops", false));
+        assert!(cfg.default_module_enabled("assets", false));
+        assert!(cfg.default_module_enabled("library", false));
+        assert!(!cfg.default_module_enabled("ai", true));
+        assert!(!cfg.default_module_enabled("surfaces", true));
+        assert!(!cfg.default_module_enabled("ds_bt_mic", true));
+        assert!(!cfg.default_module_enabled("av", true));
+        assert_eq!(cfg.module_str("power", "supply_mode"), Some("atx_80plus_gold"));
+        assert_eq!(cfg.module_f64("power", "psu_rated_w"), Some(650.0));
+        assert_eq!(cfg.module_bool("library", "library_host"), Some(false));
+        assert_eq!(cfg.module_u64("telemetry", "active_interval_ms"), Some(1000));
+    }
+
+    #[test]
+    fn parses_legacy_flat_toml() {
+        let raw = r#"
+node_name = "legacy-box"
+listen = "127.0.0.1:7472"
+slot_a_port = 7501
+slot_b_port = 7502
+tailscale_discovery = false
+"#;
+        let cfg = HrpcConfig::from_toml_str(raw).unwrap();
+        assert_eq!(cfg.node_name, "legacy-box");
+        assert_eq!(cfg.listen, "127.0.0.1:7472");
+        assert_eq!(cfg.slot_a_port, 7501);
+        assert_eq!(cfg.slot_b_port, 7502);
+        assert!(!cfg.tailscale_discovery);
+        assert!(cfg.mdns_discovery);
+        assert!(cfg.web_enabled);
+        assert!(!cfg.has_module_config());
+        assert!(cfg.default_module_enabled("ai", true));
+        assert!(!cfg.default_module_enabled("ds_bt_mic", false));
     }
 }

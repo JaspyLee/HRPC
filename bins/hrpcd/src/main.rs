@@ -2,6 +2,8 @@
 
 //! Ultra-light headless HRPC background service daemon (`slot-a` or `slot-b`).
 
+mod client_modules;
+
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -11,7 +13,7 @@ use clap::Parser;
 use hrpc_core::{load_or_create_node_id, HrpcConfig, ModuleManager};
 use hrpc_mesh::PeerTable;
 use hrpc_mod_ai::AiModule;
-use hrpc_mod_power::{PowerModule, PowerModuleConfig};
+use hrpc_mod_power::{PlatformPreset, PowerModule, PowerModuleConfig};
 use hrpc_proto::{
     HardwareSummary, ModuleToggleRequest, NodeManifest, PeerInfo, RpcRequest, RpcResponse, SlotId,
     SlotRole, PROTOCOL_VERSION,
@@ -43,6 +45,7 @@ struct DaemonState {
     modules: Arc<ModuleManager>,
     ai_mod: Arc<AiModule>,
     peers: PeerTable,
+    web_enabled: bool,
     started_at: Instant,
 }
 
@@ -67,12 +70,26 @@ impl DaemonState {
     }
 }
 
-async fn serve_index() -> Html<&'static str> {
-    Html(hrpc_web::INDEX_HTML)
+async fn serve_index(State(st): State<Arc<DaemonState>>) -> Response {
+    if !st.web_enabled {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
+        )
+            .into_response();
+    }
+    Html(hrpc_web::INDEX_HTML).into_response()
 }
 
-async fn serve_smart_sorter() -> Html<&'static str> {
-    Html(hrpc_web::MODELS_STUDIO_HTML)
+async fn serve_smart_sorter(State(st): State<Arc<DaemonState>>) -> Response {
+    if !st.web_enabled {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
+        )
+            .into_response();
+    }
+    Html(hrpc_web::MODELS_STUDIO_HTML).into_response()
 }
 
 async fn get_manifest(State(st): State<Arc<DaemonState>>) -> Json<NodeManifest> {
@@ -255,15 +272,34 @@ async fn main() {
     let modules = Arc::new(ModuleManager::new(role));
 
     // Register cross-platform Wall Power Estimator module.
-    let power_mod = PowerModule::new(PowerModuleConfig::default());
-    modules.register(power_mod.clone(), true);
+    let default_preset = if cfg!(not(target_os = "windows")) || cfg.module_table("power").is_some() {
+        PlatformPreset::GenericDesktop
+    } else {
+        PlatformPreset::Desktop9800x3d
+    };
+    let power_mod = PowerModule::new(PowerModuleConfig::from_hrpc_config(&cfg, default_preset));
+    modules.register(power_mod.clone(), cfg.default_module_enabled("power", true));
 
-    // Register platform hardware modules (7 hot-pluggable modules on Windows X3D; clean stub on Linux/macOS).
-    let hardware = hrpc_mod_x3d_hw::register_x3d_modules(&modules, power_mod);
+    // Register platform hardware modules (auto-gated by OS and CPU/board vendor).
+    let hardware = hrpc_mod_x3d_hw::register_platform_modules(&modules, power_mod, &cfg);
 
-    // Register cross-platform AI / ComfyUI & CivitAI module.
+    // Register optional lightweight client-only vault mirror & save-sync modules when configured.
+    if cfg.module_table("assets").is_some() {
+        modules.register(
+            client_modules::AssetsClientModule::from_config(&cfg),
+            cfg.default_module_enabled("assets", true),
+        );
+    }
+    if cfg.module_table("library").is_some() {
+        modules.register(
+            client_modules::LibraryClientModule::from_config(&cfg),
+            cfg.default_module_enabled("library", true),
+        );
+    }
+
+    // Register cross-platform AI / ComfyUI & CivitAI module (opt-in when [modules] is configured).
     let ai_mod = AiModule::new(tokio::runtime::Handle::current());
-    modules.register(ai_mod.clone(), true);
+    modules.register(ai_mod.clone(), cfg.default_module_enabled("ai", true));
 
     if args.check {
         let m = NodeManifest {
@@ -305,6 +341,7 @@ async fn main() {
         modules,
         ai_mod,
         peers,
+        web_enabled: cfg.web_enabled,
         started_at: Instant::now(),
     });
 

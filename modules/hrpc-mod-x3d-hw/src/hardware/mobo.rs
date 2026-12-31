@@ -67,6 +67,12 @@ impl MoboControl {
         ctrl
     }
 
+    pub fn disabled_non_asus() -> Self {
+        Self {
+            status: Mutex::new(MoboWmiStatus::Unavailable),
+        }
+    }
+
     pub fn probe(&self) -> MoboWmiStatus {
         let st = match wmi::probe_class("ASUSManagement") {
             Ok(()) => {

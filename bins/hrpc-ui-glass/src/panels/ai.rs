@@ -225,7 +225,7 @@ impl GlassPanel for AiPanel {
     }
 
     fn is_available(&self, snap: &UiSnapshot) -> bool {
-        snap.has_module("ai")
+        snap.module_enabled("ai")
     }
 
     fn poll_methods(&self, _snap: &UiSnapshot) -> Vec<&'static str> {

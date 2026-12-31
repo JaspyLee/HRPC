@@ -158,6 +158,13 @@ impl RyzenSmu {
         smu
     }
 
+    pub fn disabled() -> Self {
+        Self {
+            inner: Mutex::new(None),
+            status: Mutex::new(PawnStatus::NotInstalled),
+        }
+    }
+
     pub fn status(&self) -> PawnStatus {
         *self.status.lock()
     }

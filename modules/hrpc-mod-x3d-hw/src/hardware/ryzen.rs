@@ -129,6 +129,17 @@ impl RyzenControl {
         ctrl
     }
 
+    pub fn disabled_non_amd() -> Self {
+        Self {
+            smu: Arc::new(RyzenSmu::disabled()),
+            platform: Mutex::new(None),
+            amd_acpi_available: Mutex::new(Some(false)),
+            amd_acpi_needs_admin: Mutex::new(false),
+            last_telemetry_read: Mutex::new(None),
+            cached_telemetry: Mutex::new(CpuTelemetry::default()),
+        }
+    }
+
     pub fn probe_amd_acpi(&self) -> bool {
         match wmi::probe_class("AMD_ACPI") {
             Ok(()) => {

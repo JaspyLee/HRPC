@@ -868,7 +868,7 @@ impl GlassPanel for SurfacesPanel {
     }
 
     fn is_available(&self, snap: &UiSnapshot) -> bool {
-        snap.has_module("surfaces")
+        snap.module_enabled("surfaces")
             || snap.has_capability("pixel_matrix")
             || snap.has_capability("aura_rgb")
     }

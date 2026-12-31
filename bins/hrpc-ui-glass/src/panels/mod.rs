@@ -157,4 +157,31 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn secondary_intel_nvidia_node_hides_x3d_ryuo_and_disabled_ai() {
+        let reg = PanelRegistry::default_panels();
+        let mut disabled_ai = fake_module("ai", &["comfyui"]);
+        disabled_ai.enabled = false;
+        disabled_ai.state = ModuleState::Stopped;
+
+        let snap = UiSnapshot {
+            online: true,
+            modules: vec![
+                fake_module("telemetry", &["sensors", "cpu_temp", "cpu_util", "gpu_nvml"]),
+                fake_module("power", &["wall_estimate", "topology_config", "session_kwh"]),
+                fake_module("tuning", &["profiles", "gpu_power_limit"]),
+                fake_module("ops", &["os_services", "wol_target", "logs"]),
+                fake_module("assets", &["vault_mirror", "synced_vaults"]),
+                fake_module("library", &["library_client", "save_sync_client"]),
+                disabled_ai,
+            ],
+            ..Default::default()
+        };
+        let vis = reg.visible_indices(&snap);
+        let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
+        assert_eq!(ids, vec!["control", "modules", "fleet", "glass"]);
+        assert!(!snap.has_capability("amd_smu"));
+        assert!(!snap.has_capability("fan_curves"));
+    }
 }

@@ -12,6 +12,11 @@ const NVML_SUCCESS: c_int = 0;
 const NVML_TEMPERATURE_GPU: c_uint = 0;
 const NVML_CLOCK_GRAPHICS: c_uint = 0;
 const NVML_CLOCK_MEM: c_uint = 2;
+const NVML_TOTAL_POWER_SAMPLES: c_uint = 0;
+const NVML_VALUE_TYPE_DOUBLE: c_int = 0;
+const NVML_VALUE_TYPE_UNSIGNED_INT: c_int = 1;
+const NVML_VALUE_TYPE_UNSIGNED_LONG: c_int = 2;
+const NVML_VALUE_TYPE_UNSIGNED_LONG_LONG: c_int = 3;
 
 #[repr(C)]
 #[derive(Default)]
@@ -28,6 +33,23 @@ struct NvmlUtilization {
     memory: c_uint,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+union NvmlValue {
+    d_val: f64,
+    ui_val: c_uint,
+    ul_val: std::os::raw::c_ulong,
+    ull_val: u64,
+    sll_val: i64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NvmlSample {
+    timestamp: u64,
+    sample_value: NvmlValue,
+}
+
 type FnNvmlInit = unsafe extern "C" fn() -> c_int;
 type FnNvmlShutdown = unsafe extern "C" fn() -> c_int;
 type FnGetHandle = unsafe extern "C" fn(c_uint, *mut usize) -> c_int;
@@ -35,6 +57,14 @@ type FnGetName = unsafe extern "C" fn(usize, *mut c_char, c_uint) -> c_int;
 type FnGetTemp = unsafe extern "C" fn(usize, c_uint, *mut c_uint) -> c_int;
 type FnGetFan = unsafe extern "C" fn(usize, *mut c_uint) -> c_int;
 type FnGetPower = unsafe extern "C" fn(usize, *mut c_uint) -> c_int;
+type FnGetSamples = unsafe extern "C" fn(
+    usize,
+    c_uint,
+    u64,
+    *mut c_int,
+    *mut c_uint,
+    *mut NvmlSample,
+) -> c_int;
 type FnGetLimit = unsafe extern "C" fn(usize, *mut c_uint) -> c_int;
 type FnGetConstraints = unsafe extern "C" fn(usize, *mut c_uint, *mut c_uint) -> c_int;
 type FnSetLimit = unsafe extern "C" fn(usize, c_uint) -> c_int;
@@ -69,6 +99,7 @@ struct NvmlApi {
     get_temp: Option<FnGetTemp>,
     get_fan: Option<FnGetFan>,
     get_power: Option<FnGetPower>,
+    get_samples: Option<FnGetSamples>,
     get_limit: Option<FnGetLimit>,
     set_limit: Option<FnSetLimit>,
     get_clock: Option<FnGetClock>,
@@ -149,9 +180,14 @@ impl GpuControl {
         let mut power_w = None;
         if let Some(f) = a.get_power {
             let mut mw = 0u32;
-            if unsafe { f(a.device, &mut mw) } == NVML_SUCCESS {
+            if unsafe { f(a.device, &mut mw) } == NVML_SUCCESS && mw > 0 {
                 power_w = Some(mw as f32 / 1000.0);
             }
+        }
+        if power_w.is_none()
+            && let Some(f) = a.get_samples
+        {
+            power_w = read_latest_power_sample_w(f, a.device);
         }
 
         let mut power_limit_w = a.max_w;
@@ -231,6 +267,64 @@ impl GpuControl {
     }
 }
 
+fn read_latest_power_sample_w(get_samples: FnGetSamples, device: usize) -> Option<f32> {
+    let mut val_type: c_int = 0;
+    let mut count: c_uint = 0;
+    let rc = unsafe {
+        get_samples(
+            device,
+            NVML_TOTAL_POWER_SAMPLES,
+            0,
+            &mut val_type,
+            &mut count,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != NVML_SUCCESS || count == 0 {
+        return None;
+    }
+    let cap = count.min(256) as usize;
+    let mut buf = vec![
+        NvmlSample {
+            timestamp: 0,
+            sample_value: NvmlValue { ull_val: 0 },
+        };
+        cap
+    ];
+    let mut read_count = cap as c_uint;
+    let rc2 = unsafe {
+        get_samples(
+            device,
+            NVML_TOTAL_POWER_SAMPLES,
+            0,
+            &mut val_type,
+            &mut read_count,
+            buf.as_mut_ptr(),
+        )
+    };
+    if rc2 != NVML_SUCCESS || read_count == 0 {
+        return None;
+    }
+    let latest = buf[..read_count.min(cap as c_uint) as usize]
+        .iter()
+        .max_by_key(|s| s.timestamp)?;
+    let mw = unsafe {
+        match val_type {
+            NVML_VALUE_TYPE_UNSIGNED_INT => latest.sample_value.ui_val as f64,
+            NVML_VALUE_TYPE_UNSIGNED_LONG => latest.sample_value.ul_val as f64,
+            NVML_VALUE_TYPE_UNSIGNED_LONG_LONG => latest.sample_value.ull_val as f64,
+            NVML_VALUE_TYPE_DOUBLE => latest.sample_value.d_val,
+            _ => return None,
+        }
+    };
+    let watts = (mw / 1000.0) as f32;
+    if watts.is_finite() && watts > 0.0 && watts < 2000.0 {
+        Some(watts)
+    } else {
+        None
+    }
+}
+
 unsafe fn proc<T>(h: HMODULE, name: PCSTR) -> Option<T> {
     let p = unsafe { GetProcAddress(h, name) }?;
     Some(unsafe { std::mem::transmute_copy::<_, T>(&p) })
@@ -299,8 +393,8 @@ fn load_nvml() -> Option<NvmlApi> {
             }
         }
 
-        let mut min_w = 150u32;
-        let mut max_w = 300u32;
+        let mut min_w = 70u32;
+        let mut max_w = 450u32;
         if let Some(get_c) = proc::<FnGetConstraints>(hmod, s!("nvmlDeviceGetPowerManagementLimitConstraints")) {
             let (mut lo, mut hi) = (0u32, 0u32);
             if get_c(device, &mut lo, &mut hi) == NVML_SUCCESS && hi >= lo && hi > 0 {
@@ -319,6 +413,7 @@ fn load_nvml() -> Option<NvmlApi> {
             get_temp: proc(hmod, s!("nvmlDeviceGetTemperature")),
             get_fan: proc(hmod, s!("nvmlDeviceGetFanSpeed")),
             get_power: proc(hmod, s!("nvmlDeviceGetPowerUsage")),
+            get_samples: proc(hmod, s!("nvmlDeviceGetSamples")),
             get_limit: proc(hmod, s!("nvmlDeviceGetEnforcedPowerLimit"))
                 .or_else(|| proc(hmod, s!("nvmlDeviceGetPowerManagementLimit"))),
             set_limit: proc(hmod, s!("nvmlDeviceSetPowerManagementLimit")),

@@ -6,11 +6,13 @@
 
 pub use hrpc_mod_power::engine as wall_power;
 
-use hrpc_core::ModuleManager;
+use hrpc_core::{HrpcConfig, ModuleManager};
 use hrpc_mod_power::PowerModule;
 use hrpc_proto::HardwareSummary;
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+pub mod linux_desktop;
 #[cfg(target_os = "windows")]
 pub mod config;
 #[cfg(target_os = "windows")]
@@ -24,8 +26,21 @@ pub mod logger;
 #[cfg(target_os = "windows")]
 pub mod surface_hooks;
 
-#[cfg(not(target_os = "windows"))]
-pub fn register_x3d_modules(_mgr: &ModuleManager, _power: Arc<PowerModule>) -> HardwareSummary {
+#[cfg(target_os = "linux")]
+pub fn register_platform_modules(
+    mgr: &ModuleManager,
+    power: Arc<PowerModule>,
+    cfg: &HrpcConfig,
+) -> HardwareSummary {
+    linux_desktop::register_linux_desktop_modules(mgr, power, cfg)
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
+pub fn register_platform_modules(
+    _mgr: &ModuleManager,
+    _power: Arc<PowerModule>,
+    _cfg: &HrpcConfig,
+) -> HardwareSummary {
     HardwareSummary {
         cpu: hrpc_hal::arch_name().to_string(),
         board: format!("{} host", hrpc_hal::os_name()),
@@ -35,8 +50,22 @@ pub fn register_x3d_modules(_mgr: &ModuleManager, _power: Arc<PowerModule>) -> H
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> HardwareSummary {
+    register_platform_modules(mgr, power, &HrpcConfig::default())
+}
+
 #[cfg(target_os = "windows")]
 pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> HardwareSummary {
+    register_platform_modules(mgr, power, &HrpcConfig::default())
+}
+
+#[cfg(target_os = "windows")]
+pub fn register_platform_modules(
+    mgr: &ModuleManager,
+    power: Arc<PowerModule>,
+    hrpc_cfg: &HrpcConfig,
+) -> HardwareSummary {
     use config::{AppConfig, AuraMode, CalibrationPattern, MatrixMode, PerformanceMode};
     use ds_bt_mic::DsBtMicManager;
     use hardware::aura::{AuraControl, RyuoAuraSyncState, AURA_DIRECT_LEDS_PER_CH};
@@ -85,33 +114,52 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
     }
 
     impl X3dHub {
-        fn new(power_mod: Arc<PowerModule>) -> Arc<Self> {
+        fn new(power_mod: Arc<PowerModule>, hrpc_cfg: &HrpcConfig) -> Arc<Self> {
             let sys_info = SystemInfo::detect();
             let is_admin = services::is_elevated();
             let cfg = AppConfig::load();
 
-            // Sync PowerModule config from migrated X3D config on startup.
-            let mapped_preset = match cfg.wall_power.preset {
-                config::WallPowerPreset::Desktop9800x3d => hrpc_mod_power::PlatformPreset::Desktop9800x3d,
-                config::WallPowerPreset::RogAllyX => hrpc_mod_power::PlatformPreset::RogAllyX,
-                config::WallPowerPreset::RogFlowZ13 => hrpc_mod_power::PlatformPreset::RogFlowZ13,
-                config::WallPowerPreset::GenericDesktop => hrpc_mod_power::PlatformPreset::GenericDesktop,
-            };
-            power_mod.apply_config(PowerModuleConfig {
-                preset: mapped_preset,
-                supply: cfg.wall_power.supply,
-                wall_path: cfg.wall_power.wall_path,
-                psu_rated_w: cfg.wall_power.psu_rated_w as f32,
-                peripherals_w: cfg.wall_power.peripherals_w as f32,
-                kwh_cost_cents: cfg.wall_power.kwh_cost_cents as f32,
-            });
+            // Sync PowerModule config from migrated X3D config only when hrpc.toml doesn't specify [modules.power].
+            if hrpc_cfg.module_table("power").is_none() {
+                let mapped_preset = match cfg.wall_power.preset {
+                    config::WallPowerPreset::Desktop9800x3d => {
+                        if sys_info.is_amd_cpu && sys_info.is_asus_board {
+                            hrpc_mod_power::PlatformPreset::Desktop9800x3d
+                        } else {
+                            hrpc_mod_power::PlatformPreset::GenericDesktop
+                        }
+                    }
+                    config::WallPowerPreset::RogAllyX => hrpc_mod_power::PlatformPreset::RogAllyX,
+                    config::WallPowerPreset::RogFlowZ13 => hrpc_mod_power::PlatformPreset::RogFlowZ13,
+                    config::WallPowerPreset::GenericDesktop => hrpc_mod_power::PlatformPreset::GenericDesktop,
+                };
+                power_mod.apply_config(PowerModuleConfig {
+                    preset: mapped_preset,
+                    supply: cfg.wall_power.supply,
+                    wall_path: cfg.wall_power.wall_path,
+                    psu_rated_w: cfg.wall_power.psu_rated_w as f32,
+                    peripherals_w: cfg.wall_power.peripherals_w as f32,
+                    kwh_cost_cents: cfg.wall_power.kwh_cost_cents as f32,
+                    allow_fuzzy_inference: true,
+                });
+            }
 
+            let is_amd = sys_info.is_amd_cpu;
+            let is_asus = sys_info.is_asus_board;
             // Initialize Platform.dll & COM/WMI off the main thread so COM MTA stays isolated.
             let (ryzen, mobo, gpu, snap) = std::thread::Builder::new()
                 .name("hrpc-x3d-hw-init".into())
-                .spawn(|| {
-                    let ryzen = Arc::new(RyzenControl::new());
-                    let mobo = Arc::new(MoboControl::new());
+                .spawn(move || {
+                    let ryzen = if is_amd {
+                        Arc::new(RyzenControl::new())
+                    } else {
+                        Arc::new(RyzenControl::disabled_non_amd())
+                    };
+                    let mobo = if is_asus {
+                        Arc::new(MoboControl::new())
+                    } else {
+                        Arc::new(MoboControl::disabled_non_asus())
+                    };
                     let gpu = Arc::new(GpuControl::new());
                     let snap = sensors::read_sensors(&ryzen, &mobo, &gpu);
                     (ryzen, mobo, gpu, snap)
@@ -121,7 +169,11 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                 .expect("hrpc-x3d-hw-init panicked");
 
             let display = display::find_primary_display();
-            let services_cache = services::query_asus_services(true);
+            let services_cache = if sys_info.is_asus_board {
+                services::query_asus_services(true)
+            } else {
+                Vec::new()
+            };
 
             Arc::new(Self {
                 sys_info,
@@ -152,7 +204,7 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
             os_power::set_cpu_boost(profile.cpu_boost);
 
             let mut notes = Vec::new();
-            if profile.apply_power {
+            if profile.apply_power && self.sys_info.is_amd_cpu {
                 notes.push(self.ryzen.set_pbo_limits(
                     profile.ppt_watts,
                     profile.tdc_amps,
@@ -164,7 +216,7 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                 );
                 notes.push(self.ryzen.set_temp_limit(profile.tjmax_c));
             }
-            if profile.apply_co {
+            if profile.apply_co && self.sys_info.is_amd_cpu {
                 if profile.co_per_core_enabled {
                     for (i, &val) in profile.co_per_core.iter().enumerate() {
                         notes.push(self.ryzen.set_co_per_core(i as u8, val));
@@ -173,13 +225,13 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                     notes.push(self.ryzen.set_co_all(profile.co_all_core));
                 }
             }
-            if profile.apply_gpu {
+            if profile.apply_gpu && self.gpu.is_connected() {
                 match self.gpu.set_power_limit_watts(profile.gpu_power_watts) {
                     Ok(w) => notes.push(format!("GPU power limit -> {w}W")),
                     Err(e) => notes.push(format!("GPU limit: {e}")),
                 }
             }
-            if profile.apply_fans {
+            if profile.apply_fans && self.sys_info.is_asus_board && self.mobo.is_connected() {
                 for (fan, curve) in [
                     (MoboFan::CpuFan, &profile.cpu_fan),
                     (MoboFan::ChassisFan, &profile.chassis_fan),
@@ -207,6 +259,8 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                     "temp_c": g.temp_c,
                     "power_w": g.power_w,
                     "power_limit_w": g.power_limit_w,
+                    "min_power_w": g.min_power_w,
+                    "max_power_w": g.max_power_w,
                     "clock_mhz": g.core_clock_mhz,
                     "mem_clock_mhz": g.mem_clock_mhz,
                     "util_pct": g.utilization_pct,
@@ -270,7 +324,14 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
             }
         }
         fn capabilities(&self) -> Vec<String> {
-            vec!["sensors".into(), "cpu_temp".into(), "gpu_nvml".into(), "mobo_fans".into()]
+            let mut caps = vec!["sensors".into(), "cpu_temp".into()];
+            if self.hub.gpu.is_connected() {
+                caps.push("gpu_nvml".into());
+            }
+            if self.hub.mobo.is_connected() {
+                caps.push("mobo_fans".into());
+            }
+            caps
         }
         fn state(&self) -> ModuleState {
             if !self.running.load(Ordering::Relaxed) {
@@ -377,7 +438,17 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
             }
         }
         fn capabilities(&self) -> Vec<String> {
-            vec!["profiles".into(), "amd_smu".into(), "gpu_power_limit".into(), "fan_curves".into()]
+            let mut caps = vec!["profiles".into()];
+            if self.hub.sys_info.is_amd_cpu && self.hub.ryzen.backend_status().is_ready() {
+                caps.push("amd_smu".into());
+            }
+            if self.hub.gpu.is_connected() {
+                caps.push("gpu_power_limit".into());
+            }
+            if self.hub.mobo.is_connected() {
+                caps.push("fan_curves".into());
+            }
+            caps
         }
         fn state(&self) -> ModuleState {
             if !self.running.load(Ordering::Relaxed) {
@@ -410,14 +481,27 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                 "tuning.status" => {
                     let c = self.hub.cfg.lock();
                     let p = c.profile(c.active_mode);
-                    let bs = self.hub.ryzen.backend_status();
+                    let bs = if self.hub.sys_info.is_amd_cpu {
+                        self.hub.ryzen.backend_status().label()
+                    } else {
+                        "Windows Power Overlay"
+                    };
+                    let (gpu_min, gpu_max) = self
+                        .hub
+                        .gpu
+                        .info_summary()
+                        .map(|(_, lo, hi)| (Some(lo), Some(hi)))
+                        .unwrap_or((None, None));
                     Ok(json!({
                         "active_mode": c.active_mode.key(),
                         "active_label": c.active_mode.label(),
                         "profile": p,
-                        "ryzen_backend": bs.label(),
+                        "backend": bs,
+                        "ryzen_backend": bs,
                         "mobo_wmi_connected": self.hub.mobo.is_connected(),
                         "gpu_connected": self.hub.gpu.is_connected(),
+                        "gpu_min_power_w": gpu_min,
+                        "gpu_max_power_w": gpu_max,
                         "is_admin": self.hub.is_admin,
                     }))
                 }
@@ -440,8 +524,7 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                         .and_then(|v| v.as_u64())
                         .ok_or_else(|| "missing 'watts'".to_string())?
                         as u32;
-                    let clamped = watts.clamp(200, 350);
-                    let applied = self.hub.gpu.set_power_limit_watts(clamped)?;
+                    let applied = self.hub.gpu.set_power_limit_watts(watts)?;
                     {
                         let mut c = self.hub.cfg.lock();
                         let mode = c.active_mode;
@@ -1581,7 +1664,8 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
         }
     }
 
-    let hub = X3dHub::new(power);
+    let hub = X3dHub::new(power, hrpc_cfg);
+    let is_x3d_like = hub.sys_info.is_amd_cpu && hub.sys_info.is_asus_board;
     let ds_mgr = Arc::new(DsBtMicManager::new(hub.cfg.lock().ds_bt_mic.clone()));
 
     let summary = HardwareSummary {
@@ -1604,7 +1688,7 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
             stop: Mutex::new(None),
             worker: Mutex::new(None),
         }),
-        true,
+        hrpc_cfg.default_module_enabled("telemetry", true),
     );
     mgr.register(
         Arc::new(TuningModule {
@@ -1612,53 +1696,61 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
             running: AtomicBool::new(false),
             role: Mutex::new(SlotRole::Standby),
         }),
-        true,
+        hrpc_cfg.default_module_enabled("tuning", true),
     );
-    mgr.register(
-        Arc::new(SurfacesModule {
-            hub: Arc::clone(&hub),
-            running: AtomicBool::new(false),
-            role: Mutex::new(SlotRole::Standby),
-            lease: Mutex::new(None),
-            last_err: Mutex::new(None),
-            preview_grid: Arc::new(Mutex::new([[[0u8; 3]; MATRIX_COLS]; MATRIX_ROWS])),
-            optics: Arc::new(Mutex::new(SurfaceOpticsProfile::load())),
-            hooks: Arc::new(SurfaceHookRegistry::new()),
-        }),
-        true,
-    );
-    mgr.register(
-        Arc::new(PeripheralsModule {
-            hub: Arc::clone(&hub),
-            running: AtomicBool::new(false),
-            role: Mutex::new(SlotRole::Standby),
-        }),
-        true,
-    );
-    mgr.register(
-        Arc::new(DsBtMicModule {
-            hub: Arc::clone(&hub),
-            mgr: ds_mgr,
-            enabled: AtomicBool::new(false),
-            role: Mutex::new(SlotRole::Standby),
-        }),
-        hub.cfg.lock().ds_bt_mic.enabled,
-    );
-    mgr.register(
-        Arc::new(AvModule {
-            hub: Arc::clone(&hub),
-            running: AtomicBool::new(false),
-            role: Mutex::new(SlotRole::Standby),
-        }),
-        true,
-    );
+    if is_x3d_like || hrpc_cfg.module_enabled("surfaces") == Some(true) {
+        mgr.register(
+            Arc::new(SurfacesModule {
+                hub: Arc::clone(&hub),
+                running: AtomicBool::new(false),
+                role: Mutex::new(SlotRole::Standby),
+                lease: Mutex::new(None),
+                last_err: Mutex::new(None),
+                preview_grid: Arc::new(Mutex::new([[[0u8; 3]; MATRIX_COLS]; MATRIX_ROWS])),
+                optics: Arc::new(Mutex::new(SurfaceOpticsProfile::load())),
+                hooks: Arc::new(SurfaceHookRegistry::new()),
+            }),
+            hrpc_cfg.default_module_enabled("surfaces", is_x3d_like),
+        );
+    }
+    if is_x3d_like || hrpc_cfg.module_enabled("peripherals") == Some(true) {
+        mgr.register(
+            Arc::new(PeripheralsModule {
+                hub: Arc::clone(&hub),
+                running: AtomicBool::new(false),
+                role: Mutex::new(SlotRole::Standby),
+            }),
+            hrpc_cfg.default_module_enabled("peripherals", is_x3d_like),
+        );
+    }
+    if is_x3d_like || hrpc_cfg.module_enabled("ds_bt_mic") == Some(true) {
+        mgr.register(
+            Arc::new(DsBtMicModule {
+                hub: Arc::clone(&hub),
+                mgr: ds_mgr,
+                enabled: AtomicBool::new(false),
+                role: Mutex::new(SlotRole::Standby),
+            }),
+            hrpc_cfg.default_module_enabled("ds_bt_mic", hub.cfg.lock().ds_bt_mic.enabled),
+        );
+    }
+    if is_x3d_like || hrpc_cfg.module_enabled("av") == Some(true) {
+        mgr.register(
+            Arc::new(AvModule {
+                hub: Arc::clone(&hub),
+                running: AtomicBool::new(false),
+                role: Mutex::new(SlotRole::Standby),
+            }),
+            hrpc_cfg.default_module_enabled("av", is_x3d_like),
+        );
+    }
     mgr.register(
         Arc::new(OpsModule {
             hub,
             running: AtomicBool::new(false),
             role: Mutex::new(SlotRole::Standby),
         }),
-        true,
+        hrpc_cfg.default_module_enabled("ops", true),
     );
 
     summary

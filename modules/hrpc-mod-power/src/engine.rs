@@ -208,7 +208,7 @@ impl PlatformProfile {
     pub fn generic_desktop() -> Self {
         Self {
             id: "generic-desktop",
-            name: "Generic AM5 / ATX Desktop",
+            name: "Generic ATX Desktop",
             base_board_w: 32.0,
             vrm_efficiency: 0.90,
             psu_rated_w: 750.0,
@@ -233,6 +233,8 @@ pub struct PowerTelemetryInput {
     pub dgpu_power_w: Option<f32>,
     pub configured_tdp_w: Option<f32>,
     pub cpu_temp_c: Option<f32>,
+    pub cpu_util_pct: Option<f32>,
+    pub allow_fuzzy_inference: Option<bool>,
     pub fan_rpms: Vec<u32>,
     pub builtin_display_on: bool,
     pub display_hz: Option<u32>,
@@ -336,12 +338,17 @@ impl WallPowerTracker {
 
         let (apu_w, inferred_apu) = match input.apu_package_w.filter(|v| v.is_finite() && *v >= 0.0) {
             Some(w) => (w, false),
+            None if input.allow_fuzzy_inference == Some(false) => (p.idle_apu_w, true),
             None => {
-                // Fuzzy inference combining normalized thermal headroom + fan RPM ratio
+                // Fuzzy inference combining normalized thermal headroom, CPU utilization, + fan RPM ratio
                 let temp_load = input.cpu_temp_c.map(|tc| {
                     let span = (p.thermal_load_c - p.thermal_idle_c).max(10.0);
                     ((tc - p.thermal_idle_c) / span).clamp(0.0, 1.15)
                 });
+                let util_load = input
+                    .cpu_util_pct
+                    .filter(|v| v.is_finite())
+                    .map(|u| (u / 100.0).clamp(0.0, 1.0));
                 let active_rpms: Vec<f32> = input
                     .fan_rpms
                     .iter()
@@ -355,11 +362,15 @@ impl WallPowerTracker {
                     Some(active_rpms.iter().sum::<f32>() / active_rpms.len() as f32)
                 };
 
-                let load = match (temp_load, fan_load) {
-                    (Some(tl), Some(fl)) => (tl * 0.62 + fl * 0.38).clamp(0.0, 1.1),
-                    (Some(tl), None) => tl.clamp(0.0, 1.1),
-                    (None, Some(fl)) => fl.clamp(0.0, 1.1),
-                    (None, None) => 0.35,
+                let load = match (temp_load, util_load, fan_load) {
+                    (Some(tl), Some(ul), Some(fl)) => (tl * 0.45 + ul * 0.35 + fl * 0.20).clamp(0.0, 1.1),
+                    (Some(tl), Some(ul), None) => (tl * 0.55 + ul * 0.45).clamp(0.0, 1.1),
+                    (None, Some(ul), Some(fl)) => (ul * 0.65 + fl * 0.35).clamp(0.0, 1.1),
+                    (None, Some(ul), None) => ul.clamp(0.0, 1.0),
+                    (Some(tl), None, Some(fl)) => (tl * 0.62 + fl * 0.38).clamp(0.0, 1.1),
+                    (Some(tl), None, None) => tl.clamp(0.0, 1.1),
+                    (None, None, Some(fl)) => fl.clamp(0.0, 1.1),
+                    (None, None, None) => 0.35,
                 };
                 let est = p.idle_apu_w + (tdp_cap - p.idle_apu_w).max(0.0) * load.clamp(0.0, 1.0);
                 (est, true)

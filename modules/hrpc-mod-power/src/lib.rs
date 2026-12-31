@@ -38,6 +38,44 @@ impl PlatformPreset {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn parse_supply_mode(s: &str) -> Option<SupplyMode> {
+    match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "atx_80plus_gold" | "atxpsu80plusgold" | "gold" => Some(SupplyMode::AtxPsu80PlusGold),
+        "atx_80plus_platinum" | "atxpsu80plusplatinum" | "platinum" => {
+            Some(SupplyMode::AtxPsu80PlusPlatinum)
+        }
+        "usb_c_pd" | "usbcpd" | "pd" => Some(SupplyMode::UsbCPd),
+        "barrel" | "barrel_adapter" | "barreladapter" => Some(SupplyMode::BarrelAdapter),
+        "battery" | "dc" => Some(SupplyMode::Battery),
+        _ => None,
+    }
+}
+
+fn parse_wall_path(s: &str) -> Option<WallPathMode> {
+    match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "direct_outlet" | "directoutlet" | "direct" => Some(WallPathMode::DirectOutlet),
+        "surge_protector" | "surgeprotector" | "surge" => Some(WallPathMode::SurgeProtector),
+        "line_interactive_ups" | "lineinteractiveups" | "ups" => {
+            Some(WallPathMode::LineInteractiveUps)
+        }
+        _ => None,
+    }
+}
+
+fn parse_preset(s: &str) -> Option<PlatformPreset> {
+    match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "desktop_9800x3d" | "desktop9800x3d" | "9800x3d" => Some(PlatformPreset::Desktop9800x3d),
+        "rog_ally_x" | "rogallyx" | "ally_x" => Some(PlatformPreset::RogAllyX),
+        "rog_flow_z13" | "rogflowz13" | "flow_z13" => Some(PlatformPreset::RogFlowZ13),
+        "generic_desktop" | "genericdesktop" | "generic" => Some(PlatformPreset::GenericDesktop),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PowerModuleConfig {
     pub preset: PlatformPreset,
@@ -46,6 +84,8 @@ pub struct PowerModuleConfig {
     pub psu_rated_w: f32,
     pub peripherals_w: f32,
     pub kwh_cost_cents: f32,
+    #[serde(default = "default_true")]
+    pub allow_fuzzy_inference: bool,
 }
 
 impl Default for PowerModuleConfig {
@@ -57,7 +97,51 @@ impl Default for PowerModuleConfig {
             psu_rated_w: 850.0,
             peripherals_w: 8.0,
             kwh_cost_cents: 14.0,
+            allow_fuzzy_inference: true,
         }
+    }
+}
+
+impl PowerModuleConfig {
+    pub fn from_hrpc_config(cfg: &hrpc_core::HrpcConfig, default_preset: PlatformPreset) -> Self {
+        let mut out = Self {
+            preset: default_preset,
+            psu_rated_w: default_preset.to_profile(0.0).psu_rated_w,
+            ..Self::default()
+        };
+        if let Some(s) = cfg.module_str("power", "preset").and_then(parse_preset) {
+            out.preset = s;
+            out.psu_rated_w = s.to_profile(0.0).psu_rated_w;
+        }
+        if let Some(s) = cfg
+            .module_str("power", "supply_mode")
+            .or_else(|| cfg.module_str("power", "supply"))
+            .and_then(parse_supply_mode)
+        {
+            out.supply = s;
+        }
+        if let Some(w) = cfg.module_str("power", "wall_path").and_then(parse_wall_path) {
+            out.wall_path = w;
+        }
+        if let Some(r) = cfg.module_f64("power", "psu_rated_w")
+            && r > 0.0
+        {
+            out.psu_rated_w = r as f32;
+        }
+        if let Some(p) = cfg.module_f64("power", "peripherals_w")
+            && p >= 0.0
+        {
+            out.peripherals_w = p as f32;
+        }
+        if let Some(k) = cfg.module_f64("power", "kwh_cost_cents")
+            && k >= 0.0
+        {
+            out.kwh_cost_cents = k as f32;
+        }
+        if let Some(f) = cfg.module_bool("power", "allow_fuzzy_inference") {
+            out.allow_fuzzy_inference = f;
+        }
+        out
     }
 }
 
@@ -95,6 +179,9 @@ impl PowerModule {
         let mut inner = self.inner.lock();
         input.supply = inner.cfg.supply;
         input.wall_path = inner.cfg.wall_path;
+        if input.allow_fuzzy_inference.is_none() {
+            input.allow_fuzzy_inference = Some(inner.cfg.allow_fuzzy_inference);
+        }
         if input.peripherals_w <= 0.0 {
             input.peripherals_w = inner.cfg.peripherals_w;
         }
@@ -226,6 +313,9 @@ impl HrpcModule for PowerModule {
                         if let Some(k) = params.get("kwh_cost_cents").and_then(|v| v.as_f64()) {
                             c.kwh_cost_cents = k as f32;
                         }
+                        if let Some(f) = params.get("allow_fuzzy_inference").and_then(|v| v.as_bool()) {
+                            c.allow_fuzzy_inference = f;
+                        }
                         c
                     })
                 };
@@ -267,6 +357,7 @@ mod tests {
             psu_rated_w: 100.0,
             peripherals_w: 0.0,
             kwh_cost_cents: 14.0,
+            allow_fuzzy_inference: true,
         });
         m.start(SlotRole::Active).unwrap();
         let est = m
@@ -279,5 +370,41 @@ mod tests {
             .unwrap();
         assert_eq!(est.wall_w, 0.0);
         assert!(est.breakdown.dc_system_w > 5.0);
+    }
+
+    #[test]
+    fn generic_desktop_650w_rtx4060_config_and_estimate() {
+        let toml_raw = r#"
+[modules.power]
+enabled = true
+supply_mode = "atx_80plus_gold"
+psu_rated_w = 650.0
+wall_path = "surge_protector"
+allow_fuzzy_inference = true
+"#;
+        let hrpc_cfg = hrpc_core::HrpcConfig::from_toml_str(toml_raw).unwrap();
+        let pcfg = PowerModuleConfig::from_hrpc_config(&hrpc_cfg, PlatformPreset::GenericDesktop);
+        assert_eq!(pcfg.preset, PlatformPreset::GenericDesktop);
+        assert_eq!(pcfg.supply, SupplyMode::AtxPsu80PlusGold);
+        assert_eq!(pcfg.wall_path, WallPathMode::SurgeProtector);
+        assert_eq!(pcfg.psu_rated_w, 650.0);
+        assert!(pcfg.allow_fuzzy_inference);
+
+        let m = PowerModule::new(pcfg);
+        m.start(SlotRole::Active).unwrap();
+        let est = m
+            .ingest(PowerTelemetryInput {
+                apu_package_w: None,
+                dgpu_power_w: Some(55.0),
+                configured_tdp_w: Some(65.0),
+                cpu_temp_c: Some(50.0),
+                cpu_util_pct: Some(15.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(est.inferred_apu);
+        assert_eq!(est.breakdown.dgpu_w, 55.0);
+        assert!(est.wall_w > est.breakdown.dgpu_w);
+        assert!(est.wall_high_w > est.wall_low_w);
     }
 }
