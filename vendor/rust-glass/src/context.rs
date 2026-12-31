@@ -293,6 +293,12 @@ pub struct Context {
     pub os_scale_factor: f32,
     /// Physical pixel size of the monitor currently hosting the window.
     pub monitor_physical_size: (u32, u32),
+    /// Outer top-left position of the window in physical pixels, if supported by the OS.
+    pub window_outer_position: Option<(i32, i32)>,
+    /// Inner client size of the window in physical pixels.
+    pub window_inner_size: (u32, u32),
+    /// Whether the window is currently minimized.
+    pub window_minimized: bool,
     /// Color behind everything.
     pub clear_color: Color,
     /// How far glass may be simplified to keep up with the display. Windows
@@ -397,6 +403,9 @@ impl Context {
             ui_scale: 1.0,
             os_scale_factor: 1.0,
             monitor_physical_size: (0, 0),
+            window_outer_position: None,
+            window_inner_size: (0, 0),
+            window_minimized: false,
             clear_color: Color::gray(0.85),
             quality: crate::Quality::Auto,
             cursor: Cursor::Default,

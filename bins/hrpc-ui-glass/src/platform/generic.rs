@@ -1,5 +1,5 @@
 use super::{DesktopLensFrame, PlatformCapabilities};
-use crate::config::{OsBackdropMode, WindowBounds};
+use crate::config::{FormFactor, OsBackdropMode, WindowBounds};
 use rust_glass::winit::window::Window;
 use rust_glass::Waker;
 use std::sync::Arc;
@@ -25,7 +25,15 @@ impl PlatformHost {
 
     pub fn attach_window(&self, _window: &Window) {}
 
-    pub fn restore_window_bounds(&self, _window: &Window, _saved: Option<WindowBounds>) {}
+    pub fn restore_window_bounds(
+        &self,
+        _window: &Window,
+        saved: Option<WindowBounds>,
+        _form: FormFactor,
+        _ui_scale: f32,
+    ) -> Option<WindowBounds> {
+        saved
+    }
 
     pub fn current_window_bounds(&self) -> Option<WindowBounds> {
         None

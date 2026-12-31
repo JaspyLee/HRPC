@@ -38,7 +38,9 @@ pub struct HrpcGlassApp {
     last_topmost: Option<bool>,
     last_borderless_fullscreen: Option<bool>,
     last_taskbar_hidden: Option<bool>,
+    initial_applied_bounds: Option<WindowBounds>,
     last_window_bounds: Option<WindowBounds>,
+    last_display_key: Option<String>,
     config_dirty_since: Option<Instant>,
     gamescope_env: bool,
 }
@@ -73,10 +75,32 @@ impl HrpcGlassApp {
             last_topmost: None,
             last_borderless_fullscreen: Some(false),
             last_taskbar_hidden: None,
+            initial_applied_bounds: None,
             last_window_bounds: initial_bounds,
+            last_display_key: None,
             config_dirty_since: None,
             gamescope_env: has_handheld_session_env(),
         }
+    }
+
+    fn capture_window_bounds(&self, ctx: &Context) -> Option<WindowBounds> {
+        if self.cfg.borderless_fullscreen
+            || self.platform.is_window_minimized()
+            || ctx.window_minimized
+        {
+            return None;
+        }
+        if let Some(b) = self.platform.current_window_bounds() {
+            return Some(b);
+        }
+        let (w, h) = ctx.window_inner_size;
+        if w >= 320 && h >= 240 {
+            if let Some((x, y)) = ctx.window_outer_position {
+                return Some(WindowBounds::new(x, y, w, h));
+            }
+            return Some(WindowBounds::size_only(w, h));
+        }
+        None
     }
 
     fn sync_backdrop(&mut self, ctx: &mut Context) {
@@ -753,18 +777,18 @@ impl HrpcGlassApp {
             }
             if ctx.input.take_key(Key::Char('=')) || ctx.input.take_key(Key::Char('+')) {
                 let next = (display.ui_scale + 0.05).clamp(0.75, 1.60);
-                self.cfg.ui_scale = next;
+                self.cfg.set_user_ui_scale(&display.display_key, next);
                 self.config_dirty_since = Some(Instant::now());
                 ctx.toast(Some(Icon::Info), format!("Display Scale: {:.0}%", next * 100.0));
             }
             if ctx.input.take_key(Key::Char('-')) {
                 let next = (display.ui_scale - 0.05).clamp(0.75, 1.60);
-                self.cfg.ui_scale = next;
+                self.cfg.set_user_ui_scale(&display.display_key, next);
                 self.config_dirty_since = Some(Instant::now());
                 ctx.toast(Some(Icon::Info), format!("Display Scale: {:.0}%", next * 100.0));
             }
             if ctx.input.take_key(Key::Char('0')) {
-                self.cfg.ui_scale = 0.0;
+                self.cfg.set_user_ui_scale(&display.display_key, 0.0);
                 self.config_dirty_since = Some(Instant::now());
                 ctx.toast(Some(Icon::Info), "Display Scale: Auto");
             }
@@ -814,33 +838,63 @@ impl App for HrpcGlassApp {
 
     fn window_created(&mut self, window: &Window) {
         self.platform.attach_window(window);
-        let display_key = window
-            .current_monitor()
-            .or_else(|| window.primary_monitor())
-            .map(|m| {
-                let sz = m.size();
-                let sc = (m.scale_factor().max(0.1) * 100.0).round() as u32;
-                format!("{}x{}@{}%", sz.width, sz.height, sc)
-            });
+        let mon = window.current_monitor().or_else(|| window.primary_monitor());
+        let (monitor_phys_size, os_scale) = mon
+            .as_ref()
+            .map(|m| ((m.size().width, m.size().height), m.scale_factor().max(0.1) as f32))
+            .unwrap_or(((0, 0), window.scale_factor().max(0.1) as f32));
+        let display_key = if monitor_phys_size.0 > 0 && monitor_phys_size.1 > 0 {
+            Some(format!(
+                "{}x{}@{}%",
+                monitor_phys_size.0,
+                monitor_phys_size.1,
+                (os_scale * 100.0).round() as u32
+            ))
+        } else {
+            None
+        };
+        let initial_form = resolve_effective_form_factor(
+            self.cfg.layout_mode,
+            hrpc_hal::os_name(),
+            &[],
+            1280.0,
+            self.gamescope_env,
+        );
+        let display = resolve_display_metrics(
+            &self.cfg,
+            initial_form.kind,
+            os_scale,
+            monitor_phys_size,
+        );
         let saved = self.cfg.preferred_window_bounds(display_key.as_deref());
-        self.platform.restore_window_bounds(window, saved);
-        if let Some(bounds) = self.platform.current_window_bounds() {
-            self.last_window_bounds = Some(bounds);
-        }
-        if self.cfg.borderless_fullscreen
-            && self.platform.capabilities().supports_native_borderless_fullscreen
-        {
-            self.platform
-                .set_borderless_fullscreen(true, self.cfg.always_on_top);
+        let applied = self.platform.restore_window_bounds(
+            window,
+            saved,
+            initial_form.kind,
+            display.ui_scale,
+        );
+        self.initial_applied_bounds = applied.or_else(|| self.platform.current_window_bounds());
+        self.last_window_bounds = self.initial_applied_bounds;
+        self.last_display_key = display_key;
+        if self.cfg.borderless_fullscreen {
+            if self.platform.capabilities().supports_native_borderless_fullscreen {
+                self.platform
+                    .set_borderless_fullscreen(true, self.cfg.always_on_top);
+            } else {
+                window.set_fullscreen(Some(rust_glass::winit::window::Fullscreen::Borderless(
+                    None,
+                )));
+            }
             self.last_borderless_fullscreen = Some(true);
         }
     }
 
-    fn close_requested(&mut self, _ctx: &mut Context) -> bool {
-        if !self.cfg.borderless_fullscreen
-            && let Some(bounds) = self.platform.current_window_bounds()
+    fn close_requested(&mut self, ctx: &mut Context) -> bool {
+        if let Some(bounds) = self.capture_window_bounds(ctx)
+            && (self.initial_applied_bounds != Some(bounds) || self.cfg.window_bounds.is_some())
         {
-            self.cfg.window_bounds = Some(bounds);
+            self.cfg
+                .record_window_bounds(self.last_display_key.as_deref(), bounds);
         }
         let _ = self.cfg.save();
         self.config_dirty_since = None;
@@ -868,12 +922,11 @@ impl App for HrpcGlassApp {
             ctx.os_scale_factor,
             ctx.monitor_physical_size,
         );
+        self.last_display_key = Some(display.display_key.clone());
         self.client.set_poll_interval_ms(form.poll_interval_ms);
         self.sync_theme(ctx, &display);
 
-        if !self.cfg.borderless_fullscreen
-            && let Some(bounds) = self.platform.current_window_bounds()
-        {
+        if let Some(bounds) = self.capture_window_bounds(ctx) {
             let min_phys_w = (680.0 * display.os_scale).round() as u32;
             let min_phys_h = (520.0 * display.os_scale).round() as u32;
             if bounds.width >= min_phys_w.min(680)
@@ -881,11 +934,11 @@ impl App for HrpcGlassApp {
                 && self.last_window_bounds != Some(bounds)
             {
                 self.last_window_bounds = Some(bounds);
-                self.cfg.window_bounds = Some(bounds);
-                self.cfg
-                    .window_bounds_by_display
-                    .insert(display.display_key.clone(), bounds);
-                self.config_dirty_since = Some(Instant::now());
+                if self.initial_applied_bounds != Some(bounds) || self.cfg.window_bounds.is_some() {
+                    self.cfg
+                        .record_window_bounds(Some(&display.display_key), bounds);
+                    self.config_dirty_since = Some(Instant::now());
+                }
             }
         }
 

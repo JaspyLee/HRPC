@@ -397,6 +397,9 @@ impl<A: App> Host<A> {
             .current_monitor()
             .map(|m| (m.size().width, m.size().height))
             .unwrap_or((width, height));
+        self.ctx.window_outer_position = live.window.outer_position().ok().map(|p| (p.x, p.y));
+        self.ctx.window_inner_size = (width, height);
+        self.ctx.window_minimized = live.window.is_minimized().unwrap_or(false);
         let user_scale = self.ctx.ui_scale.clamp(0.75, 1.75);
         let ppp = (os_ppp * user_scale).clamp(0.5, 4.0);
         let size = vec2(width as f32, height as f32) / ppp;

@@ -448,12 +448,40 @@ impl Default for CardTileLayout {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowBounds {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    #[serde(default = "default_true")]
+    pub has_position: bool,
+}
+
+impl WindowBounds {
+    pub fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+            has_position: true,
+        }
+    }
+
+    pub fn size_only(width: u32, height: u32) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width,
+            height,
+            has_position: false,
+        }
+    }
 }
 
 pub fn sanitize_window_bounds(
@@ -476,7 +504,75 @@ pub fn sanitize_window_bounds(
         y: bounds.y.clamp(work_y, max_y),
         width,
         height,
+        has_position: bounds.has_position,
     }
+}
+
+pub fn default_window_bounds_for_work_area(
+    form: FormFactor,
+    os_scale: f32,
+    ui_scale: f32,
+    work_x: i32,
+    work_y: i32,
+    work_w: i32,
+    work_h: i32,
+) -> WindowBounds {
+    let os_s = if os_scale > 0.1 { os_scale } else { 1.0 };
+    let ui_s = if ui_scale > 0.1 {
+        ui_scale.clamp(0.75, 1.60)
+    } else {
+        1.0
+    };
+    let eff_ppp = (os_s * ui_s).clamp(0.75, 4.0);
+    let margin = (12.0 * os_s).round() as i32;
+    let avail_w = (work_w - margin * 2).max(320) as u32;
+    let avail_h = (work_h - margin * 2).max(240) as u32;
+    let cap_w = ((avail_w as f32 * 0.88).round() as u32).max(320).min(avail_w);
+    let cap_h = ((avail_h as f32 * 0.88).round() as u32).max(240).min(avail_h);
+    let min_w = ((680.0 * os_s).round() as u32).min(avail_w);
+    let min_h = ((520.0 * os_s).round() as u32).min(avail_h);
+    let (base_w, base_h) = EffectiveFormFactor::from_kind(form).default_window_size;
+    let width = ((base_w * eff_ppp).round() as u32)
+        .clamp(min_w.min(cap_w), cap_w.max(min_w))
+        .min(avail_w);
+    let height = ((base_h * eff_ppp).round() as u32)
+        .clamp(min_h.min(cap_h), cap_h.max(min_h))
+        .min(avail_h);
+    let x = (work_x + work_w - width as i32 - margin).max(work_x);
+    let y = (work_y + work_h - height as i32 - margin).max(work_y);
+    WindowBounds::new(x, y, width, height)
+}
+
+pub fn resolve_restored_window_bounds(
+    saved: Option<WindowBounds>,
+    form: FormFactor,
+    os_scale: f32,
+    ui_scale: f32,
+    work_x: i32,
+    work_y: i32,
+    work_w: i32,
+    work_h: i32,
+) -> WindowBounds {
+    let os_s = if os_scale > 0.1 { os_scale } else { 1.0 };
+    if let Some(b) = saved.filter(|b| b.width >= 320 && b.height >= 240) {
+        let min_w = (680.0 * os_s).round() as u32;
+        let min_h = (520.0 * os_s).round() as u32;
+        if b.has_position {
+            return sanitize_window_bounds(b, min_w, min_h, work_x, work_y, work_w, work_h);
+        }
+        let clamped = sanitize_window_bounds(b, min_w, min_h, work_x, work_y, work_w, work_h);
+        let margin = (12.0 * os_s).round() as i32;
+        let x = (work_x + work_w - clamped.width as i32 - margin).max(work_x);
+        let y = (work_y + work_h - clamped.height as i32 - margin).max(work_y);
+        return WindowBounds {
+            x,
+            y,
+            width: clamped.width,
+            height: clamped.height,
+            has_position: false,
+        };
+    }
+    default_window_bounds_for_work_area(form, os_s, ui_scale, work_x, work_y, work_w, work_h)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -561,6 +657,55 @@ impl UiGlassConfig {
             return Some(*bounds);
         }
         self.window_bounds
+    }
+
+    pub fn set_user_ui_scale(&mut self, display_key: &str, ui_scale: f32) {
+        let normalized = if ui_scale <= 0.01 {
+            0.0
+        } else {
+            ui_scale.clamp(0.75, 1.60)
+        };
+        self.ui_scale = normalized;
+        if !display_key.is_empty() && display_key != "default" {
+            let density = self
+                .display_overrides
+                .get(display_key)
+                .map(|o| o.density)
+                .unwrap_or(self.density_mode);
+            self.display_overrides.insert(
+                display_key.to_string(),
+                DisplayOverride {
+                    ui_scale: normalized,
+                    density,
+                },
+            );
+        }
+    }
+
+    pub fn set_user_density_mode(&mut self, display_key: &str, density: DensityMode) {
+        self.density_mode = density;
+        if !display_key.is_empty() && display_key != "default" {
+            let ui_scale = self
+                .display_overrides
+                .get(display_key)
+                .map(|o| o.ui_scale)
+                .unwrap_or(self.ui_scale);
+            self.display_overrides.insert(
+                display_key.to_string(),
+                DisplayOverride { ui_scale, density },
+            );
+        }
+    }
+
+    pub fn record_window_bounds(&mut self, display_key: Option<&str>, bounds: WindowBounds) {
+        self.window_bounds = Some(bounds);
+        if let Some(key) = display_key
+            && !key.is_empty()
+            && key != "default"
+        {
+            self.window_bounds_by_display
+                .insert(key.to_string(), bounds);
+        }
     }
 
     pub fn path() -> PathBuf {
@@ -685,12 +830,7 @@ mod tests {
     #[test]
     fn window_bounds_round_trip_and_sanitize() {
         let mut cfg = UiGlassConfig::default();
-        let b = WindowBounds {
-            x: 120,
-            y: 80,
-            width: 1920,
-            height: 1200,
-        };
+        let b = WindowBounds::new(120, 80, 1920, 1200);
         cfg.window_bounds = Some(b);
         cfg.window_bounds_by_display.insert("3840x2160@200%".into(), b);
         let raw = serde_json::to_string(&cfg).unwrap();
@@ -698,27 +838,196 @@ mod tests {
         assert_eq!(back.preferred_window_bounds(Some("3840x2160@200%")), Some(b));
         assert_eq!(back.preferred_window_bounds(Some("other")), Some(b));
 
+        // Legacy JSON without has_position defaults to true.
+        let legacy_json = r#"{"x":10,"y":20,"width":1000,"height":700}"#;
+        let legacy: WindowBounds = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy.has_position);
+
         // Tiny window gets clamped up to minimum; off-screen coordinates get pulled inside work area
-        let tiny_offscreen = WindowBounds {
-            x: 5000,
-            y: -200,
-            width: 240,
-            height: 180,
-        };
+        let tiny_offscreen = WindowBounds::new(5000, -200, 240, 180);
         let clean = sanitize_window_bounds(tiny_offscreen, 1360, 1040, 0, 0, 3840, 2100);
         assert_eq!(clean.width, 1360);
         assert_eq!(clean.height, 1040);
         assert_eq!(clean.x, 3840 - 1360);
         assert_eq!(clean.y, 0);
+        assert!(clean.has_position);
 
         // Multi-monitor negative/secondary coordinates stay intact when inside work area
-        let sec = WindowBounds {
-            x: -1600,
-            y: 100,
-            width: 1400,
-            height: 900,
-        };
+        let sec = WindowBounds::new(-1600, 100, 1400, 900);
         let clean_sec = sanitize_window_bounds(sec, 680, 520, -1920, 0, 1920, 1040);
         assert_eq!(clean_sec, sec);
+    }
+
+    #[test]
+    fn default_window_bounds_scales_for_dpi_and_places_lower_right() {
+        // 4K @ 200% with desktop auto scale 1.12 -> anchored lower-right with 24px margin
+        let b4k = default_window_bounds_for_work_area(
+            FormFactor::Desktop,
+            2.0,
+            1.12,
+            0,
+            0,
+            3840,
+            2100,
+        );
+        assert!(b4k.has_position);
+        assert_eq!(b4k.x + b4k.width as i32, 3840 - 24);
+        assert_eq!(b4k.y + b4k.height as i32, 2100 - 24);
+        assert!(b4k.width >= 1360 && b4k.width <= 3840 - 48);
+        assert!(b4k.height >= 1040 && b4k.height <= 2100 - 48);
+
+        // 1080p @ 100% -> anchored lower-right with 12px margin
+        let b1080 = default_window_bounds_for_work_area(
+            FormFactor::Desktop,
+            1.0,
+            1.0,
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert_eq!(b1080.x + b1080.width as i32, 1920 - 12);
+        assert_eq!(b1080.y + b1080.height as i32, 1040 - 12);
+        assert_eq!(b1080.width, 1340);
+        assert_eq!(b1080.height, 840);
+
+        // 1440p @ 125% -> scales up cleanly and stays inside work area
+        let b1440 = default_window_bounds_for_work_area(
+            FormFactor::Desktop,
+            1.25,
+            1.0,
+            0,
+            0,
+            2560,
+            1392,
+        );
+        assert_eq!(b1440.x + b1440.width as i32, 2560 - 15);
+        assert_eq!(b1440.y + b1440.height as i32, 1392 - 15);
+        assert!(b1440.width > b1080.width);
+        assert!(b1440.height > b1080.height);
+
+        // Tablet @ 150%
+        let btab = default_window_bounds_for_work_area(
+            FormFactor::Tablet,
+            1.5,
+            1.0,
+            0,
+            0,
+            2560,
+            1540,
+        );
+        assert_eq!(btab.x + btab.width as i32, 2560 - 18);
+        assert_eq!(btab.y + btab.height as i32, 1540 - 18);
+
+        // Small 720p @ 100% stays clamped inside work area
+        let b720 = default_window_bounds_for_work_area(
+            FormFactor::Desktop,
+            1.0,
+            1.0,
+            0,
+            0,
+            1280,
+            680,
+        );
+        assert!(b720.x >= 0 && b720.y >= 0);
+        assert!(b720.x + b720.width as i32 <= 1280);
+        assert!(b720.y + b720.height as i32 <= 680);
+
+        // Negative multi-monitor coordinates
+        let bneg = default_window_bounds_for_work_area(
+            FormFactor::Desktop,
+            1.0,
+            1.0,
+            -1920,
+            0,
+            1920,
+            1040,
+        );
+        assert_eq!(bneg.x + bneg.width as i32, -12);
+        assert_eq!(bneg.y + bneg.height as i32, 1040 - 12);
+    }
+
+    #[test]
+    fn resolve_restored_window_bounds_handles_saved_and_size_only() {
+        let exact = WindowBounds::new(100, 120, 1500, 900);
+        let r_exact = resolve_restored_window_bounds(
+            Some(exact),
+            FormFactor::Desktop,
+            1.0,
+            1.0,
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert_eq!(r_exact, exact);
+
+        let wayland_size = WindowBounds::size_only(1200, 760);
+        let r_wl = resolve_restored_window_bounds(
+            Some(wayland_size),
+            FormFactor::Desktop,
+            1.0,
+            1.0,
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert!(!r_wl.has_position);
+        assert_eq!(r_wl.width, 1200);
+        assert_eq!(r_wl.height, 760);
+        assert_eq!(r_wl.x + r_wl.width as i32, 1920 - 12);
+        assert_eq!(r_wl.y + r_wl.height as i32, 1040 - 12);
+
+        let r_none = resolve_restored_window_bounds(
+            None,
+            FormFactor::Desktop,
+            1.0,
+            1.0,
+            0,
+            0,
+            1920,
+            1040,
+        );
+        assert!(r_none.has_position);
+        assert_eq!(r_none.x + r_none.width as i32, 1920 - 12);
+        assert_eq!(r_none.y + r_none.height as i32, 1040 - 12);
+    }
+
+    #[test]
+    fn user_scale_and_density_updates_override_stale_display_override() {
+        let mut cfg = UiGlassConfig::default();
+        let key = "3840x2160@200%";
+        cfg.display_overrides.insert(
+            key.into(),
+            DisplayOverride {
+                ui_scale: 1.40,
+                density: DensityMode::Spacious,
+            },
+        );
+
+        // Changing scale must update stale override while preserving density.
+        cfg.set_user_ui_scale(key, 0.95);
+        let m1 = resolve_display_metrics(&cfg, FormFactor::Desktop, 2.0, (3840, 2160));
+        assert!((m1.ui_scale - 0.95).abs() < 0.001);
+        assert_eq!(m1.density, EffectiveDensity::Spacious);
+
+        // Changing density must update stale override while preserving scale.
+        cfg.set_user_density_mode(key, DensityMode::Compact);
+        let m2 = resolve_display_metrics(&cfg, FormFactor::Desktop, 2.0, (3840, 2160));
+        assert!((m2.ui_scale - 0.95).abs() < 0.001);
+        assert_eq!(m2.density, EffectiveDensity::Compact);
+
+        // Resetting to Auto (0.0) updates override so auto scale takes effect again.
+        cfg.set_user_ui_scale(key, 0.0);
+        let m3 = resolve_display_metrics(&cfg, FormFactor::Desktop, 2.0, (3840, 2160));
+        assert!((m3.ui_scale - 1.12).abs() < 0.001);
+
+        // Round-trip via JSON preserves user choices.
+        let raw = serde_json::to_string(&cfg).unwrap();
+        let back: UiGlassConfig = serde_json::from_str(&raw).unwrap();
+        let m4 = resolve_display_metrics(&back, FormFactor::Desktop, 2.0, (3840, 2160));
+        assert!((m4.ui_scale - 1.12).abs() < 0.001);
+        assert_eq!(m4.density, EffectiveDensity::Compact);
     }
 }

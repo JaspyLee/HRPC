@@ -37,44 +37,55 @@ impl GlassSettingsPanel {
             ctx.form.badge(),
         ));
 
-        let mut scale_val = if ctx.cfg.ui_scale <= 0.01 {
-            ctx.display.ui_scale
-        } else {
-            ctx.cfg.ui_scale
-        };
+        let req_scale = ctx
+            .cfg
+            .display_overrides
+            .get(&ctx.display.display_key)
+            .map(|o| o.ui_scale)
+            .unwrap_or(ctx.cfg.ui_scale);
+        let mut scale_val = ctx.display.ui_scale;
         let sw = ctx.display.slider_width(ui.available_width());
         ui.label(&format!(
             "UI Scale: {:.0}%{}",
             scale_val * 100.0,
-            if ctx.cfg.ui_scale <= 0.01 { " (Auto)" } else { "" }
+            if req_scale <= 0.01 { " (Auto)" } else { "" }
         ));
         if ui
             .add(Slider::new(&mut scale_val, 0.75..=1.60).step(0.05).width(sw))
             .changed()
         {
-            ctx.cfg.ui_scale = scale_val;
+            ctx.cfg.set_user_ui_scale(&ctx.display.display_key, scale_val);
             changed = true;
         }
 
         let den_labels: Vec<&str> = DensityMode::ALL.iter().map(|d| d.label()).collect();
+        let req_density = ctx
+            .cfg
+            .display_overrides
+            .get(&ctx.display.display_key)
+            .map(|o| o.density)
+            .unwrap_or(ctx.cfg.density_mode);
         let mut den_idx = DensityMode::ALL
             .iter()
-            .position(|d| *d == ctx.cfg.density_mode)
+            .position(|d| *d == req_density)
             .unwrap_or(0);
         ui.horizontal_wrap(|ui| {
             ui.label("Pane Density");
             ui.space(6.0);
             let cb_w = ui.available_width().min(220.0).max(120.0);
             if ComboBox::new(&mut den_idx, &den_labels).width(cb_w).show(ui) {
-                ctx.cfg.density_mode = DensityMode::ALL[den_idx];
+                ctx.cfg
+                    .set_user_density_mode(&ctx.display.display_key, DensityMode::ALL[den_idx]);
                 changed = true;
             }
         });
 
         let has_override = ctx.cfg.display_overrides.contains_key(&ctx.display.display_key);
+        let has_saved_bounds =
+            ctx.cfg.window_bounds.is_some() || !ctx.cfg.window_bounds_by_display.is_empty();
         ui.horizontal_wrap(|ui| {
             if ui.button("Auto Scale").clicked() {
-                ctx.cfg.ui_scale = 0.0;
+                ctx.cfg.set_user_ui_scale(&ctx.display.display_key, 0.0);
                 changed = true;
             }
             if ui.prominent_button("Save for This Display").clicked() {
@@ -82,7 +93,7 @@ impl GlassSettingsPanel {
                     ctx.display.display_key.clone(),
                     DisplayOverride {
                         ui_scale: ctx.display.ui_scale,
-                        density: ctx.cfg.density_mode,
+                        density: req_density,
                     },
                 );
                 changed = true;
@@ -93,6 +104,11 @@ impl GlassSettingsPanel {
             }
             if !ctx.cfg.panel_layouts.is_empty() && ui.button("Reset Pane Layouts").clicked() {
                 ctx.cfg.panel_layouts.clear();
+                changed = true;
+            }
+            if has_saved_bounds && ui.button("Reset Window Position").clicked() {
+                ctx.cfg.window_bounds = None;
+                ctx.cfg.window_bounds_by_display.clear();
                 changed = true;
             }
         });

@@ -1,5 +1,5 @@
 use super::{DesktopLensFrame, PlatformCapabilities};
-use crate::config::{sanitize_window_bounds, OsBackdropMode, WindowBounds};
+use crate::config::{resolve_restored_window_bounds, FormFactor, OsBackdropMode, WindowBounds};
 use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rust_glass::winit::window::Window;
 use rust_glass::Waker;
@@ -61,26 +61,33 @@ impl PlatformHost {
         }
     }
 
-    pub fn restore_window_bounds(&self, window: &Window, saved: Option<WindowBounds>) {
-        if let Some(b) = saved.filter(|b| b.width >= 320 && b.height >= 240) {
-            let scale = window.scale_factor().max(1.0);
-            let min_w = (680.0 * scale).round() as u32;
-            let min_h = (520.0 * scale).round() as u32;
-            let clean = if let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) {
-                let (msz, mpos) = (m.size(), m.position());
-                sanitize_window_bounds(b, min_w, min_h, mpos.x, mpos.y, msz.width as i32, msz.height as i32)
-            } else {
-                b
-            };
-            let _ = window.request_inner_size(rust_glass::winit::dpi::PhysicalSize::new(
-                clean.width,
-                clean.height,
-            ));
-            window.set_outer_position(rust_glass::winit::dpi::PhysicalPosition::new(
-                clean.x,
-                clean.y,
-            ));
-        }
+    pub fn restore_window_bounds(
+        &self,
+        window: &Window,
+        saved: Option<WindowBounds>,
+        form: FormFactor,
+        ui_scale: f32,
+    ) -> Option<WindowBounds> {
+        let m = window.current_monitor().or_else(|| window.primary_monitor())?;
+        let scale = window.scale_factor().max(1.0) as f32;
+        let (msz, mpos) = (m.size(), m.position());
+        let menu_reserve = (28.0 * scale).round() as i32;
+        let dock_reserve = (72.0 * scale).round() as i32;
+        let work_y = mpos.y + menu_reserve;
+        let work_w = (msz.width as i32).max(400);
+        let work_h = (msz.height as i32 - menu_reserve - dock_reserve).max(320);
+        let clean = resolve_restored_window_bounds(
+            saved, form, scale, ui_scale, mpos.x, work_y, work_w, work_h,
+        );
+        let _ = window.request_inner_size(rust_glass::winit::dpi::PhysicalSize::new(
+            clean.width,
+            clean.height,
+        ));
+        window.set_outer_position(rust_glass::winit::dpi::PhysicalPosition::new(
+            clean.x,
+            clean.y,
+        ));
+        Some(clean)
     }
 
     pub fn current_window_bounds(&self) -> Option<WindowBounds> {
