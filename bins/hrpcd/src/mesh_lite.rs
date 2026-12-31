@@ -786,13 +786,14 @@ RULES:\n\
         let resp = st
             .proxy_client
             .post(&chat_url)
-            .timeout(std::time::Duration::from_secs(45))
+            .timeout(std::time::Duration::from_secs(60))
             .json(&json!({
                 "model": llm.model,
                 "messages": messages,
-                "max_tokens": 220,
+                "max_tokens": 1024,
                 "temperature": 0.2,
-                "stream": false
+                "stream": false,
+                "chat_template_kwargs": { "enable_thinking": false }
             }))
             .send()
             .await
