@@ -74,7 +74,7 @@ impl PanelRegistry {
                 Box::new(peripherals::PeripheralsPanel::default()),
                 Box::new(ai::AiPanel::default()),
                 Box::new(lmrunner::LmRunnerPanel::default()),
-                Box::new(fleet::FleetPanel),
+                Box::new(fleet::FleetPanel::default()),
                 Box::new(glass::GlassSettingsPanel),
             ],
         }

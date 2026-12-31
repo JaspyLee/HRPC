@@ -8,6 +8,7 @@ members = [
     "crates/hrpc-web",
     "modules/hrpc-mod-power",
     "modules/hrpc-mod-energy",
+    "modules/hrpc-mod-lora-mesh",
     "modules/hrpc-mod-update",
     "modules/hrpc-mod-x3d-hw",
     "modules/hrpc-mod-ally-hw",
@@ -91,6 +92,7 @@ hrpc-mesh = { path = "crates/hrpc-mesh" }
 hrpc-web = { path = "crates/hrpc-web" }
 hrpc-mod-power = { path = "modules/hrpc-mod-power" }
 hrpc-mod-energy = { path = "modules/hrpc-mod-energy" }
+hrpc-mod-lora-mesh = { path = "modules/hrpc-mod-lora-mesh" }
 hrpc-mod-update = { path = "modules/hrpc-mod-update" }
 hrpc-mod-x3d-hw = { path = "modules/hrpc-mod-x3d-hw" }
 hrpc-mod-ally-hw = { path = "modules/hrpc-mod-ally-hw" }

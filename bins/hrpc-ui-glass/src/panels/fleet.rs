@@ -8,7 +8,10 @@ const EXT_COLOR: Color = Color::hex(0xA78BFA);
 const CIRCUIT_15A_CONTINUOUS_W: f32 = 1440.0;
 const BLUETTI_ELITE_300_USABLE_WH: f32 = 2652.7;
 
-pub struct FleetPanel;
+#[derive(Default)]
+pub struct FleetPanel {
+    mesh_draft_msg: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct NodePowerSample {
@@ -348,6 +351,273 @@ fn collect_energy_hosts(snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
     ext.sort_by(|a, b| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()));
     out.extend(ext);
     out
+}
+
+#[derive(Debug, Clone)]
+pub struct FleetLoraStatus {
+    pub host_name: String,
+    pub is_external: bool,
+    pub provider: String,
+    pub transport: String,
+    pub endpoint: String,
+    pub connected: bool,
+    pub tx_enabled: bool,
+    pub antenna_confirmed: bool,
+    pub my_node_id: Option<String>,
+    pub neighbor_count: usize,
+    pub channel_util_pct: Option<f32>,
+    pub air_util_tx_pct: Option<f32>,
+    pub packets_rx: u64,
+    pub packets_tx: u64,
+    pub last_error: Option<String>,
+}
+
+fn parse_lora_status(host_name: String, is_external: bool, val: &Value) -> FleetLoraStatus {
+    FleetLoraStatus {
+        host_name,
+        is_external,
+        provider: val
+            .get("provider")
+            .and_then(|v| v.as_str())
+            .unwrap_or("meshtastic")
+            .to_string(),
+        transport: val
+            .get("transport")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—")
+            .to_string(),
+        endpoint: val
+            .get("endpoint")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—")
+            .to_string(),
+        connected: val
+            .get("connected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        tx_enabled: val
+            .get("tx_enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        antenna_confirmed: val
+            .get("antenna_confirmed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        my_node_id: val
+            .get("my_node_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        neighbor_count: val
+            .get("neighbor_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize,
+        channel_util_pct: val
+            .get("channel_utilization_pct")
+            .and_then(|v| v.as_f64())
+            .map(|f| f as f32),
+        air_util_tx_pct: val
+            .get("air_util_tx_pct")
+            .and_then(|v| v.as_f64())
+            .map(|f| f as f32),
+        packets_rx: val.get("packets_rx").and_then(|v| v.as_u64()).unwrap_or(0),
+        packets_tx: val.get("packets_tx").and_then(|v| v.as_u64()).unwrap_or(0),
+        last_error: val
+            .get("last_error")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+    }
+}
+
+fn collect_lora_hosts(snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
+    let mut out = Vec::new();
+    if snap.module_enabled("lora_mesh") {
+        out.push((None, snap.node_display_name()));
+    }
+    let current_node_id = snap.manifest.as_ref().map(|m| m.node_id.as_str());
+    let mut ext = Vec::new();
+    for p in &snap.peers {
+        if !p.online {
+            continue;
+        }
+        if let (Some(pid), Some(cur)) = (p.node_id.as_deref(), current_node_id)
+            && pid == cur
+        {
+            continue;
+        }
+        if !snap.is_local()
+            && (p.name.eq_ignore_ascii_case(&snap.target)
+                || p.address == snap.target
+                || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(&snap.target)))
+        {
+            continue;
+        }
+        let has_lora = p.modules.iter().any(|m| m.id == "lora_mesh" && m.enabled)
+            || (p.modules.is_empty()
+                && p.capabilities
+                    .iter()
+                    .any(|c| c == "lora_mesh" || c == "meshtastic"));
+        if has_lora {
+            ext.push((Some(p.name.clone()), p.name.clone()));
+        }
+    }
+    ext.sort_by(|a, b| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()));
+    out.extend(ext);
+    out
+}
+
+impl FleetPanel {
+    fn render_fleet_lora_mesh_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let hosts = collect_lora_hosts(ctx.snap);
+        ui.horizontal_wrap(|ui| {
+            ui.heading("LoRa Mesh & Station G3");
+            ui.space(6.0);
+            badge_pill(
+                ui,
+                &format!("{} radio(s)", hosts.len()),
+                Color::hex(0x38BDF8),
+            );
+        });
+
+        for (target_node, host_name) in hosts {
+            let is_ext = target_node.is_some();
+            let Some(val) = ctx.snap.rpc_for(target_node.as_deref(), "lora_mesh.status") else {
+                ui.horizontal_wrap(|ui| {
+                    if is_ext {
+                        badge_pill(ui, &format!("Ext. · {host_name}"), EXT_COLOR);
+                    } else {
+                        badge_pill(ui, &format!("Local · {host_name}"), Color::hex(0x34D399));
+                    }
+                    ui.space(6.0);
+                    ui.caption("Awaiting lora_mesh.status…");
+                });
+                continue;
+            };
+            let s = parse_lora_status(host_name, is_ext, val);
+            ui.horizontal_wrap(|ui| {
+                if s.is_external {
+                    badge_pill(ui, &format!("Ext. · {}", s.host_name), EXT_COLOR);
+                } else {
+                    badge_pill(ui, &format!("Local · {}", s.host_name), Color::hex(0x34D399));
+                }
+                ui.space(4.0);
+                badge_pill(
+                    ui,
+                    if s.connected { "Connected" } else { "Offline" },
+                    if s.connected {
+                        Color::hex(0x34D399)
+                    } else {
+                        Color::hex(0xFBBF24)
+                    },
+                );
+                ui.space(4.0);
+                badge_pill(
+                    ui,
+                    if s.tx_enabled {
+                        "TX Armed"
+                    } else {
+                        "RX Only"
+                    },
+                    if s.tx_enabled {
+                        Color::hex(0x38BDF8)
+                    } else {
+                        Color::hex(0xFBBF24)
+                    },
+                );
+                if let Some(ref id) = s.my_node_id {
+                    ui.space(4.0);
+                    badge_pill(ui, id, ui.ctx.theme.accent);
+                }
+            });
+            let cu = s
+                .channel_util_pct
+                .map(|v| format!("{v:.1}%"))
+                .unwrap_or_else(|| "—".into());
+            let txu = s
+                .air_util_tx_pct
+                .map(|v| format!("{v:.1}%"))
+                .unwrap_or_else(|| "—".into());
+            ui.caption(&format!(
+                "{} • {} ({}) • Nodes: {} • Ch Util: {cu} • Air TX: {txu} • RX/TX: {}/{}",
+                s.provider, s.transport, s.endpoint, s.neighbor_count, s.packets_rx, s.packets_tx
+            ));
+            if let Some(ref err) = s.last_error
+                && !err.is_empty()
+            {
+                ui.caption(&format!("Radio note: {err}"));
+            }
+
+            if let Some(nodes_val) = ctx.snap.rpc_for(target_node.as_deref(), "lora_mesh.nodes")
+                && let Some(arr) = nodes_val.get("nodes").and_then(|v| v.as_array())
+                && !arr.is_empty()
+            {
+                ui.separator();
+                for n in arr.iter().take(6) {
+                    let name = n
+                        .get("long_name")
+                        .and_then(|v| v.as_str())
+                        .filter(|x| !x.is_empty())
+                        .or_else(|| n.get("id_hex").and_then(|v| v.as_str()))
+                        .unwrap_or("node");
+                    let snr = n
+                        .get("snr")
+                        .and_then(|v| v.as_f64())
+                        .map(|x| format!("SNR {x:.1} dB"))
+                        .unwrap_or_else(|| "SNR —".into());
+                    let hops = n
+                        .get("hops_away")
+                        .and_then(|v| v.as_u64())
+                        .map(|h| format!("{h} hop"))
+                        .unwrap_or_else(|| "direct".into());
+                    let bat = n
+                        .pointer("/device_metrics/battery_level")
+                        .and_then(|v| v.as_u64())
+                        .map(|b| if b > 100 { "PWR".into() } else { format!("{b}%") })
+                        .unwrap_or_else(|| "—".into());
+                    ui.caption(&format!("• {name}  —  {snr}  •  {hops}  •  {bat}"));
+                }
+            }
+
+            if let Some(msg_val) = ctx.snap.rpc_for(target_node.as_deref(), "lora_mesh.messages")
+                && let Some(arr) = msg_val.get("messages").and_then(|v| v.as_array())
+                && !arr.is_empty()
+            {
+                ui.separator();
+                for m in arr.iter().rev().take(4).rev() {
+                    let who = m
+                        .get("from_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("node");
+                    let txt = m.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    ui.caption(&format!("{who}: {txt}"));
+                }
+            }
+
+            ui.horizontal_wrap(|ui| {
+                let tw = ctx.display.input_width(ui.available_width(), 0.65);
+                ui.add(
+                    TextEdit::new(&mut self.mesh_draft_msg)
+                        .hint("Broadcast text over LoRa mesh…")
+                        .width(tw),
+                );
+                let send_btn = if s.antenna_confirmed && !self.mesh_draft_msg.trim().is_empty() {
+                    ui.prominent_button("Send")
+                } else {
+                    ui.button("Send")
+                };
+                if send_btn.clicked() && !self.mesh_draft_msg.trim().is_empty() {
+                    let text = self.mesh_draft_msg.trim().to_string();
+                    self.mesh_draft_msg.clear();
+                    ctx.client.call_rpc_on(
+                        target_node.clone(),
+                        "lora_mesh.send_text",
+                        serde_json::json!({ "text": text }),
+                        Some("Sent LoRa mesh message".into()),
+                        true,
+                    );
+                }
+            });
+        }
+    }
 }
 
 impl FleetPanel {
@@ -915,6 +1185,11 @@ impl GlassPanel for FleetPanel {
         if snap.module_enabled("energy") {
             out.push("energy.status");
         }
+        if snap.module_enabled("lora_mesh") {
+            out.push("lora_mesh.status");
+            out.push("lora_mesh.nodes");
+            out.push("lora_mesh.messages");
+        }
         if snap.module_enabled("update") {
             out.push("update.status");
         }
@@ -931,15 +1206,30 @@ impl GlassPanel for FleetPanel {
                 out.push((target, "energy.status".to_string()));
             }
         }
+        for (target, _) in collect_lora_hosts(snap) {
+            if target.is_some() {
+                out.push((target.clone(), "lora_mesh.status".to_string()));
+                out.push((target.clone(), "lora_mesh.nodes".to_string()));
+                out.push((target, "lora_mesh.messages".to_string()));
+            }
+        }
         out
     }
 
     fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         let has_energy = !collect_energy_hosts(ctx.snap).is_empty();
+        let has_lora = !collect_lora_hosts(ctx.snap).is_empty();
         let mut specs = Vec::new();
         if has_energy {
             specs.push(TileSpec {
                 id: "fleet_energy",
+                default_width_frac: 1.0,
+                min_width_pt: 360.0,
+            });
+        }
+        if has_lora {
+            specs.push(TileSpec {
+                id: "fleet_lora_mesh",
                 default_width_frac: 1.0,
                 min_width_pt: 360.0,
             });
@@ -968,6 +1258,7 @@ impl GlassPanel for FleetPanel {
         });
         render_modular_grid(ui, ctx, "fleet", &specs, |ui, ctx, id| match id {
             "fleet_energy" => self.render_fleet_energy_card(ui, ctx),
+            "fleet_lora_mesh" => self.render_fleet_lora_mesh_card(ui, ctx),
             "fleet_power" => self.render_fleet_power_card(ui, ctx),
             "fleet_updates" => self.render_fleet_updates_card(ui, ctx),
             "slots" => self.render_slots_card(ui, ctx),
@@ -1050,6 +1341,34 @@ pub fn summarize_fleet_versions(snap: &UiSnapshot) -> Vec<FleetVersionEntry> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parse_lora_status_extracts_station_g3_telemetry_and_safety_state() {
+        let val = json!({
+            "provider": "bq_station_g3",
+            "transport": "serial",
+            "endpoint": "serial:///dev/ttyACM0",
+            "connected": true,
+            "tx_enabled": false,
+            "antenna_confirmed": false,
+            "my_node_id": "!a1b2c3d4",
+            "neighbor_count": 4,
+            "channel_utilization_pct": 6.2,
+            "air_util_tx_pct": 1.1,
+            "packets_rx": 18,
+            "packets_tx": 2
+        });
+        let s = parse_lora_status("hrpc-rpi".into(), true, &val);
+        assert!(s.is_external);
+        assert!(s.connected);
+        assert!(!s.tx_enabled);
+        assert!(!s.antenna_confirmed);
+        assert_eq!(s.provider, "bq_station_g3");
+        assert_eq!(s.my_node_id.as_deref(), Some("!a1b2c3d4"));
+        assert_eq!(s.neighbor_count, 4);
+        assert!((s.channel_util_pct.unwrap() - 6.2).abs() < 0.01);
+        assert_eq!(s.packets_rx, 18);
+    }
 
     #[test]
     fn summarize_fleet_versions_lists_local_and_online_peers_with_badges() {

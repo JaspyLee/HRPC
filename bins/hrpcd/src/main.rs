@@ -25,6 +25,8 @@ use hrpc_mesh::PeerTable;
 use hrpc_mod_ai::AiModule;
 #[cfg(feature = "energy")]
 use hrpc_mod_energy::EnergyModule;
+#[cfg(feature = "lora-mesh")]
+use hrpc_mod_lora_mesh::LoraMeshModule;
 #[cfg(feature = "lmrunner")]
 use hrpc_mod_lmrunner::LmRunnerModule;
 #[cfg(feature = "update")]
@@ -412,6 +414,13 @@ async fn main() {
     } else {
         None
     };
+
+    // Register optional LoRa Mesh / B&Q Station G3 (Meshtastic) bridge when configured.
+    #[cfg(feature = "lora-mesh")]
+    if cfg.module_table("lora_mesh").is_some() {
+        let lora_mod = LoraMeshModule::from_config(&cfg);
+        modules.register(lora_mod, cfg.default_module_enabled("lora_mesh", true));
+    }
 
     // Register fleet version gossip & quorum-gated dual-slot updater (defaults to safe `notify` mode).
     #[cfg(feature = "update")]

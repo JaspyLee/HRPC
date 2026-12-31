@@ -1790,6 +1790,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpc-mod-lora-mesh"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "chrono",
+ "hrpc-core",
+ "hrpc-hal",
+ "hrpc-proto",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "hrpc-mod-macos-hw"
 version = "0.1.0"
 dependencies = [
@@ -1951,6 +1966,7 @@ dependencies = [
  "hrpc-mod-energy",
  "hrpc-mod-library",
  "hrpc-mod-lmrunner",
+ "hrpc-mod-lora-mesh",
  "hrpc-mod-macos-hw",
  "hrpc-mod-power",
  "hrpc-mod-rpi-ext",
