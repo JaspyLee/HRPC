@@ -67,6 +67,7 @@ pub fn parse_tailscale_peers(raw_json: &str) -> Vec<PeerInfo> {
             port: DEFAULT_EDGE_PORT,
             rtt_ms: None,
             capabilities: Vec::new(),
+            modules: Vec::new(),
             last_seen_epoch_s: if online { Some(epoch_now()) } else { None },
         });
     }
@@ -122,6 +123,7 @@ pub fn merge_static_peers(candidates: &mut Vec<PeerInfo>, static_peers: &[Static
                 port: sp.port,
                 rtt_ms: None,
                 capabilities: Vec::new(),
+                modules: Vec::new(),
                 last_seen_epoch_s: None,
             };
             for alias in &sp.aliases {
@@ -173,10 +175,11 @@ pub fn spawn_discovery_loop(
                         peer.last_seen_epoch_s = Some(epoch_now());
                         peer.capabilities = manifest
                             .modules
-                            .into_iter()
+                            .iter()
                             .filter(|m| m.enabled)
-                            .flat_map(|m| m.capabilities)
+                            .flat_map(|m| m.capabilities.iter().cloned())
                             .collect();
+                        peer.modules = manifest.modules;
                     }
                 }
             }
@@ -328,6 +331,7 @@ mod tests {
             port: DEFAULT_EDGE_PORT,
             rtt_ms: Some(2),
             capabilities: Vec::new(),
+            modules: Vec::new(),
             last_seen_epoch_s: None,
         }];
         merge_static_peers(

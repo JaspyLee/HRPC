@@ -216,6 +216,8 @@ pub struct PeerInfo {
     #[serde(default)]
     pub capabilities: Vec<String>,
     #[serde(default)]
+    pub modules: Vec<ModuleStatus>,
+    #[serde(default)]
     pub last_seen_epoch_s: Option<u64>,
 }
 
@@ -336,6 +338,7 @@ mod tests {
         }"#;
         let peer: PeerInfo = serde_json::from_str(legacy).unwrap();
         assert!(peer.aliases.is_empty());
+        assert!(peer.modules.is_empty());
         assert_eq!(peer.name, "jaspers-pc");
     }
 }

@@ -95,14 +95,17 @@ pub enum UiAction {
         refresh_after: bool,
     },
     CustomRpc {
+        target_node: Option<String>,
         method: String,
         params: Value,
     },
     ToggleModule {
+        target_node: Option<String>,
         id: String,
         enabled: bool,
     },
     RestartModule {
+        target_node: Option<String>,
         id: String,
     },
     EdgePost {
@@ -269,23 +272,48 @@ impl ClientHandle {
                                 }
                             }
                         }
-                        UiAction::CustomRpc { method, params } => {
-                            let target = snap_act.lock().target.clone();
-                            let out = match call_rpc(&client, &base_act, &target, &method, params) {
+                        UiAction::CustomRpc {
+                            target_node,
+                            method,
+                            params,
+                        } => {
+                            let (_node_base, eff_target, is_remote) = {
+                                let s = snap_act.lock();
+                                resolve_target_endpoint(&base_act, &s, target_node.as_deref())
+                            };
+                            let out = match call_rpc(&client, &base_act, &eff_target, &method, params) {
                                 Ok(val) => {
                                     serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string())
                                 }
                                 Err(e) => format!("Error: {e}"),
                             };
-                            snap_act.lock().custom_rpc_result = Some((method, out));
+                            let label = if is_remote {
+                                format!("{eff_target} :: {method}")
+                            } else {
+                                method
+                            };
+                            snap_act.lock().custom_rpc_result = Some((label, out));
                             should_refresh = true;
                         }
-                        UiAction::ToggleModule { id, enabled } => {
-                            let url = format!("{base_act}/hrpc/v1/modules/{id}/toggle");
+                        UiAction::ToggleModule {
+                            target_node,
+                            id,
+                            enabled,
+                        } => {
+                            let (node_base, eff_target, is_remote) = {
+                                let s = snap_act.lock();
+                                resolve_target_endpoint(&base_act, &s, target_node.as_deref())
+                            };
+                            let url = format!("{node_base}/hrpc/v1/modules/{id}/toggle");
                             match client.post(&url).json(&json!({ "enabled": enabled })).send() {
                                 Ok(r) if r.status().is_success() => {
                                     let state_s = if enabled { "enabled" } else { "disabled" };
-                                    let _ = toast_tx.send(format!("Module '{id}' {state_s}"));
+                                    if is_remote {
+                                        refresh_peer_manifest(&client, &node_base, &eff_target, &snap_act);
+                                        let _ = toast_tx.send(format!("Module '{id}' {state_s} on {eff_target}"));
+                                    } else {
+                                        let _ = toast_tx.send(format!("Module '{id}' {state_s}"));
+                                    }
                                     should_refresh = true;
                                 }
                                 Ok(r) => {
@@ -296,15 +324,24 @@ impl ClientHandle {
                                 }
                             }
                         }
-                        UiAction::RestartModule { id } => {
-                            let url = format!("{base_act}/hrpc/v1/modules/{id}/toggle");
+                        UiAction::RestartModule { target_node, id } => {
+                            let (node_base, eff_target, is_remote) = {
+                                let s = snap_act.lock();
+                                resolve_target_endpoint(&base_act, &s, target_node.as_deref())
+                            };
+                            let url = format!("{node_base}/hrpc/v1/modules/{id}/toggle");
                             match client
                                 .post(&url)
                                 .json(&json!({ "action": "restart" }))
                                 .send()
                             {
                                 Ok(r) if r.status().is_success() => {
-                                    let _ = toast_tx.send(format!("Module '{id}' restarted"));
+                                    if is_remote {
+                                        refresh_peer_manifest(&client, &node_base, &eff_target, &snap_act);
+                                        let _ = toast_tx.send(format!("Module '{id}' restarted on {eff_target}"));
+                                    } else {
+                                        let _ = toast_tx.send(format!("Module '{id}' restarted"));
+                                    }
                                     should_refresh = true;
                                 }
                                 Ok(r) => {
@@ -405,23 +442,48 @@ impl ClientHandle {
     }
 
     pub fn custom_rpc(&self, method: impl Into<String>, params: Value) {
+        self.custom_rpc_on(None, method, params);
+    }
+
+    pub fn custom_rpc_on(
+        &self,
+        target_node: Option<String>,
+        method: impl Into<String>,
+        params: Value,
+    ) {
         let _ = self.tx.try_send(UiAction::CustomRpc {
+            target_node,
             method: method.into(),
             params,
         });
     }
 
     pub fn toggle_module(&self, id: impl Into<String>, enabled: bool) {
+        self.toggle_module_on(None, id, enabled);
+    }
+
+    pub fn toggle_module_on(
+        &self,
+        target_node: Option<String>,
+        id: impl Into<String>,
+        enabled: bool,
+    ) {
         let _ = self.tx.try_send(UiAction::ToggleModule {
+            target_node,
             id: id.into(),
             enabled,
         });
     }
 
     pub fn restart_module(&self, id: impl Into<String>) {
-        let _ = self
-            .tx
-            .try_send(UiAction::RestartModule { id: id.into() });
+        self.restart_module_on(None, id);
+    }
+
+    pub fn restart_module_on(&self, target_node: Option<String>, id: impl Into<String>) {
+        let _ = self.tx.try_send(UiAction::RestartModule {
+            target_node,
+            id: id.into(),
+        });
     }
 
     pub fn edge_post(&self, path: impl Into<String>, label: impl Into<String>) {
@@ -451,6 +513,53 @@ impl ClientHandle {
             stop: Arc::new(AtomicBool::new(false)),
         };
         (handle, rx)
+    }
+}
+
+fn resolve_target_endpoint(
+    base: &str,
+    snap: &UiSnapshot,
+    target_node: Option<&str>,
+) -> (String, String, bool) {
+    let eff = target_node.unwrap_or(snap.target.as_str()).trim();
+    if eff.is_empty() || eff.eq_ignore_ascii_case("local") {
+        return (base.to_string(), "local".to_string(), false);
+    }
+    if let Some(p) = snap.peers.iter().find(|p| {
+        p.name.eq_ignore_ascii_case(eff)
+            || p.address == eff
+            || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(eff))
+    }) {
+        let port = if p.port == 0 { 7472 } else { p.port };
+        return (format!("http://{}:{port}", p.address), p.name.clone(), true);
+    }
+    (base.to_string(), eff.to_string(), false)
+}
+
+fn refresh_peer_manifest(
+    client: &reqwest::blocking::Client,
+    node_base: &str,
+    peer_name: &str,
+    shared: &Arc<Mutex<UiSnapshot>>,
+) {
+    if let Ok(resp) = client.get(format!("{node_base}/hrpc/v1/manifest")).send()
+        && resp.status().is_success()
+        && let Ok(manifest) = resp.json::<NodeManifest>()
+    {
+        let caps: Vec<String> = manifest
+            .modules
+            .iter()
+            .filter(|m| m.enabled)
+            .flat_map(|m| m.capabilities.iter().cloned())
+            .collect();
+        let mut s = shared.lock();
+        if let Some(p) = s.peers.iter_mut().find(|p| {
+            p.name.eq_ignore_ascii_case(peer_name)
+                || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(peer_name))
+        }) {
+            p.capabilities = caps;
+            p.modules = manifest.modules;
+        }
     }
 }
 

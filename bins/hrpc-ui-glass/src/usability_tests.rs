@@ -201,6 +201,7 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
             port: 7472,
             rtt_ms: Some(12),
             capabilities: vec!["ai".into(), "library_host".into()],
+            modules: Vec::new(),
             last_seen_epoch_s: None,
         },
         PeerInfo {
@@ -214,6 +215,13 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
             port: 7472,
             rtt_ms: Some(18),
             capabilities: vec!["lmrunner".into()],
+            modules: vec![sample_module(
+                "lmrunner",
+                "LM-Runner / Local LLM",
+                "AI / LLM",
+                &["lmrunner", "openai_compat"],
+                true,
+            )],
             last_seen_epoch_s: None,
         },
         PeerInfo {
@@ -227,6 +235,7 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
             port: 7472,
             rtt_ms: Some(21),
             capabilities: vec!["save_sync".into()],
+            modules: Vec::new(),
             last_seen_epoch_s: None,
         },
     ];

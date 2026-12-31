@@ -1092,6 +1092,7 @@ mod tests {
             port: 7472,
             rtt_ms: Some(3),
             capabilities: caps.iter().map(|s| s.to_string()).collect(),
+            modules: Vec::new(),
             last_seen_epoch_s: None,
         }
     }

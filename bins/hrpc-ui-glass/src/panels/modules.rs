@@ -1,16 +1,26 @@
 use super::{badge_pill, GlassPanel, PanelContext};
 use crate::client::UiSnapshot;
 use crate::config::FormFactor;
-use hrpc_proto::{ModuleState, ModuleStatus};
+use hrpc_proto::{ModuleState, ModuleStatus, PeerInfo};
 use rust_glass::prelude::*;
 use serde_json::Value;
 
+const EXT_COLOR: Color = Color::hex(0xA78BFA);
+
 #[derive(Default)]
 pub struct ModulesPanel {
-    selected_id: Option<String>,
+    selected_key: Option<String>,
     show_rpc_inspector: bool,
     inspector_method: String,
     inspector_params: String,
+}
+
+#[derive(Debug, Clone)]
+struct ModuleListEntry {
+    key: String,
+    external_host: Option<String>,
+    external_os: Option<String>,
+    status: ModuleStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,13 +30,69 @@ struct ModuleOverview {
     surface_hint: &'static str,
 }
 
-fn resolve_selected_module_id(mods: &[ModuleStatus], current: Option<&str>) -> Option<String> {
+fn peer_matches_target(peer: &PeerInfo, target: &str) -> bool {
+    let t = target.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("local") {
+        return false;
+    }
+    peer.name.eq_ignore_ascii_case(t)
+        || peer.address == t
+        || peer.aliases.iter().any(|a| a.eq_ignore_ascii_case(t))
+}
+
+fn collect_module_entries(snap: &UiSnapshot) -> Vec<ModuleListEntry> {
+    let mut entries = Vec::new();
+    for m in snap.active_modules() {
+        entries.push(ModuleListEntry {
+            key: format!("local::{}", m.id),
+            external_host: None,
+            external_os: None,
+            status: m.clone(),
+        });
+    }
+
+    let current_node_id = snap.manifest.as_ref().map(|m| m.node_id.as_str());
+    let mut peers: Vec<&PeerInfo> = snap
+        .peers
+        .iter()
+        .filter(|p| {
+            if !p.online || p.modules.is_empty() {
+                return false;
+            }
+            if let (Some(pid), Some(cur)) = (p.node_id.as_deref(), current_node_id)
+                && pid == cur
+            {
+                return false;
+            }
+            if !snap.is_local() && peer_matches_target(p, &snap.target) {
+                return false;
+            }
+            true
+        })
+        .collect();
+    peers.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+
+    for p in peers {
+        for m in &p.modules {
+            entries.push(ModuleListEntry {
+                key: format!("ext::{}::{}", p.name, m.id),
+                external_host: Some(p.name.clone()),
+                external_os: Some(p.os.clone()),
+                status: m.clone(),
+            });
+        }
+    }
+
+    entries
+}
+
+fn resolve_selected_key(entries: &[ModuleListEntry], current: Option<&str>) -> Option<String> {
     if let Some(cur) = current
-        && mods.iter().any(|m| m.id == cur)
+        && entries.iter().any(|e| e.key == cur)
     {
         return Some(cur.to_string());
     }
-    mods.first().map(|m| m.id.clone())
+    entries.first().map(|e| e.key.clone())
 }
 
 fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> ModuleOverview {
@@ -148,19 +214,21 @@ impl ModulesPanel {
         &mut self,
         ui: &mut Ui,
         idx: usize,
-        m: &ModuleStatus,
+        entry: &ModuleListEntry,
         selected: bool,
         row_h: f32,
     ) {
+        let m = &entry.status;
         let row_w = ui.available_width().max(160.0);
         let r = ui.allocate(vec2(row_w, row_h));
-        let resp = ui.interact(Id::new(("mod_row", m.id.as_str())), r, Sense::Click);
+        let resp = ui.interact(Id::new(("mod_row", entry.key.as_str())), r, Sense::Click);
 
         let dark = ui.ctx.theme.dark;
         let accent = ui.ctx.theme.accent;
         let (short_lbl, _, dot_col) = state_visuals(m.state);
 
         let idx_style = TextStyle::new(ui.ctx.theme.caption_size).weight(Weight::Medium);
+        let ext_style = TextStyle::new((ui.ctx.theme.caption_size - 0.5).max(9.5)).weight(Weight::Semibold);
         let name_style = TextStyle::new(ui.ctx.theme.body_size).weight(if selected {
             Weight::Semibold
         } else {
@@ -171,15 +239,28 @@ impl ModulesPanel {
         let idx_str = format!("{:02}", idx + 1);
         let idx_layout = ui.layout_text(&idx_str, &idx_style);
         let status_layout = ui.layout_text(short_lbl, &status_style);
+        let ext_layout = entry
+            .external_host
+            .as_ref()
+            .map(|_| ui.layout_text("Ext.", &ext_style));
 
         let pad_x = 12.0;
         let dot_sz = 8.0;
         let status_group_w = dot_sz + 6.0 + status_layout.size.x;
-        let left_group_w = idx_layout.size.x + 10.0;
+        let ext_pill_pad_x = 5.0;
+        let ext_group_w = ext_layout
+            .as_ref()
+            .map(|l| l.size.x + ext_pill_pad_x * 2.0 + 7.0)
+            .unwrap_or(0.0);
+        let left_group_w = idx_layout.size.x + 10.0 + ext_group_w;
         let name_max_w = (r.width() - pad_x * 2.0 - left_group_w - status_group_w - 10.0).max(40.0);
         let approx_char_w = (ui.ctx.theme.body_size * 0.54).max(5.5);
         let max_chars = (name_max_w / approx_char_w).floor() as usize;
-        let display_name = truncate_to_width(&m.name, max_chars.max(6));
+        let raw_name = match entry.external_host {
+            Some(ref host) => format!("{} · {host}", m.name),
+            None => m.name.clone(),
+        };
+        let display_name = truncate_to_width(&raw_name, max_chars.max(6));
         let name_layout = ui.layout_text(&display_name, &name_style);
 
         let text_primary = if dark {
@@ -193,17 +274,22 @@ impl ModulesPanel {
             Color::gray(0.35).alpha(0.75)
         };
         let corner = Corner::Radius(10.0);
+        let hl_color = if entry.external_host.is_some() {
+            EXT_COLOR
+        } else {
+            accent
+        };
 
         {
             let mut p = ui.painter();
             if selected {
-                p.fill(r, corner, accent.alpha(if dark { 0.20 } else { 0.14 }));
-                p.stroke(r, corner, 1.0, accent.alpha(0.55));
+                p.fill(r, corner, hl_color.alpha(if dark { 0.20 } else { 0.14 }));
+                p.stroke(r, corner, 1.0, hl_color.alpha(0.55));
                 let bar = Rect {
                     min: vec2(r.min.x + 3.0, r.min.y + 8.0),
                     max: vec2(r.min.x + 6.0, r.max.y - 8.0),
                 };
-                p.fill(bar, Corner::Capsule, accent);
+                p.fill(bar, Corner::Capsule, hl_color);
             } else if resp.hovered {
                 p.fill(
                     r,
@@ -230,6 +316,23 @@ impl ModulesPanel {
             let idx_pos = vec2(r.min.x + pad_x, cy - idx_layout.size.y * 0.5);
             p.text(idx_pos, &idx_layout, text_muted);
 
+            if let Some(ref ext_l) = ext_layout {
+                let pill_w = ext_l.size.x + ext_pill_pad_x * 2.0;
+                let pill_h = ext_l.size.y + 4.0;
+                let pill_x = r.min.x + pad_x + idx_layout.size.x + 10.0;
+                let pill_rect = Rect {
+                    min: vec2(pill_x, cy - pill_h * 0.5),
+                    max: vec2(pill_x + pill_w, cy + pill_h * 0.5),
+                };
+                p.fill(pill_rect, Corner::Capsule, EXT_COLOR.alpha(0.20));
+                p.stroke(pill_rect, Corner::Capsule, 1.0, EXT_COLOR.alpha(0.60));
+                p.text(
+                    vec2(pill_x + ext_pill_pad_x, cy - ext_l.size.y * 0.5),
+                    ext_l,
+                    EXT_COLOR,
+                );
+            }
+
             let name_pos = vec2(r.min.x + pad_x + left_group_w, cy - name_layout.size.y * 0.5);
             p.text(name_pos, &name_layout, text_primary);
 
@@ -247,7 +350,7 @@ impl ModulesPanel {
         }
 
         if resp.clicked() {
-            self.selected_id = Some(m.id.clone());
+            self.selected_key = Some(entry.key.clone());
         }
     }
 
@@ -255,28 +358,37 @@ impl ModulesPanel {
         &mut self,
         ui: &mut Ui,
         ctx: &mut PanelContext<'_>,
-        mods: &[ModuleStatus],
-        selected_id: Option<&str>,
+        entries: &[ModuleListEntry],
+        selected_key: Option<&str>,
         list_h: f32,
         scroll_id: &'static str,
     ) {
-        let active_count = mods
+        let local_total = entries
             .iter()
-            .filter(|m| m.state == ModuleState::Active)
+            .filter(|e| e.external_host.is_none())
             .count();
+        let local_active = entries
+            .iter()
+            .filter(|e| e.external_host.is_none() && e.status.state == ModuleState::Active)
+            .count();
+        let ext_total = entries.len().saturating_sub(local_total);
 
         ui.horizontal_wrap(|ui| {
             ui.heading("Installed Modules");
             ui.space(6.0);
             badge_pill(
                 ui,
-                &format!("{active_count}/{} Active", mods.len()),
-                if active_count > 0 {
+                &format!("{local_active}/{local_total} Active"),
+                if local_active > 0 {
                     Color::hex(0x34D399)
                 } else {
                     Color::gray(0.55)
                 },
             );
+            if ext_total > 0 {
+                ui.space(4.0);
+                badge_pill(ui, &format!("{ext_total} Ext."), EXT_COLOR);
+            }
             ui.space(4.0);
             if ui.button("Refresh").clicked() {
                 ctx.client.refresh_now();
@@ -284,20 +396,27 @@ impl ModulesPanel {
         });
         ui.separator();
 
-        if mods.is_empty() {
+        if entries.is_empty() {
             ui.secondary("No modules reported yet.");
             return;
         }
 
         let row_h = if ctx.display.is_touch() { 46.0 } else { 38.0 };
+        let mut saw_ext_divider = false;
         ScrollArea::new()
             .id(scroll_id)
             .height(list_h)
             .fade(8.0, 12.0)
             .show(ui, |ui| {
-                for (idx, m) in mods.iter().enumerate() {
-                    let is_sel = selected_id == Some(m.id.as_str());
-                    self.render_module_row(ui, idx, m, is_sel, row_h);
+                for (idx, entry) in entries.iter().enumerate() {
+                    if !saw_ext_divider && entry.external_host.is_some() && local_total > 0 {
+                        saw_ext_divider = true;
+                        ui.space(4.0);
+                        ui.separator();
+                        ui.caption("Network Peers (Ext.)");
+                    }
+                    let is_sel = selected_key == Some(entry.key.as_str());
+                    self.render_module_row(ui, idx, entry, is_sel, row_h);
                 }
             });
     }
@@ -306,19 +425,24 @@ impl ModulesPanel {
         &mut self,
         ui: &mut Ui,
         ctx: &mut PanelContext<'_>,
-        selected: Option<&ModuleStatus>,
+        selected: Option<&ModuleListEntry>,
     ) {
-        let Some(m) = selected else {
+        let Some(entry) = selected else {
             ui.heading("Module Details");
             ui.secondary("Select an installed module from the list to inspect its status, description, capabilities, and controls.");
             return;
         };
 
+        let m = &entry.status;
         let (_, badge_lbl, badge_col) = state_visuals(m.state);
         let overview = verbose_module_overview(&m.id, &m.category, m.exclusive_hardware);
 
         ui.horizontal_wrap(|ui| {
             ui.heading(&m.name);
+            if let Some(ref host) = entry.external_host {
+                ui.space(6.0);
+                badge_pill(ui, &format!("Ext. · {host}"), EXT_COLOR);
+            }
             ui.space(6.0);
             badge_pill(ui, badge_lbl, badge_col);
             if m.exclusive_hardware {
@@ -326,10 +450,18 @@ impl ModulesPanel {
                 badge_pill(ui, "EXCL HW", Color::hex(0xFBBF24));
             }
         });
-        ui.caption(&format!(
-            "ID: {}  •  v{}  •  Category: {}",
-            m.id, m.version, m.category
-        ));
+        if let Some(ref host) = entry.external_host {
+            let os = entry.external_os.as_deref().unwrap_or("unknown");
+            ui.caption(&format!(
+                "Host: {host} ({os})  •  ID: {}  •  v{}  •  Category: {}",
+                m.id, m.version, m.category
+            ));
+        } else {
+            ui.caption(&format!(
+                "ID: {}  •  v{}  •  Category: {}",
+                m.id, m.version, m.category
+            ));
+        }
 
         if let Some(ref err) = m.last_error {
             ui.space(4.0);
@@ -350,19 +482,29 @@ impl ModulesPanel {
             "Module Disabled"
         };
         if ui.toggle(&mut en, toggle_lbl).changed() {
-            ctx.client.toggle_module(&m.id, en);
+            ctx.client
+                .toggle_module_on(entry.external_host.clone(), &m.id, en);
         }
         ui.horizontal_wrap(|ui| {
             if ui.button("Restart Module").clicked() {
-                ctx.client.restart_module(&m.id);
+                ctx.client
+                    .restart_module_on(entry.external_host.clone(), &m.id);
             }
             if ui.button("Live Status RPC").clicked() {
                 let method = format!("{}.status", m.id);
                 self.inspector_method = method.clone();
                 self.inspector_params = "{}".to_string();
                 self.show_rpc_inspector = true;
-                ctx.client
-                    .custom_rpc(method, Value::Object(Default::default()));
+                ctx.client.custom_rpc_on(
+                    entry.external_host.clone(),
+                    method,
+                    Value::Object(Default::default()),
+                );
+            }
+            if let Some(ref host) = entry.external_host
+                && ui.button(&format!("Switch Target to {host}")).clicked()
+            {
+                ctx.client.set_target(host.clone());
             }
         });
 
@@ -418,9 +560,13 @@ impl ModulesPanel {
             if self.inspector_params.is_empty() {
                 self.inspector_params = "{}".to_string();
             }
-            ui.caption(
-                "Invoke any RPC method on the active target (e.g. energy.status, lora_mesh.status, library.status).",
-            );
+            let target_lbl = entry
+                .external_host
+                .as_deref()
+                .unwrap_or("the active target");
+            ui.caption(&format!(
+                "Invoke any RPC method on {target_lbl} (e.g. energy.status, lora_mesh.status, library.status)."
+            ));
             let field_w = ctx.display.input_width(ui.available_width(), 0.42).max(120.0);
             ui.horizontal_wrap(|ui| {
                 ui.add(
@@ -438,8 +584,11 @@ impl ModulesPanel {
                 {
                     let parsed = serde_json::from_str::<Value>(self.inspector_params.trim())
                         .unwrap_or_else(|_| Value::Object(Default::default()));
-                    ctx.client
-                        .custom_rpc(self.inspector_method.trim(), parsed);
+                    ctx.client.custom_rpc_on(
+                        entry.external_host.clone(),
+                        self.inspector_method.trim(),
+                        parsed,
+                    );
                 }
             });
             if let Some((ref method, ref output)) = ctx.snap.custom_rpc_result {
@@ -472,12 +621,12 @@ impl GlassPanel for ModulesPanel {
     }
 
     fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        let mods = ctx.snap.active_modules().to_vec();
-        self.selected_id = resolve_selected_module_id(&mods, self.selected_id.as_deref());
-        let selected_id = self.selected_id.clone();
-        let selected = selected_id
+        let entries = collect_module_entries(ctx.snap);
+        self.selected_key = resolve_selected_key(&entries, self.selected_key.as_deref());
+        let selected_key = self.selected_key.clone();
+        let selected = selected_key
             .as_deref()
-            .and_then(|id| mods.iter().find(|m| m.id == id));
+            .and_then(|k| entries.iter().find(|e| e.key == k));
 
         let avail_w = ui.available_width();
         let bottom_inset = if ctx.display.is_touch() { 104.0 } else { 86.0 };
@@ -497,8 +646,8 @@ impl GlassPanel for ModulesPanel {
                         self.render_list_contents(
                             ui,
                             ctx,
-                            &mods,
-                            selected_id.as_deref(),
+                            &entries,
+                            selected_key.as_deref(),
                             list_h,
                             "modules_list",
                         );
@@ -527,8 +676,8 @@ impl GlassPanel for ModulesPanel {
                         self.render_list_contents(
                             ui,
                             ctx,
-                            &mods,
-                            selected_id.as_deref(),
+                            &entries,
+                            selected_key.as_deref(),
                             220.0,
                             "modules_list_compact",
                         );
@@ -545,6 +694,7 @@ impl GlassPanel for ModulesPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hrpc_proto::{NodeManifest, SlotId, SlotRole};
 
     fn mod_item(id: &str) -> ModuleStatus {
         ModuleStatus {
@@ -561,23 +711,100 @@ mod tests {
         }
     }
 
-    #[test]
-    fn selection_preserves_valid_id_and_falls_back_to_first() {
-        assert_eq!(resolve_selected_module_id(&[], Some("power")), None);
+    fn entry_item(key: &str, id: &str, host: Option<&str>) -> ModuleListEntry {
+        ModuleListEntry {
+            key: key.into(),
+            external_host: host.map(|s| s.into()),
+            external_os: host.map(|_| "linux".into()),
+            status: mod_item(id),
+        }
+    }
 
-        let mods = vec![mod_item("telemetry"), mod_item("power"), mod_item("ai")];
+    fn fake_peer(name: &str, node_id: &str, online: bool, mods: Vec<ModuleStatus>) -> PeerInfo {
+        PeerInfo {
+            name: name.into(),
+            address: "100.64.0.99".into(),
+            os: "linux".into(),
+            online,
+            source: "tailscale".into(),
+            aliases: Vec::new(),
+            node_id: Some(node_id.into()),
+            port: 7472,
+            rtt_ms: Some(4),
+            capabilities: Vec::new(),
+            modules: mods,
+            last_seen_epoch_s: None,
+        }
+    }
+
+    #[test]
+    fn selection_preserves_valid_key_and_falls_back_to_first() {
+        assert_eq!(resolve_selected_key(&[], Some("local::power")), None);
+
+        let entries = vec![
+            entry_item("local::telemetry", "telemetry", None),
+            entry_item("local::power", "power", None),
+            entry_item("ext::rog-flow::lmrunner", "lmrunner", Some("rog-flow")),
+        ];
         assert_eq!(
-            resolve_selected_module_id(&mods, None).as_deref(),
-            Some("telemetry")
+            resolve_selected_key(&entries, None).as_deref(),
+            Some("local::telemetry")
         );
         assert_eq!(
-            resolve_selected_module_id(&mods, Some("power")).as_deref(),
-            Some("power")
+            resolve_selected_key(&entries, Some("ext::rog-flow::lmrunner")).as_deref(),
+            Some("ext::rog-flow::lmrunner")
         );
         assert_eq!(
-            resolve_selected_module_id(&mods, Some("missing")).as_deref(),
-            Some("telemetry")
+            resolve_selected_key(&entries, Some("missing")).as_deref(),
+            Some("local::telemetry")
         );
+    }
+
+    #[test]
+    fn collect_entries_enumerates_local_then_external_peers_without_self_duplicate() {
+        let snap = UiSnapshot {
+            online: true,
+            target: "local".into(),
+            manifest: Some(NodeManifest {
+                protocol_version: 1,
+                node_id: "self-id".into(),
+                hostname: "self-host".into(),
+                os: "windows".into(),
+                arch: "x86_64".into(),
+                slot: SlotId::A,
+                role: SlotRole::Active,
+                daemon_version: "0.1.0".into(),
+                pid: 1,
+                rss_bytes: 1024,
+                uptime_secs: 1,
+                tags: Vec::new(),
+                hardware: Default::default(),
+                modules: Vec::new(),
+            }),
+            modules: vec![mod_item("telemetry"), mod_item("power")],
+            peers: vec![
+                fake_peer("self-echo", "self-id", true, vec![mod_item("telemetry")]),
+                fake_peer("zeta-peer", "zeta-id", true, vec![mod_item("lmrunner")]),
+                fake_peer("offline-peer", "off-id", false, vec![mod_item("ai")]),
+                fake_peer("alpha-peer", "alpha-id", true, vec![mod_item("energy")]),
+            ],
+            ..Default::default()
+        };
+
+        let entries = collect_module_entries(&snap);
+        let keys: Vec<&str> = entries.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "local::telemetry",
+                "local::power",
+                "ext::alpha-peer::energy",
+                "ext::zeta-peer::lmrunner",
+            ]
+        );
+        assert!(entries[0].external_host.is_none());
+        assert_eq!(entries[2].external_host.as_deref(), Some("alpha-peer"));
+        assert_eq!(entries[3].external_host.as_deref(), Some("zeta-peer"));
     }
 
     #[test]
