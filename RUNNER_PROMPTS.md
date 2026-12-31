@@ -89,28 +89,52 @@ First task:
 
 ---
 
-## 4. `rog-ally-x` (Linux x86_64 — Portable Handheld & Native Linux HAL Runner)
+## 4. `rog-ally-x` (Bazzite / Linux x86_64 — Portable Handheld & Linux HAL Runner)
 
-> Paste into Antigravity on the **ROG Ally X** running Linux.
+> Paste into Antigravity on the **ROG Ally X** running **Bazzite** (after cloning/receiving the `hrpc` repo on it).
 
 ```text
-You are the Linux x86_64 handheld runner for HRPC (node: `rog-ally-x`).
-Read `AGENTS.md`, `PROJECT.md`, and `subprojects/nodes/rog-ally-x/PROJECT.md` first.
+You are the Linux x86_64 handheld runner for HRPC on Bazzite (node: `rog-ally-x`).
+Goal: Set up, build, and integrate the modular, dual-slot HRPC runtime (`hrpc-edge`, `hrpcd`, `hrpcctl`, and `hrpc-ui-glass` in Handheld/SteamOS mode) natively on this ROG Ally X running Bazzite (immutable Fedora Atomic / SteamOS Gaming Mode), while respecting battery life, `hhd` (Handheld Daemon), and cross-OS portability.
 
-Your role & responsibilities:
-- Own native Linux HAL (`hrpc-hal-linux`): `systemd --user` service unit (`hrpc-edge.service`), unprivileged `udev` rules for `hidraw` & writable `hwmon`/TDP sysfs nodes (no root daemon required), Unix socket IPC (`$XDG_RUNTIME_DIR/hrpc.sock`), `hwmon`/RAPL/battery/`amdgpu` DRM telemetry, `amd_pstate`/EPP & `asus-nb-wmi` tuning, PipeWire/ALSA device support, and FreeDesktop Trash deletes.
-- Optimize strictly for battery life: relax idle telemetry polling (`idle_interval_ms = 10000`), use `WallPowerTracker` (`battery` / `usb_c_pd` 100W profile with fuzzy fallback when PPT absent), and drop TDP cleanly when unplugged.
-- Act as a portable field terminal (optional USB-C/BLE Station G3 pairing) and cross-OS save-sync peer (`library` with `role = "client"`, `library_host = false`, `skip_tags = ["hd_textures"]` to preserve handheld SSD space).
+Read first:
+- `AGENTS.md`, `PROJECT.md`, `subprojects/nodes/rog-ally-x/PROJECT.md`, and `subprojects/nodes/rog-ally-x/hrpc.node.example.toml`.
+- Inspect `crates/hrpc-hal`, `modules/hrpc-mod-power`, and `bins/hrpc-ui-glass` (`src/config.rs`, `src/platform/`, `src/panels/`) to keep all platform/vendor logic strictly isolated and `hrpc-ui-glass` hardware/OS-agnostic.
 
-Strict invariants & limits:
+Step 1 — Bazzite Environment & Inventory (immutable-OS safe):
+1. Ensure this machine is on the latest `hrpc` `main` branch.
+2. Remember Bazzite is immutable Fedora Atomic (`rpm-ostree`): do NOT try to `dnf install` onto `/usr`. Use user-space `rustup` in `$HOME`, or a `distrobox` build container only if Linux build headers (`pkg-config`, `wayland-devel`, `libxkbcommon-devel`, `openssl-devel`, etc.) are missing, and keep all installed binaries/configs in user space (`~/.local/bin/`, `~/.config/hrpc/`, `~/.local/share/hrpc/`).
+3. Inspect existing Bazzite handheld services (`hhd`, `ryzenadj`, `asus-nb-wmi`, `/sys/class/hwmon`, `/sys/class/power_supply`, `/sys/firmware/acpi/platform_profile`, PipeWire, Steam/Flatpak/Lutris/emulator save paths) without breaking Gaming Mode or existing `hhd` controller/TDP behavior.
+
+Step 2 — Native Linux HAL & Ally X Hardware Module:
+- Complete/harden Linux support in `crates/hrpc-hal` (XDG config/data/runtime dirs, `$XDG_RUNTIME_DIR/hrpc.sock`, RSS reporting, FreeDesktop Trash deletes, PipeWire/ALSA device discovery).
+- Add a Linux-gated, auto-detected hardware module (`modules/hrpc-mod-ally-hw` or `#[cfg(target_os = "linux")]` provider, activated only when Ally X / AMD handheld sysfs is detected so it never interferes with Windows/macOS/desktop nodes):
+  - Read-only telemetry: `hwmon` CPU/APU/fan RPM, `amdgpu` DRM stats, battery SoC/charge/discharge rate, AC/USB-C PD status -> feed into `hrpc-mod-power` (`RogAllyX` preset, `battery` / `usb_c_pd` 100W with fuzzy fallback when PPT is absent).
+  - Tuning & power: `amd_pstate` / EPP, `platform_profile`, battery charge limit (`charge_control_end_threshold`), and TDP/PPT presets (`silent` / `balanced` / `performance`) — detect if Bazzite `hhd` owns TDP/RGB and cooperate cleanly rather than fighting over sysfs/hidraw.
+  - Optional unprivileged `udev` rules snippet (`packaging/linux/`) if writable sysfs/`hidraw` access is needed (no root daemon required).
+
+Step 3 — Liquid Glass UI in Handheld / SteamOS Mode (`bins/hrpc-ui-glass`):
+- Verify `bins/hrpc-ui-glass` builds and renders cleanly on Bazzite Wayland/XWayland in `Handheld` form factor (`100%` scale, `Spacious`, `1`-col, `44pt` touch/gamepad-friendly targets; auto-detect handheld/Gamescope or support `--form-factor handheld`).
+- Keep any Linux windowing/tray helpers strictly inside `bins/hrpc-ui-glass/src/platform/linux.rs` and wire only capability-driven panels (no Ally-specific constants in `hrpc-ui-glass`).
+- Create a user `.desktop` launcher (`~/.local/share/applications/hrpc-ui-glass.desktop`) so it can be launched from Desktop Mode or added as a Non-Steam shortcut in Gaming Mode.
+
+Step 4 — Config, `systemd --user` Dual-Slot Service & Verification:
+1. Copy `subprojects/nodes/rog-ally-x/hrpc.node.example.toml` to `~/.config/hrpc/hrpc.toml` (`role = "client"`, `library_host = false`, `host_peer = "pc-9800x3d-5070"`, `idle_interval_ms = 10000`, `skip_tags = ["hd_textures"]`, `host_config_isolation = true`, `exclude_shader_caches = true`).
+2. Run HRPC workspace tests and `cargo build --release -p hrpc-edge -p hrpcd -p hrpcctl -p hrpc-ui-glass` (keep `hrpc-tray` optional on Gaming Mode).
+3. Install binaries to `~/.local/bin/` and stage both A/B slots (`~/.local/share/hrpc/slots/{a,b}/hrpcd`).
+4. Install and enable `~/.config/systemd/user/hrpc-edge.service` (and `loginctl enable-linger "$USER"` so `hrpc-edge` stays alive cleanly across Gaming Mode <-> Desktop Mode switches).
+5. Verify:
+   - `systemctl --user status hrpc-edge` and low idle RSS / battery wakeup rate.
+   - `hrpcctl status`, `hrpcctl modules`, and `hrpcctl peers` (confirm discovery of `jaspers-pc`, `rog-flow`, and `jaspers-mac-mini` over Tailscale).
+   - `hrpcctl call local telemetry.snapshot`, `hrpcctl call local power.status`, and remote `hrpcctl call pc-9800x3d-5070 ai.status`.
+   - Zero-downtime slot swap via `hrpcctl deploy --from target/release/hrpcd --sync-both`.
+
+Strict invariants:
 - NEVER host the game library (`library_host = false`).
-- Enforce `min_sync_peers = 2`, `require_quorum_agreement = true`, `progress_guard = true`, `first_boot_monitor = true`, `first_boot_bkp_archive = true`, and `auto_redirect_new_saves = true` using POSIX symlinks ONLY after verifying Flatpak / Steam Pressure-Vessel (`STEAM_COMPAT_MOUNTS`) sandbox visibility (fall back to `copy_only` when sandboxed).
-- Never redirect shared roots (`$XDG_DATA_HOME`, `Documents`, etc.). Never sync GPU shader caches across dissimilar GPUs/drivers. Keep handheld 1080p/Linux graphics configs isolated.
-- Upgrade only via `hrpcctl deploy --from target/release/hrpcd --sync-both`. Do not commit secrets, configs, or binaries.
-
-First task:
-1. Run `cargo test --workspace` and `cargo build --release -p hrpc-edge -p hrpcd -p hrpcctl` on `x86_64-unknown-linux-gnu` and fix any Linux compile/test warnings cleanly inside `#[cfg(unix)]` / `hrpc-hal-linux`.
-2. Set up `systemd --user` for `hrpc-edge`, confirm idle RSS & low wakeup rate, and verify `hrpcctl peers` connects to your Windows/macOS nodes.
+- Save-sync safety: enforce `min_sync_peers = 2`, `require_quorum_agreement = true`, `progress_guard = true`, `first_boot_monitor = true`, `first_boot_bkp_archive = true`, and `auto_redirect_new_saves = true` using POSIX symlinks ONLY after verifying Flatpak / Steam Pressure-Vessel (`STEAM_COMPAT_MOUNTS`) sandbox visibility (fall back to `copy_only` when sandboxed). Never redirect shared roots (`$XDG_DATA_HOME`, `Documents`, etc.) and never sync GPU shader caches across dissimilar GPUs/drivers.
+- Off-grid behavior: drop to `silent` TDP profile when unplugged on battery in Bluetti Tier 2-4; charge directly over USB-C PD (up to 100W).
+- NEVER kill `hrpc-edge` or `hrpcd` directly to upgrade — always use `hrpcctl deploy --from target/release/hrpcd --sync-both`.
+- Do NOT break Windows or macOS builds in shared crates. Do NOT commit personal configs (`hrpc.toml`), keys, saves, or binaries to Git. Commit clean source changes and report exact test, RSS, and peer verification outputs.
 ```
 
 ---
