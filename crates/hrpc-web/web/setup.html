@@ -456,7 +456,24 @@ td.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px
       <pre id="ext-out" style="display:none;background:rgba(2,5,12,.72);border:1px solid rgba(255,255,255,.1);border-radius:11px;padding:9px;max-height:140px;overflow:auto;font-size:11px;color:#cbd5e1;white-space:pre-wrap"></pre>
     </section>
 
-    <!-- 8. HARDWARE BUSES, STORAGE & WATCHDOG -->
+    <!-- 8. CORE OS UPDATES & FLEET HELP -->
+    <section class="glass card span-2" id="card-os-upd">
+      <h3>Core OS Updates &amp; Fleet Help <span class="badge off" id="osupd-badge">—</span></h3>
+      <div class="sub">Zero-root dry-run apt checks run every 6h and broadcast <code>OS_SEC_HELP</code> / <code>OS_UPD_HELP</code> packets onto Fleet Wire. Upgrades never auto-reboot.</div>
+      <div class="kv">
+        <span class="k">Pending / Security</span><span class="v" id="osupd-counts">—</span>
+        <span class="k">Critical Packages</span><span class="v" id="osupd-crit">—</span>
+        <span class="k">Reboot Required</span><span class="v" id="osupd-reboot">—</span>
+      </div>
+      <div class="row">
+        <button class="btn sm write-ctrl" onclick="osUpdateCheck()" disabled>Refresh apt &amp; Check</button>
+        <button class="btn sm primary" onclick="osUpdateBroadcast()">Broadcast Help on Wire</button>
+        <button class="btn sm warn write-ctrl" onclick="osUpdateApply()" disabled>Apply OS Upgrades</button>
+      </div>
+      <pre id="osupd-out" style="display:none;background:rgba(2,5,12,.72);border:1px solid rgba(255,255,255,.1);border-radius:11px;padding:9px;max-height:130px;overflow:auto;font-size:11px;color:#cbd5e1;white-space:pre-wrap"></pre>
+    </section>
+
+    <!-- 9. HARDWARE BUSES, STORAGE & WATCHDOG -->
     <section class="glass card span-2" id="card-hw">
       <h3>Hardware Buses, Storage &amp; Watchdog <span class="badge info" id="hw-temp">—</span></h3>
       <div class="bus-grid" id="bus-grid"></div>
@@ -974,6 +991,66 @@ async function rebootNode(){
   }catch(e){ toast('Reboot failed: '+e.message,'err'); }
 }
 
+function renderOsUpdates(s){
+  if(!s) return;
+  const b = document.getElementById('osupd-badge');
+  const pending = s.pending_count || 0, sec = s.security_count || 0;
+  b.textContent = pending > 0 ? `${pending} pending${sec?' ('+sec+' sec)':''}` : (s.reboot_required ? 'Reboot Needed' : 'Up to date');
+  b.className = 'badge ' + (sec > 0 ? 'err' : (pending > 0 || s.reboot_required ? 'warn' : 'ok'));
+  document.getElementById('osupd-counts').textContent = `${pending} upgradable · ${sec} security`;
+  document.getElementById('osupd-crit').textContent = (s.critical_packages || []).join(', ') || 'None';
+  document.getElementById('osupd-reboot').textContent = s.reboot_required ? 'YES (reboot manually when safe)' : 'No';
+}
+
+async function refreshOsUpdates(){
+  try{
+    const r = await fetch('/hrpc/v1/call', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({target:'local', method:'wire.status', params:{}})
+    });
+    const d = await r.json();
+    if(d.ok && d.result && d.result.os_updates) renderOsUpdates(d.result.os_updates);
+  }catch(_){}
+}
+
+async function osUpdateCheck(){
+  toast('Refreshing apt cache and checking OS updates…');
+  try{
+    const r = await api('/hrpc/v1/setup/os/check', {method:'POST', body:'{}'});
+    renderOsUpdates(r);
+    const out = document.getElementById('osupd-out');
+    out.style.display = 'block';
+    out.textContent = (r.packages || []).length ? 'Upgradable:\n' + r.packages.join(', ') : 'All OS packages are up to date.';
+    toast(`Found ${r.pending_count||0} OS update(s)`,'ok');
+  }catch(e){ toast('OS check failed: '+e.message,'err'); }
+}
+
+async function osUpdateBroadcast(){
+  try{
+    const r = await fetch('/hrpc/v1/call', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({target:'local', method:'wire.check_os_updates', params:{emit_help:true}})
+    });
+    const d = await r.json();
+    if(!d.ok) throw new Error(d.error||'wire RPC failed');
+    renderOsUpdates(d.result.snapshot);
+    toast(d.result.emitted ? 'Broadcast OS help request on Fleet Wire!' : 'Checked — no pending OS updates to broadcast', d.result.emitted?'ok':'info');
+  }catch(e){ toast('Broadcast failed: '+e.message,'err'); }
+}
+
+async function osUpdateApply(){
+  if(!confirm('Run apt-get upgrade -y on this Raspberry Pi? It will NOT auto-reboot.')) return;
+  toast('Applying OS upgrades (may take 1–3 minutes)…');
+  try{
+    const r = await api('/hrpc/v1/setup/os/apply', {method:'POST', body:'{}'});
+    const out = document.getElementById('osupd-out');
+    out.style.display = 'block';
+    out.textContent = (r.summary || 'Upgrade completed.') + (r.reboot_required ? '\n\nREBOOT REQUIRED — use Reboot button when safe.' : '');
+    toast(r.reboot_required ? 'Upgrades applied — reboot required' : 'OS upgrades applied cleanly','ok');
+    refreshOsUpdates();
+  }catch(e){ toast('OS upgrade failed: '+e.message,'err'); }
+}
+
 (async function init(){
   if(token){
     try{
@@ -988,7 +1065,9 @@ async function rebootNode(){
     setUnlocked(false);
   }
   await refreshStatus();
+  await refreshOsUpdates();
   setInterval(refreshStatus, 10000);
+  setInterval(refreshOsUpdates, 60000);
 })();
 </script>
 </body>

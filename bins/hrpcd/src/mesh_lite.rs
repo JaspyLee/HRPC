@@ -189,6 +189,27 @@ fn format_beacon_txt(
     trunc_utf8(&joined, MAX_BEACON_BYTES).to_string()
 }
 
+fn append_os_update_token(base: &str, wire: Option<&Value>) -> String {
+    let Some(osu) = wire.and_then(|w| w.get("os_updates")).filter(|v| v.is_object()) else {
+        return base.to_string();
+    };
+    let pending = osu.get("pending_count").and_then(|v| v.as_u64()).unwrap_or(0);
+    let sec = osu.get("security_count").and_then(|v| v.as_u64()).unwrap_or(0);
+    let reb = osu.get("reboot_required").and_then(|v| v.as_bool()).unwrap_or(false);
+    if pending == 0 && !reb {
+        return base.to_string();
+    }
+    let tok = if sec > 0 {
+        format!("OS:{sec}s/{pending}u{}", if reb { "!" } else { "" })
+    } else if pending > 0 {
+        format!("OS:{pending}u{}", if reb { "!" } else { "" })
+    } else {
+        "OS:REB!".to_string()
+    };
+    let joined = format!("{base} | {tok}");
+    trunc_utf8(&joined, MAX_BEACON_BYTES).to_string()
+}
+
 fn format_nodes_txt(nodes_res: Option<&Value>, limit: usize) -> String {
     let Some(arr) = nodes_res
         .and_then(|v| v.get("nodes"))
@@ -396,13 +417,15 @@ pub async fn serve_beacon_txt(State(st): State<Arc<DaemonState>>) -> Response {
     let energy = call_mod(&st, "energy.status");
     let lora = call_mod(&st, "lora_mesh.status");
     let net = call_mod(&st, "net_sentinel.status");
-    let txt = format_beacon_txt(
+    let wire = call_mod(&st, "wire.status");
+    let base = format_beacon_txt(
         &manifest.hostname,
         manifest.rss_bytes,
         energy.as_ref(),
         lora.as_ref(),
         net.as_ref(),
     );
+    let txt = append_os_update_token(&base, wire.as_ref());
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],

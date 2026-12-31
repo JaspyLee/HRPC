@@ -27,6 +27,108 @@ const LORA_COOLDOWN_SECS: u64 = 30;
 const WATCHDOG_COOLDOWN_SECS: u64 = 300;
 const WATCHDOG_POLL_SECS: u64 = 15;
 const PEER_WARMUP_SECS: u64 = 45;
+const OS_UPDATE_WARMUP_SECS: u64 = 60;
+const OS_UPDATE_INTERVAL_SECS: u64 = 21_600;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OsUpdateSnapshot {
+    pub distro: String,
+    pub pending_count: u32,
+    pub security_count: u32,
+    pub critical_packages: Vec<String>,
+    pub sample_packages: Vec<String>,
+    pub reboot_required: bool,
+    pub checked_epoch_s: u64,
+    pub supported: bool,
+}
+
+const CRITICAL_OS_PREFIXES: &[&str] = &[
+    "linux-image",
+    "linux-headers",
+    "raspi-firmware",
+    "tailscale",
+    "openssh-server",
+    "systemd",
+    "bluez",
+    "openssl",
+    "libc6",
+];
+
+pub fn parse_apt_sim_output(stdout: &str) -> (u32, u32, Vec<String>, Vec<String>) {
+    let mut pending = 0u32;
+    let mut security = 0u32;
+    let mut critical = Vec::new();
+    let mut sample = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("Inst ") else {
+            continue;
+        };
+        let Some(pkg) = rest.split_whitespace().next() else {
+            continue;
+        };
+        pending += 1;
+        if trimmed.to_ascii_lowercase().contains("security") {
+            security += 1;
+        }
+        if CRITICAL_OS_PREFIXES.iter().any(|p| pkg.starts_with(p))
+            && !critical.iter().any(|existing: &String| existing == pkg)
+            && critical.len() < 8
+        {
+            critical.push(pkg.to_string());
+        }
+        if sample.len() < 8 {
+            sample.push(pkg.to_string());
+        }
+    }
+    (pending, security, critical, sample)
+}
+
+#[cfg(target_os = "linux")]
+pub fn probe_os_updates() -> OsUpdateSnapshot {
+    use std::process::Command;
+
+    let distro = fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|raw| {
+            raw.lines()
+                .find(|l| l.starts_with("PRETTY_NAME="))
+                .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
+        })
+        .unwrap_or_else(|| "Linux".into());
+    let reboot_required = Path::new("/var/run/reboot-required").exists();
+    let mut snap = OsUpdateSnapshot {
+        distro,
+        reboot_required,
+        checked_epoch_s: epoch_now(),
+        supported: false,
+        ..Default::default()
+    };
+    if let Ok(out) = Command::new("apt-get")
+        .args(["-s", "-o", "Debug::NoLocking=1", "upgrade"])
+        .output()
+        && out.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let (pending, security, critical, sample) = parse_apt_sim_output(&stdout);
+        snap.supported = true;
+        snap.pending_count = pending;
+        snap.security_count = security;
+        snap.critical_packages = critical;
+        snap.sample_packages = sample;
+    }
+    snap
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn probe_os_updates() -> OsUpdateSnapshot {
+    OsUpdateSnapshot {
+        distro: std::env::consts::OS.to_string(),
+        checked_epoch_s: epoch_now(),
+        supported: false,
+        ..Default::default()
+    }
+}
 
 fn epoch_now() -> u64 {
     SystemTime::now()
@@ -165,6 +267,7 @@ struct WireRuntime {
     last_lora_tx: HashMap<(String, String), Instant>,
     last_lora_status: Option<String>,
     last_sync_epoch_s: Option<u64>,
+    last_os_updates: Option<OsUpdateSnapshot>,
 }
 
 struct WatchdogState {
@@ -180,6 +283,9 @@ struct WatchdogState {
     last_update_remote: Option<String>,
     seen_quarantined: HashSet<String>,
     peer_online: HashMap<String, bool>,
+    last_os_check: Option<Instant>,
+    last_os_sig: Option<String>,
+    last_reboot_alert: bool,
     cooldowns: HashMap<String, Instant>,
 }
 
@@ -198,6 +304,9 @@ impl Default for WatchdogState {
             last_update_remote: None,
             seen_quarantined: HashSet::new(),
             peer_online: HashMap::new(),
+            last_os_check: None,
+            last_os_sig: None,
+            last_reboot_alert: false,
             cooldowns: HashMap::new(),
         }
     }
@@ -309,6 +418,7 @@ impl WireModule {
                 last_lora_tx: HashMap::new(),
                 last_lora_status: None,
                 last_sync_epoch_s: None,
+                last_os_updates: None,
             })),
             running: Arc::new(AtomicBool::new(false)),
             role: Mutex::new(SlotRole::Standby),
@@ -710,8 +820,89 @@ impl WireModule {
             "lora_gateway_local": self.has_local_lora(),
             "last_lora_status": rt.last_lora_status,
             "last_sync_epoch_s": rt.last_sync_epoch_s,
+            "os_updates": rt.last_os_updates,
             "latest": rt.packets.front(),
         })
+    }
+
+    fn emit_os_update_help(&self, snap: &OsUpdateSnapshot) -> Option<WirePacket> {
+        let (chan, prio, code, body) = if snap.pending_count > 0 {
+            let is_sec = snap.security_count > 0 || !snap.critical_packages.is_empty();
+            if is_sec {
+                let crit_str = if snap.critical_packages.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " [{}]",
+                        snap.critical_packages
+                            .iter()
+                            .take(3)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                let non_sec = snap.pending_count.saturating_sub(snap.security_count);
+                (
+                    WireChannel::Update,
+                    WirePriority::Warning,
+                    "OS_SEC_HELP",
+                    format!(
+                        "{} sec + {} OS pkg(s){} — open /setup",
+                        snap.security_count, non_sec, crit_str
+                    ),
+                )
+            } else {
+                (
+                    WireChannel::Update,
+                    WirePriority::Notice,
+                    "OS_UPD_HELP",
+                    format!(
+                        "{} core OS updates ready — open /setup to approve",
+                        snap.pending_count
+                    ),
+                )
+            }
+        } else if snap.reboot_required {
+            (
+                WireChannel::Alert,
+                WirePriority::Warning,
+                "OS_REBOOT",
+                "Core OS update staged — reboot required (/setup)".to_string(),
+            )
+        } else {
+            return None;
+        };
+
+        let id = {
+            let mut rt = self.runtime.lock();
+            let id = rt.next_id;
+            rt.next_id = rt.next_id.wrapping_add(1).max(1);
+            id
+        };
+        let pkt = WirePacket {
+            id,
+            from_node: self.hostname.clone(),
+            from_id: self.node_id.clone(),
+            to_node: None,
+            channel: chan,
+            priority: prio,
+            hop_limit: 3,
+            want_ack: true,
+            lora_eligible: false,
+            ts_epoch_s: epoch_now(),
+            code: code.to_string(),
+            body: truncate_utf8(&body, MAX_WIRE_BODY_BYTES).to_string(),
+            lora_relayed: false,
+            acked: false,
+            wire_bytes: 0,
+        };
+        let mut stored = self
+            .record_packet(pkt.clone())
+            .unwrap_or_else(|| self.normalize_packet(pkt));
+        self.try_lora_relay(&mut stored);
+        self.flood_to_peers(&stored, None);
+        Some(stored)
     }
 
     fn watchdog_tick(self: &Arc<Self>, wd: &mut WatchdogState) {
@@ -1073,6 +1264,39 @@ impl WireModule {
                 }
             }
         }
+        // 6. Core OS update check (every 6h after 60s warmup; zero-root apt dry-run).
+        if wd.started_at.elapsed() >= Duration::from_secs(OS_UPDATE_WARMUP_SECS) {
+            let due = wd
+                .last_os_check
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(OS_UPDATE_INTERVAL_SECS));
+            if due {
+                wd.last_os_check = Some(Instant::now());
+                let snap = probe_os_updates();
+                if snap.supported {
+                    let sig = format!("{}:{}:{}", snap.pending_count, snap.security_count, snap.reboot_required);
+                    if snap.pending_count > 0 && wd.last_os_sig.as_deref() != Some(sig.as_str()) {
+                        let _ = self.emit_os_update_help(&snap);
+                        wd.last_os_sig = Some(sig);
+                    }
+                    if snap.reboot_required && !wd.last_reboot_alert {
+                        wd.last_reboot_alert = true;
+                        self.emit_local(
+                            WireChannel::Alert,
+                            WirePriority::Warning,
+                            "OS_REBOOT",
+                            "Core OS update staged — reboot required (/setup)",
+                            false,
+                            true,
+                            None,
+                            3,
+                        );
+                    } else if !snap.reboot_required {
+                        wd.last_reboot_alert = false;
+                    }
+                }
+                self.runtime.lock().last_os_updates = Some(snap);
+            }
+        }
     }
 
     fn spawn_worker(self: &Arc<Self>) {
@@ -1412,6 +1636,26 @@ impl HrpcModule for WireModule {
                 drop(rt);
                 Ok(self.status_json())
             }
+            "wire.check_os_updates" => {
+                let emit_help = params
+                    .get("emit_help")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let snap = probe_os_updates();
+                let packet = if emit_help && (snap.pending_count > 0 || snap.reboot_required) {
+                    self.emit_os_update_help(&snap)
+                } else {
+                    None
+                };
+                let emitted = packet.is_some();
+                self.runtime.lock().last_os_updates = Some(snap.clone());
+                Ok(json!({
+                    "ok": true,
+                    "snapshot": snap,
+                    "emitted": emitted,
+                    "packet": packet,
+                }))
+            }
             _ => Err(format!("unknown wire method '{method}'")),
         }
     }
@@ -1729,5 +1973,46 @@ cpu_warn_c = 86.0
         m.stop().unwrap();
         let _ = fs::remove_file(path);
         assert!(saw_node_up, "Expected NODE_UP after Standby -> Active promotion");
+    }
+
+    #[test]
+    fn parses_apt_dry_run_security_and_critical_packages() {
+        let sample = "\
+Reading package lists...
+Building dependency tree...
+Inst linux-image-6.18.65-rpi-v8 [1] (2 Debian:13/stable [arm64])
+Inst openssl [3.4.0-1] (3.4.1-1 Debian-Security:13/stable-security [arm64])
+Inst tailscale [1.80.0] (1.82.0 Tailscale:stable [arm64])
+Inst curl [8.11.0] (8.11.1 Debian:13/stable [arm64])
+Conf linux-image-6.18.65-rpi-v8 (2 Debian:13/stable [arm64])
+";
+        let (pending, security, critical, sample_pkgs) = parse_apt_sim_output(sample);
+        assert_eq!(pending, 4);
+        assert_eq!(security, 1);
+        assert!(critical.contains(&"linux-image-6.18.65-rpi-v8".to_string()));
+        assert!(critical.contains(&"openssl".to_string()));
+        assert!(critical.contains(&"tailscale".to_string()));
+        assert_eq!(sample_pkgs.len(), 4);
+    }
+
+    #[test]
+    fn wire_check_os_updates_rpc_returns_valid_snapshot() {
+        let mgr = Arc::new(ModuleManager::new(SlotRole::Active));
+        let peers = hrpc_mesh::new_peer_table();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let m = WireModule::new(
+            &HrpcConfig::default(),
+            mgr,
+            peers,
+            rt.handle().clone(),
+            "n1".into(),
+            "hrpc-test".into(),
+            SlotId::A,
+            "test".into(),
+        );
+        let res = m.handle_rpc("wire.check_os_updates", json!({ "emit_help": false })).unwrap();
+        assert_eq!(res["ok"], true);
+        assert!(res["snapshot"]["distro"].is_string());
+        assert_eq!(res["emitted"], false);
     }
 }

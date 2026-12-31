@@ -706,6 +706,8 @@ async fn main() {
         .route("/hrpc/v1/setup/ble/scan", post(setup::post_ble_scan))
         .route("/hrpc/v1/setup/config/save", post(setup::post_config_save))
         .route("/hrpc/v1/setup/reboot", post(setup::post_reboot))
+        .route("/hrpc/v1/setup/os/check", post(setup::post_os_update_check))
+        .route("/hrpc/v1/setup/os/apply", post(setup::post_os_update_apply))
         .route("/hrpc/v1/peers", get(get_peers))
         .route("/hrpc/v1/modules", get(get_modules))
         .route("/hrpc/v1/modules/{id}/toggle", post(post_toggle_module))

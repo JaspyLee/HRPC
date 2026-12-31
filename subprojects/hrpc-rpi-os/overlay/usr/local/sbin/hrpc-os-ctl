@@ -271,6 +271,50 @@ print(json.dumps({"ok": True, "devices": devs}))
     emit_err "No writable ACT LED trigger found"
     ;;
 
+  os-update-check)
+    command -v apt-get >/dev/null 2>&1 || emit_err "apt-get not available"
+    apt-get update -qq >/dev/null 2>&1 || emit_err "apt-get update failed"
+    apt-get -s upgrade 2>/dev/null | python3 -c '
+import json, os, sys
+crit_prefixes = ("linux-image","linux-headers","raspi-firmware","tailscale","openssh-server","systemd","bluez","openssl","libc6")
+pending, security, critical, pkgs = 0, 0, [], []
+for line in sys.stdin:
+    t = line.strip()
+    if not t.startswith("Inst "):
+        continue
+    parts = t.split()
+    if len(parts) < 2:
+        continue
+    pkg = parts[1]
+    pending += 1
+    if "security" in t.lower():
+        security += 1
+    if any(pkg.startswith(p) for p in crit_prefixes) and pkg not in critical:
+        critical.append(pkg)
+    if len(pkgs) < 25:
+        pkgs.append(pkg)
+print(json.dumps({
+    "ok": True,
+    "pending_count": pending,
+    "security_count": security,
+    "critical_packages": critical[:10],
+    "packages": pkgs,
+    "reboot_required": os.path.exists("/var/run/reboot-required"),
+}))
+'
+    ;;
+
+  os-update-apply)
+    command -v apt-get >/dev/null 2>&1 || emit_err "apt-get not available"
+    OUT="$(DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold 2>&1)" || emit_err "apt-get upgrade failed"
+    TAIL="$(printf '%s' "$OUT" | tail -n 6 | tr '\n' ' ')"
+    REBOOT="false"
+    if [[ -f /var/run/reboot-required ]]; then
+      REBOOT="true"
+    fi
+    python3 -c 'import json, sys; print(json.dumps({"ok": True, "reboot_required": sys.argv[1]=="true", "summary": sys.argv[2].strip()}))' "$REBOOT" "$TAIL"
+    ;;
+
   *)
     emit_err "Unknown command: ${CMD}"
     ;;

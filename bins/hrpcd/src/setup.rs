@@ -863,6 +863,24 @@ pub async fn post_reboot(headers: HeaderMap, Json(body): Json<Value>) -> Respons
         .unwrap_or_else(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":e.to_string()}))).into_response())
 }
 
+pub async fn post_os_update_check(headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if let Err(resp) = check_auth(&headers, &body) {
+        return resp;
+    }
+    tokio::task::spawn_blocking(|| os_ctl_response("os-update-check", None))
+        .await
+        .unwrap_or_else(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":e.to_string()}))).into_response())
+}
+
+pub async fn post_os_update_apply(headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if let Err(resp) = check_auth(&headers, &body) {
+        return resp;
+    }
+    tokio::task::spawn_blocking(|| os_ctl_response("os-update-apply", None))
+        .await
+        .unwrap_or_else(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":e.to_string()}))).into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
