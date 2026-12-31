@@ -2006,6 +2006,7 @@ dependencies = [
  "hrpc-mod-z13-hw",
  "hrpc-proto",
  "hrpc-web",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

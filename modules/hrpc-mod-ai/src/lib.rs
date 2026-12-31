@@ -108,6 +108,10 @@ impl AiModule {
         models::resolve_safe_path(Path::new(&dir), rel)
     }
 
+    pub fn comfy_port(&self) -> u16 {
+        comfy::port_from_url(&self.cfg.lock().comfy_url, 8188)
+    }
+
     fn status_json(&self) -> Value {
         let cfg = self.cfg.lock().clone();
         let port = comfy::port_from_url(&cfg.comfy_url, 8188);
@@ -131,6 +135,7 @@ impl AiModule {
             "models_dir": cfg.models_dir,
             "images_dir": cfg.images_dir,
             "comfy_url": cfg.comfy_url,
+            "comfy_port": port,
             "comfy_running": comfy_running,
             "comfy_stats": stats,
             "comfy_slot": {

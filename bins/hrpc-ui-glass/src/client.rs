@@ -171,6 +171,97 @@ impl UiSnapshot {
             .map(|m| m.tags.as_slice())
             .unwrap_or(&[])
     }
+
+    /// Resolves `(fleet_ip, edge_port)` for either an explicit remote host target,
+    /// the top-bar active peer target, or the local node's advertised `fleet_address`.
+    pub fn resolve_fleet_host(&self, host_target: Option<&str>) -> Option<(String, u16)> {
+        let lookup = host_target
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"))
+            .or_else(|| {
+                if self.is_local() {
+                    None
+                } else {
+                    Some(self.target.trim())
+                }
+            });
+        if let Some(target) = lookup {
+            if let Some(peer) = self.peers.iter().find(|p| {
+                p.name.eq_ignore_ascii_case(target)
+                    || p.address == target
+                    || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(target))
+            }) {
+                let port = if peer.port == 0 {
+                    hrpc_proto::DEFAULT_EDGE_PORT
+                } else {
+                    peer.port
+                };
+                return Some((peer.address.clone(), port));
+            }
+            return None;
+        }
+        self.manifest
+            .as_ref()
+            .and_then(|m| m.fleet_address.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|ip| (ip.to_string(), hrpc_proto::DEFAULT_EDGE_PORT))
+    }
+
+    /// Rewrites loopback URLs (`http://127.0.0.1:PORT/...` or `http://localhost:PORT/...`)
+    /// to use the resolved fleet IP while preserving scheme, port, and path.
+    pub fn rewrite_loopback_url(&self, raw_url: &str, host_target: Option<&str>) -> String {
+        let Some((addr, _)) = self.resolve_fleet_host(host_target) else {
+            return raw_url.to_string();
+        };
+        for (scheme, host) in [
+            ("http://", "127.0.0.1"),
+            ("http://", "localhost"),
+            ("https://", "127.0.0.1"),
+            ("https://", "localhost"),
+        ] {
+            let prefix = format!("{scheme}{host}");
+            if let Some(rest) = raw_url.strip_prefix(&prefix)
+                && (rest.is_empty() || rest.starts_with(':') || rest.starts_with('/') || rest.starts_with('?'))
+            {
+                let formatted_addr = if addr.contains(':') {
+                    format!("[{addr}]")
+                } else {
+                    addr
+                };
+                return format!("{scheme}{formatted_addr}{rest}");
+            }
+        }
+        raw_url.to_string()
+    }
+
+    /// Returns `http://<fleet_ip>:<edge_port>` when known, else `fallback_local_base`.
+    pub fn fleet_edge_base_url(&self, host_target: Option<&str>, fallback_local_base: &str) -> String {
+        if let Some((addr, port)) = self.resolve_fleet_host(host_target) {
+            let host = if addr.contains(':') {
+                format!("[{addr}]")
+            } else {
+                addr
+            };
+            format!("http://{host}:{port}")
+        } else {
+            fallback_local_base.trim_end_matches('/').to_string()
+        }
+    }
+
+    /// Builds a fleet-reachable URL via the target node's allowlisted `/proxy/{service}` route.
+    pub fn fleet_proxy_url(
+        &self,
+        host_target: Option<&str>,
+        service: &str,
+        suffix: &str,
+        fallback_local_base: &str,
+    ) -> String {
+        format!(
+            "{}/proxy/{service}{suffix}",
+            self.fleet_edge_base_url(host_target, fallback_local_base)
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -819,5 +910,79 @@ fn refresh_snapshot(
     s.peers = peers;
     for (k, v) in fetched {
         s.rpc_cache.insert(k, v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_peer(name: &str, addr: &str) -> PeerInfo {
+        PeerInfo {
+            name: name.into(),
+            address: addr.into(),
+            os: "windows".into(),
+            online: true,
+            source: "tailscale".into(),
+            aliases: vec![],
+            node_id: Some("peer-1".into()),
+            port: hrpc_proto::DEFAULT_EDGE_PORT,
+            rtt_ms: Some(5),
+            capabilities: vec![],
+            modules: vec![],
+            update: None,
+            last_seen_epoch_s: None,
+        }
+    }
+
+    #[test]
+    fn rewrites_loopback_urls_to_remote_peer_and_local_fleet_address() {
+        let snap = UiSnapshot {
+            online: true,
+            target: "local".into(),
+            manifest: Some(NodeManifest {
+                protocol_version: 1,
+                node_id: "self-1".into(),
+                hostname: "JASPERS_PC".into(),
+                os: "windows".into(),
+                arch: "x86_64".into(),
+                slot: hrpc_proto::SlotId::A,
+                role: hrpc_proto::SlotRole::Active,
+                daemon_version: "0.1.0".into(),
+                pid: 1,
+                rss_bytes: 1024,
+                uptime_secs: 1,
+                tags: vec![],
+                hardware: Default::default(),
+                modules: vec![],
+                update: None,
+                fleet_address: Some("100.89.33.22".into()),
+            }),
+            peers: vec![sample_peer("ROG_Flow", "100.104.85.38")],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            snap.rewrite_loopback_url("http://127.0.0.1:8188", Some("ROG_Flow")),
+            "http://100.104.85.38:8188"
+        );
+        assert_eq!(
+            snap.rewrite_loopback_url("http://localhost:8188/", None),
+            "http://100.89.33.22:8188/"
+        );
+        assert_eq!(
+            snap.fleet_proxy_url(Some("ROG_Flow"), "lmchat", "/", "http://127.0.0.1:7472"),
+            "http://100.104.85.38:7472/proxy/lmchat/"
+        );
+        assert_eq!(
+            snap.fleet_proxy_url(None, "openai", "/v1", "http://127.0.0.1:7472"),
+            "http://100.89.33.22:7472/proxy/openai/v1"
+        );
+
+        let fallback = UiSnapshot::default();
+        assert_eq!(
+            fallback.fleet_edge_base_url(None, "http://127.0.0.1:7472/"),
+            "http://127.0.0.1:7472"
+        );
     }
 }

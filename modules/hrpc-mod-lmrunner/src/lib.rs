@@ -509,10 +509,55 @@ impl LmRunnerModule {
             .map(|t| t.endpoint_url.clone())
     }
 
+    pub fn bridge_port(&self) -> u16 {
+        self.cfg.lock().bridge_port
+    }
+
+    /// Resolves an allowlisted loopback-only service alias to its local port for `hrpcd`'s `/proxy/*` route.
+    pub fn resolve_proxy_port(&self, service: &str) -> Option<u16> {
+        let cfg = self.cfg.lock().clone();
+        match service.to_ascii_lowercase().as_str() {
+            "lmchat" => Some(cfg.bridge_port),
+            "lemonade" => Some(13305),
+            "gufo" => cfg
+                .runners
+                .iter()
+                .find(|r| r.id.eq_ignore_ascii_case("gufo"))
+                .map(|r| r.port)
+                .or(Some(8080)),
+            "halobox" => cfg
+                .runners
+                .iter()
+                .find(|r| r.id.eq_ignore_ascii_case("halobox"))
+                .map(|r| r.port)
+                .or(Some(8083)),
+            "openai" => {
+                let tel = self.probe_all();
+                if let Some(online) = tel.iter().find(|t| t.online && t.openai_compat) {
+                    return Some(online.port);
+                }
+                match cfg.active_runner.to_ascii_lowercase().as_str() {
+                    "halobox" => Some(8083),
+                    "lemonade" => Some(13305),
+                    _ => Some(8080),
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn status_json(&self) -> Value {
         let cfg = self.cfg.lock().clone();
         let tel = self.probe_all();
         let active_openai = self.active_local_openai_url(&tel);
+        let fleet_addr = hrpc_mesh::cached_self_address();
+        let fleet_bridge_url = fleet_addr
+            .as_deref()
+            .map(|ip| format!("http://{ip}:7472/proxy/lmchat/"));
+        let fleet_openai_url = match (active_openai.is_some(), fleet_addr.as_deref()) {
+            (true, Some(ip)) => Some(format!("http://{ip}:7472/proxy/openai/v1")),
+            _ => None,
+        };
         let models_count = catalog::scan_gguf_models(&cfg.model_dirs, &cfg.sidecar_dirs).len();
         let datasets_count = catalog::scan_datasets(&cfg.datasets_dir).len();
         let bridge_online = runtime::is_port_open("127.0.0.1", cfg.bridge_port);
@@ -538,6 +583,9 @@ impl LmRunnerModule {
             "bridge_port": cfg.bridge_port,
             "bridge_online": bridge_online,
             "bridge_url": format!("http://127.0.0.1:{}/", cfg.bridge_port),
+            "fleet_address": fleet_addr,
+            "fleet_bridge_url": fleet_bridge_url,
+            "fleet_openai_url": fleet_openai_url,
             "control_mutex_held": self.control_mutex.lock().is_some(),
             "lemond_online": lemond_online,
             "keep_awake_active": self.keep_awake_active.load(Ordering::Relaxed),
@@ -682,10 +730,13 @@ impl HrpcModule for LmRunnerModule {
                     std::thread::sleep(Duration::from_millis(300));
                 }
                 let spawned = runtime::ensure_bridge(&cfg)?;
+                let fleet_bridge_url = hrpc_mesh::cached_self_address()
+                    .map(|ip| format!("http://{ip}:7472/proxy/lmchat/"));
                 Ok(json!({
                     "ok": true,
                     "spawned": spawned,
                     "bridge_url": format!("http://127.0.0.1:{}/", cfg.bridge_port),
+                    "fleet_bridge_url": fleet_bridge_url,
                 }))
             }
             "lmrunner.bridge_stop" => {

@@ -369,6 +369,7 @@ pre.log{
     <div class="glass card">
       <h3>ComfyUI Runner <span class="badge" id="comfy-badge">—</span></h3>
       <div class="row">
+        <a class="btn primary" id="btn-comfy-webui" href="#" target="_blank" rel="noopener">Open ComfyUI ↗</a>
         <button class="btn good" onclick="aiOp('ai.comfy_launch')">Launch ComfyUI</button>
         <button class="btn danger" onclick="aiOp('ai.comfy_stop')">Stop</button>
         <button class="btn" onclick="aiOp('ai.comfy_interrupt')">Interrupt</button>
@@ -842,7 +843,11 @@ async function loadAi(){
     const s = await rpc('ai.status');
     $('comfy-badge').textContent = s.comfy_running?'Online':'Stopped';
     $('comfy-badge').className = 'badge '+(s.comfy_running?'active':'stopped');
-    let extra = `Models: ${s.models_dir||'unset'} • Downloads: ${s.active_downloads}`;
+    const comfyPort = s.comfy_port || 8188;
+    const comfyUrl = `${window.location.protocol}//${window.location.hostname}:${comfyPort}/`;
+    const comfyBtn = $('btn-comfy-webui');
+    if(comfyBtn) comfyBtn.href = comfyUrl;
+    let extra = `WebUI: ${comfyUrl} • Models: ${s.models_dir||'unset'} • Downloads: ${s.active_downloads}`;
     const dev = s.comfy_stats?.devices?.[0];
     if(dev) extra += ` • VRAM ${((dev.vram_total-dev.vram_free)/1073741824).toFixed(1)}/${(dev.vram_total/1073741824).toFixed(1)} GB`;
     $('ai-meta').textContent = extra;

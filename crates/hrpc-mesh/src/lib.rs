@@ -10,6 +10,35 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type PeerTable = Arc<RwLock<Vec<PeerInfo>>>;
 
+static SELF_FLEET_ADDR: RwLock<Option<String>> = RwLock::new(None);
+
+/// Returns this node's cached fleet (Tailscale) IP address, if discovered.
+pub fn cached_self_address() -> Option<String> {
+    SELF_FLEET_ADDR.read().clone()
+}
+
+/// Parses `Self.TailscaleIPs` from `tailscale status --json`, preferring IPv4.
+pub fn parse_tailscale_self_ip(raw_json: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(raw_json).ok()?;
+    let ips = val.pointer("/Self/TailscaleIPs")?.as_array()?;
+    let strs: Vec<&str> = ips
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    strs.iter()
+        .find(|s| !s.contains(':'))
+        .or_else(|| strs.first())
+        .map(|s| (*s).to_string())
+}
+
+/// Runs a single fast `tailscale status --json` probe to seed `cached_self_address()`.
+pub fn refresh_self_address_now() -> Option<String> {
+    let _ = discover_tailscale_candidates();
+    cached_self_address()
+}
+
 pub fn new_peer_table() -> PeerTable {
     Arc::new(RwLock::new(Vec::new()))
 }
@@ -101,6 +130,9 @@ fn discover_tailscale_candidates() -> Vec<PeerInfo> {
             continue;
         };
         if serde_json::from_str::<Value>(&raw).is_ok() {
+            if let Some(self_ip) = parse_tailscale_self_ip(&raw) {
+                *SELF_FLEET_ADDR.write() = Some(self_ip);
+            }
             return parse_tailscale_peers(&raw);
         }
     }
@@ -449,5 +481,19 @@ mod tests {
             ))
             .unwrap_err();
         assert!(err.contains("not online"));
+    }
+
+    #[test]
+    fn parses_tailscale_self_ipv4() {
+        let sample = r#"{
+            "Self": { "TailscaleIPs": ["fd7a:115c:a1e0::5901:2191", "100.89.33.22"] }
+        }"#;
+        assert_eq!(parse_tailscale_self_ip(sample).as_deref(), Some("100.89.33.22"));
+        let ipv6_only = r#"{ "Self": { "TailscaleIPs": ["fd7a:115c:a1e0::1"] } }"#;
+        assert_eq!(
+            parse_tailscale_self_ip(ipv6_only).as_deref(),
+            Some("fd7a:115c:a1e0::1")
+        );
+        assert_eq!(parse_tailscale_self_ip("{}"), None);
     }
 }

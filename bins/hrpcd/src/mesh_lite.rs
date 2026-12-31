@@ -591,6 +591,7 @@ mod tests {
             hardware: HardwareSummary::default(),
             modules: vec![],
             update: None,
+            fleet_address: None,
         }
     }
 

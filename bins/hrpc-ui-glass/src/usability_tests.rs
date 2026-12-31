@@ -149,6 +149,7 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
         },
         modules: modules.clone(),
         update: None,
+        fleet_address: None,
     };
 
     let edge = EdgeStatus {

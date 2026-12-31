@@ -831,6 +831,7 @@ mod tests {
                 hardware: Default::default(),
                 modules: Vec::new(),
                 update: None,
+                fleet_address: None,
             }),
             modules: vec![mod_item("telemetry"), mod_item("power")],
             peers: vec![

@@ -34,8 +34,22 @@ impl LmRunnerPanel {
             .and_then(|v| v.get("openai_compat_active").and_then(|x| x.as_bool()))
             .unwrap_or(false);
         let active_url = st
-            .and_then(|v| v.get("active_openai_url").and_then(|x| x.as_str()))
-            .unwrap_or("None active");
+            .and_then(|v| v.get("fleet_openai_url").and_then(|x| x.as_str()))
+            .map(|s| s.to_string())
+            .or_else(|| {
+                if compat {
+                    Some(ctx.snap.fleet_proxy_url(
+                        host_target,
+                        "openai",
+                        "/v1",
+                        ctx.client.base_url(),
+                    ))
+                } else {
+                    st.and_then(|v| v.get("active_openai_url").and_then(|x| x.as_str()))
+                        .map(|u| ctx.snap.rewrite_loopback_url(u, host_target))
+                }
+            })
+            .unwrap_or_else(|| "None active".into());
         let bin = st
             .and_then(|v| v.get("llama_server_bin").and_then(|x| x.as_str()))
             .unwrap_or("Not slotted in");
@@ -46,9 +60,12 @@ impl LmRunnerPanel {
             .and_then(|v| v.get("bridge_online").and_then(|x| x.as_bool()))
             .unwrap_or(false);
         let bridge_url = st
-            .and_then(|v| v.get("bridge_url").and_then(|x| x.as_str()))
-            .unwrap_or("http://127.0.0.1:8089/")
-            .to_string();
+            .and_then(|v| v.get("fleet_bridge_url").and_then(|x| x.as_str()))
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                ctx.snap
+                    .fleet_proxy_url(host_target, "lmchat", "/", ctx.client.base_url())
+            });
         let mutex_held = st
             .and_then(|v| v.get("control_mutex_held").and_then(|x| x.as_bool()))
             .unwrap_or(false);
@@ -94,6 +111,7 @@ impl LmRunnerPanel {
                 );
             });
             ui.secondary(&format!("Active URL: {active_url}"));
+            ui.caption(&format!("LM Chat URL: {bridge_url}"));
             ui.caption(&format!("Server Binary (zero-copy): {bin}"));
 
             ui.horizontal_wrap(|ui| {
@@ -221,7 +239,17 @@ impl LmRunnerPanel {
                         .map(|k| format!("{:.0}% KV", k * 100.0))
                         .unwrap_or_else(|| "—".into());
 
-                    ui.horizontal(|ui| {
+                    let raw_ep = r
+                        .get("endpoint_url")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    let runner_fleet_url = if id.eq_ignore_ascii_case("comfyui") || id.eq_ignore_ascii_case("comfy") {
+                        ctx.snap.rewrite_loopback_url(raw_ep, host_target)
+                    } else {
+                        ctx.snap.fleet_proxy_url(host_target, id, "/", ctx.client.base_url())
+                    };
+
+                    ui.horizontal_wrap(|ui| {
                         badge_pill(
                             ui,
                             if online { "UP" } else { "OFF" },
@@ -233,6 +261,9 @@ impl LmRunnerPanel {
                         );
                         ui.space(6.0);
                         ui.label(&format!("{name} (:{port})  •  {tok_s}  •  {slots_s}  •  {kv}"));
+                        if online && ui.button("Open ↗").clicked() {
+                            let _ = hrpc_hal::open_url_in_browser(&runner_fleet_url);
+                        }
                         if let Some(p) = pid
                             && ui.add(Button::new("Unload").tinted(Color::RED)).clicked()
                         {
@@ -245,6 +276,9 @@ impl LmRunnerPanel {
                             );
                         }
                     });
+                    if online {
+                        ui.caption(&format!("  {runner_fleet_url}"));
+                    }
                 }
             }
 

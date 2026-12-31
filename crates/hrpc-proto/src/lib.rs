@@ -189,6 +189,8 @@ pub struct NodeManifest {
     pub modules: Vec<ModuleStatus>,
     #[serde(default)]
     pub update: Option<NodeUpdateSummary>,
+    #[serde(default)]
+    pub fleet_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

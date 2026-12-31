@@ -8,14 +8,17 @@ mod setup;
 
 #[cfg(feature = "ai")]
 use axum::extract::Query;
-use axum::extract::{Path as AxumPath, State};
+use axum::body::Body;
+use axum::extract::{Path as AxumPath, Request, State};
 #[cfg(feature = "ai")]
+use axum::http::header;
+#[cfg(not(feature = "ai"))]
 use axum::http::header;
 use axum::http::StatusCode;
 #[cfg(feature = "web")]
 use axum::response::Html;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use hrpc_core::{
@@ -69,8 +72,11 @@ pub(crate) struct DaemonState {
     pub(crate) modules: Arc<ModuleManager>,
     #[cfg(feature = "ai")]
     pub(crate) ai_mod: Arc<AiModule>,
+    #[cfg(feature = "lmrunner")]
+    pub(crate) lmrunner_mod: Arc<LmRunnerModule>,
     #[cfg(feature = "update")]
     pub(crate) update_mod: Arc<UpdateModule>,
+    pub(crate) proxy_client: reqwest::Client,
     pub(crate) peers: PeerTable,
     pub(crate) web_enabled: bool,
     pub(crate) started_at: Instant,
@@ -97,6 +103,7 @@ impl DaemonState {
             update: Some(self.update_mod.current_summary()),
             #[cfg(not(feature = "update"))]
             update: None,
+            fleet_address: hrpc_mesh::cached_self_address(),
         }
     }
 }
@@ -383,6 +390,144 @@ async fn get_ai_not_compiled() -> Response {
         .into_response()
 }
 
+fn resolve_allowlisted_proxy_port(st: &DaemonState, service: &str) -> Option<u16> {
+    let svc = service.trim().to_ascii_lowercase();
+    if svc == "comfy" || svc == "comfyui" {
+        #[cfg(feature = "ai")]
+        {
+            return Some(st.ai_mod.comfy_port());
+        }
+        #[cfg(not(feature = "ai"))]
+        {
+            return None;
+        }
+    }
+    #[cfg(feature = "lmrunner")]
+    {
+        return st.lmrunner_mod.resolve_proxy_port(&svc);
+    }
+    #[cfg(not(feature = "lmrunner"))]
+    {
+        let _ = st;
+        None
+    }
+}
+
+async fn forward_proxy_to_loopback(st: &DaemonState, port: u16, rest: &str, req: Request) -> Response {
+    let query = req
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let trimmed = rest.trim_start_matches('/');
+    let target_url = if trimmed.is_empty() {
+        format!("http://127.0.0.1:{port}/{query}")
+    } else {
+        format!("http://127.0.0.1:{port}/{trimmed}{query}")
+    };
+
+    let method = req.method().clone();
+    let content_type = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let accept = req
+        .headers()
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let authorization = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, format!("proxy body read error: {e}")).into_response();
+        }
+    };
+
+    let mut out_req = st.proxy_client.request(method, &target_url);
+    if let Some(ct) = content_type {
+        out_req = out_req.header(reqwest::header::CONTENT_TYPE, ct);
+    }
+    if let Some(acc) = accept {
+        out_req = out_req.header(reqwest::header::ACCEPT, acc);
+    }
+    if let Some(auth) = authorization {
+        out_req = out_req.header(reqwest::header::AUTHORIZATION, auth);
+    }
+    if !body_bytes.is_empty() {
+        out_req = out_req.body(body_bytes);
+    }
+
+    match out_req.send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16())
+                .unwrap_or(StatusCode::BAD_GATEWAY);
+            let ct = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let bytes = resp.bytes().await.unwrap_or_default();
+            let mut builder = Response::builder().status(status);
+            if let Some(ct) = ct {
+                builder = builder.header(header::CONTENT_TYPE, ct);
+            }
+            if let Some(loc) = loc {
+                builder = builder.header(header::LOCATION, loc);
+            }
+            builder.body(Body::from(bytes)).unwrap_or_else(|_| {
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            })
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": format!("runner service unreachable: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn proxy_runner_root(
+    State(st): State<Arc<DaemonState>>,
+    AxumPath(service): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let Some(port) = resolve_allowlisted_proxy_port(&st, &service) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("unknown proxy service '{service}'") })),
+        )
+            .into_response();
+    };
+    forward_proxy_to_loopback(&st, port, "", req).await
+}
+
+async fn proxy_runner_path(
+    State(st): State<Arc<DaemonState>>,
+    AxumPath((service, rest)): AxumPath<(String, String)>,
+    req: Request,
+) -> Response {
+    let Some(port) = resolve_allowlisted_proxy_port(&st, &service) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("unknown proxy service '{service}'") })),
+        )
+            .into_response();
+    };
+    forward_proxy_to_loopback(&st, port, &rest, req).await
+}
+
 async fn internal_health(State(st): State<Arc<DaemonState>>) -> Json<Value> {
     Json(json!({
         "ok": true,
@@ -578,10 +723,11 @@ async fn main() {
 
     // Register cross-platform zero-copy LM-Runner / Local LLM module.
     #[cfg(feature = "lmrunner")]
-    {
-        let lmrunner_mod = LmRunnerModule::new(tokio::runtime::Handle::current(), Arc::clone(&peers));
-        modules.register(lmrunner_mod, cfg.module_enabled("lmrunner").unwrap_or(true));
-    }
+    let lmrunner_mod = {
+        let m = LmRunnerModule::new(tokio::runtime::Handle::current(), Arc::clone(&peers));
+        modules.register(m.clone(), cfg.module_enabled("lmrunner").unwrap_or(true));
+        m
+    };
 
     // Register Fleet Wire ecosystem messaging & alert bus (after all other modules so watchdog sees all).
     #[cfg(feature = "wire")]
@@ -629,6 +775,16 @@ async fn main() {
         m
     };
 
+    if cfg.tailscale_discovery {
+        let _ = hrpc_mesh::refresh_self_address_now();
+    }
+
+    let proxy_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("build runner proxy client");
+
     if args.check {
         let m = NodeManifest {
             protocol_version: PROTOCOL_VERSION,
@@ -649,6 +805,7 @@ async fn main() {
             update: Some(update_mod.current_summary()),
             #[cfg(not(feature = "update"))]
             update: None,
+            fleet_address: hrpc_mesh::cached_self_address(),
         };
         println!("{}", serde_json::to_string_pretty(&m).unwrap());
         return;
@@ -704,8 +861,11 @@ async fn main() {
         modules,
         #[cfg(feature = "ai")]
         ai_mod,
+        #[cfg(feature = "lmrunner")]
+        lmrunner_mod,
         #[cfg(feature = "update")]
         update_mod,
+        proxy_client,
         peers,
         web_enabled: cfg.web_enabled,
         started_at: Instant::now(),
@@ -741,7 +901,9 @@ async fn main() {
         .route("/hrpc/v1/peers", get(get_peers))
         .route("/hrpc/v1/modules", get(get_modules))
         .route("/hrpc/v1/modules/{id}/toggle", post(post_toggle_module))
-        .route("/hrpc/v1/call", post(post_call));
+        .route("/hrpc/v1/call", post(post_call))
+        .route("/proxy/{service}", any(proxy_runner_root))
+        .route("/proxy/{service}/{*rest}", any(proxy_runner_path));
     #[cfg(feature = "ai")]
     let app = app
         .route("/hrpc/v1/ai/preview", get(get_ai_preview))

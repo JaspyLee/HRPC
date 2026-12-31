@@ -18,6 +18,14 @@ impl AiPanel {
     }
 
     fn studio_url(ctx: &PanelContext<'_>, host_target: Option<&str>, view: &str) -> String {
+        if let Some((addr, port)) = ctx.snap.resolve_fleet_host(host_target) {
+            let host = if addr.contains(':') {
+                format!("[{addr}]")
+            } else {
+                addr
+            };
+            return format!("http://{host}:{port}/models#{view}");
+        }
         let base = ctx.client.base_url();
         if let Some(host) = host_target {
             format!("{base}/models?target={host}#{view}")
@@ -58,6 +66,11 @@ impl AiPanel {
             })
             .unwrap_or_default();
 
+        let raw_comfy_url = st
+            .and_then(|v| v.get("comfy_url").and_then(|x| x.as_str()))
+            .unwrap_or("http://127.0.0.1:8188");
+        let comfy_fleet_url = ctx.snap.rewrite_loopback_url(raw_comfy_url, host_target);
+
         ui.horizontal(|ui| {
             ui.heading("ComfyUI Runner");
             ui.space(8.0);
@@ -73,8 +86,12 @@ impl AiPanel {
             ui.space(6.0);
             ui.caption(&format!("{nodes_cnt} custom nodes{vram_str}"));
         });
+        ui.caption(&format!("WebUI: {comfy_fleet_url}"));
 
         ui.horizontal_wrap(|ui| {
+            if ui.button("Open ComfyUI ↗").clicked() {
+                let _ = hrpc_hal::open_url_in_browser(&comfy_fleet_url);
+            }
             if ui.prominent_button("Launch").clicked() {
                 ctx.client.call_rpc_on(
                     target_owned(),

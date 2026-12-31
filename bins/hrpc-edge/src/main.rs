@@ -551,6 +551,16 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let accept = req
+        .headers()
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let authorization = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     let setup_token = req
         .headers()
         .get("x-hrpc-setup-token")
@@ -568,6 +578,12 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
     if let Some(ct) = content_type {
         out_req = out_req.header(reqwest::header::CONTENT_TYPE, ct);
     }
+    if let Some(acc) = accept {
+        out_req = out_req.header(reqwest::header::ACCEPT, acc);
+    }
+    if let Some(auth) = authorization {
+        out_req = out_req.header(reqwest::header::AUTHORIZATION, auth);
+    }
     if let Some(tok) = setup_token {
         out_req = out_req.header("x-hrpc-setup-token", tok);
     }
@@ -584,10 +600,18 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.to_string());
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
             let bytes = resp.bytes().await.unwrap_or_default();
             let mut builder = Response::builder().status(status);
             if let Some(ct) = ct {
                 builder = builder.header(header::CONTENT_TYPE, ct);
+            }
+            if let Some(loc) = loc {
+                builder = builder.header(header::LOCATION, loc);
             }
             builder.body(Body::from(bytes)).unwrap_or_else(|_| {
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()

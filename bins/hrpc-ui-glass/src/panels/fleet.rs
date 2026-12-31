@@ -1508,6 +1508,7 @@ mod tests {
                 hardware: Default::default(),
                 modules: vec![],
                 update: None,
+                fleet_address: None,
             }),
             modules: vec![hrpc_proto::ModuleStatus {
                 id: "oem_updates".into(),
@@ -1634,6 +1635,7 @@ mod tests {
                     verified_sha: Some("15d96a4".into()),
                     ..Default::default()
                 }),
+                fleet_address: None,
             }),
             peers: vec![
                 hrpc_proto::PeerInfo {
