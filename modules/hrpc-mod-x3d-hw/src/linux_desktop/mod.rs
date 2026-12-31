@@ -6,6 +6,7 @@
 mod nvml;
 mod power_plan;
 mod sensors;
+mod thermal;
 
 use hrpc_core::{HrpcConfig, HrpcModule, ModuleManager};
 use hrpc_mod_power::engine::PowerTelemetryInput;
@@ -22,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
+use thermal::{LinuxThermalControl, ThermalControlConfig, ThermalEnvelopePatch};
 
 const MAX_LOG_LINES: usize = 64;
 
@@ -37,6 +39,7 @@ struct LinuxHub {
     sys_info: LinuxSystemInfo,
     is_admin: bool,
     gpu: Arc<LinuxGpuControl>,
+    thermal: Arc<LinuxThermalControl>,
     reader: Mutex<LinuxSensorReader>,
     snapshot: Mutex<LinuxSnapshot>,
     power_mod: Arc<PowerModule>,
@@ -59,6 +62,9 @@ impl LinuxHub {
             let mut r = self.reader.lock();
             (r.read_cpu(), r.read_memory(), r.read_fan_rpms())
         };
+        if let Some(warn) = self.thermal.watchdog_check(cpu.temp_c) {
+            self.log(warn);
+        }
         let gpu = self.gpu.read_telemetry();
         let _ = self.power_mod.ingest(PowerTelemetryInput {
             apu_package_w: cpu.package_w,
@@ -250,7 +256,7 @@ impl HrpcModule for LinuxTuningModule {
             name: "Performance & Tuning".into(),
             category: "Hardware / Power".into(),
             version: "0.1.0".into(),
-            description: "Generic OS power profile control (silent / balanced / turbo) and optional NVIDIA NVML GPU power-limit caps.".into(),
+            description: "Generic OS power profiles, indirect CPU thermal envelope (RAPL/TCC/intel_pstate), GPU power limits, and guarded opt-in BIOS/SMM fan controls.".into(),
             exclusive_hardware: false,
         }
     }
@@ -260,6 +266,7 @@ impl HrpcModule for LinuxTuningModule {
         if self.hub.gpu.is_connected() {
             caps.push("gpu_power_limit".into());
         }
+        caps.extend(self.hub.thermal.capabilities());
         caps
     }
 
@@ -281,6 +288,7 @@ impl HrpcModule for LinuxTuningModule {
 
     fn stop(&self) -> Result<(), String> {
         self.running.store(false, Ordering::Relaxed);
+        self.hub.thermal.revert_experimental_smm_to_auto();
         Ok(())
     }
 
@@ -291,6 +299,7 @@ impl HrpcModule for LinuxTuningModule {
 
     fn yield_exclusive(&self) -> Result<(), String> {
         *self.role.lock() = SlotRole::Standby;
+        self.hub.thermal.revert_experimental_smm_to_auto();
         Ok(())
     }
 
@@ -323,22 +332,92 @@ impl HrpcModule for LinuxTuningModule {
                     "profile": {
                         "gpu_power_watts": gpu_limit_w,
                     },
+                    "thermal": self.hub.thermal.status_json(),
                     "is_admin": self.hub.is_admin,
                 }))
             }
+            "tuning.thermal_status" => Ok(self.hub.thermal.status_json()),
             "tuning.set_mode" => {
                 let mode = params
                     .get("mode")
                     .and_then(|v| v.as_str())
                     .unwrap_or("balanced");
                 let (key, label, os_profile) = power_plan::set_mode(mode)?;
+                let mut notes = vec![format!("OS power profile -> {os_profile}")];
+                let mut thermal_skipped = Vec::new();
+                if self.hub.thermal.apply_on_mode_change() {
+                    let patch = self.hub.thermal.preset_for_mode(key);
+                    let rep = self.hub.thermal.apply_envelope(&patch);
+                    notes.extend(rep.applied);
+                    thermal_skipped = rep.skipped;
+                }
                 self.hub.log(format!("power profile -> {key} ({os_profile})"));
                 Ok(json!({
                     "mode": key,
                     "label": label,
                     "os_profile": os_profile,
-                    "notes": [format!("OS power profile -> {os_profile}")],
+                    "notes": notes,
+                    "thermal_skipped": thermal_skipped,
                 }))
+            }
+            "tuning.set_thermal_envelope" => {
+                let patch = ThermalEnvelopePatch {
+                    pl1_watts: params
+                        .get("pl1_watts")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32),
+                    pl2_watts: params
+                        .get("pl2_watts")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32),
+                    tcc_max_temp_c: params
+                        .get("tcc_max_temp_c")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32),
+                    no_turbo: params.get("no_turbo").and_then(|v| v.as_bool()),
+                    max_perf_pct: params
+                        .get("max_perf_pct")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32),
+                };
+                let rep = self.hub.thermal.apply_envelope(&patch);
+                for item in &rep.applied {
+                    self.hub.log(item.clone());
+                }
+                Ok(json!({
+                    "applied": rep.applied,
+                    "skipped": rep.skipped,
+                    "thermal": self.hub.thermal.status_json(),
+                }))
+            }
+            "tuning.set_bios_fan_override" => {
+                let enabled = params
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .ok_or_else(|| "missing boolean 'enabled'".to_string())?;
+                let res = self.hub.thermal.set_bios_fan_override(enabled)?;
+                self.hub.log(format!("BIOS FanCtrlOvrd -> {enabled}"));
+                Ok(res)
+            }
+            "tuning.probe_smm_fan" => {
+                let cpu_temp_c = self.hub.snapshot.lock().cpu.temp_c;
+                let res = self.hub.thermal.probe_smm_fan(cpu_temp_c)?;
+                self.hub.log("Completed experimental dell_smm fan probe (reverted to auto)");
+                Ok(res)
+            }
+            "tuning.set_smm_fan" => {
+                let mode = params
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("auto");
+                let pwm = params
+                    .get("pwm")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u8::try_from(n).ok());
+                let cpu_temp_c = self.hub.snapshot.lock().cpu.temp_c;
+                let res = self.hub.thermal.set_smm_fan(mode, pwm, cpu_temp_c)?;
+                self.hub.log(format!("dell_smm fan -> {mode} (pwm={pwm:?})"));
+                Ok(res)
             }
             "tuning.set_gpu_limit" => {
                 let watts = params
@@ -525,6 +604,9 @@ pub fn register_linux_desktop_modules(
 ) -> HardwareSummary {
     let sys_info = LinuxSystemInfo::detect();
     let gpu = Arc::new(LinuxGpuControl::new());
+    let thermal = Arc::new(LinuxThermalControl::detect(
+        ThermalControlConfig::from_hrpc_config(cfg),
+    ));
     let poll_interval_ms = cfg
         .module_u64("telemetry", "idle_interval_ms")
         .unwrap_or(5000)
@@ -533,6 +615,7 @@ pub fn register_linux_desktop_modules(
         sys_info,
         is_admin: hrpc_hal::is_elevated(),
         gpu: Arc::clone(&gpu),
+        thermal,
         reader: Mutex::new(LinuxSensorReader::new()),
         snapshot: Mutex::new(LinuxSnapshot::default()),
         power_mod: power,

@@ -41,6 +41,11 @@ allow_fuzzy_inference = true
 enabled = true
 default_profile = "balanced"
 disabled_drivers = []
+# Linux indirect thermal-envelope controls (RAPL PL1/PL2, TCC Offset, intel_pstate)
+apply_thermal_envelope = true
+# Guarded opt-ins (remain disabled by default for hardware/acoustic safety)
+allow_bios_fan_override = false
+experimental_smm_fan = false
 
 [modules.workloads]
 enabled = false

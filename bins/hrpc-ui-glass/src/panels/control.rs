@@ -35,7 +35,16 @@ pub struct ControlPanel {
     gpu_min_w: f32,
     gpu_max_w: f32,
     co_all: f32,
+    pl1_w: f32,
+    pl1_max_w: f32,
+    tcc_temp_c: f32,
+    tcc_min_c: f32,
+    tcc_max_c: f32,
+    max_perf_pct: f32,
+    max_perf_min: f32,
+    no_turbo: bool,
     synced_limits: bool,
+    synced_thermal: bool,
     supply_idx: usize,
     path_idx: usize,
     preset_idx: usize,
@@ -136,6 +145,147 @@ impl ControlPanel {
                         true,
                     );
                 }
+            }
+
+            if ctx.snap.has_capability("rapl_power_cap") {
+                let max_pl1 = if self.pl1_max_w >= 15.0 { self.pl1_max_w } else { 65.0 };
+                let cur_pl1 = self.pl1_w.clamp(15.0, max_pl1);
+                self.pl1_w = cur_pl1;
+                let writable = tuning
+                    .and_then(|v| v.pointer("/thermal/rapl/writable").and_then(|x| x.as_bool()))
+                    .unwrap_or(false);
+                ui.label(&format!("CPU PL1 Power Cap: {:.0} W", self.pl1_w));
+                if writable {
+                    if ui
+                        .add(
+                            Slider::new(&mut self.pl1_w, 15.0..=max_pl1)
+                                .step(5.0)
+                                .width(slider_w),
+                        )
+                        .released
+                    {
+                        ctx.client.call_rpc(
+                            "tuning.set_thermal_envelope",
+                            json!({ "pl1_watts": self.pl1_w.round() as u32 }),
+                            Some(format!("CPU PL1 -> {:.0}W", self.pl1_w)),
+                            true,
+                        );
+                    }
+                } else {
+                    ui.caption("Read-only (install packaging/linux thermal ACLs or tuned profiles)");
+                }
+            }
+
+            if ctx.snap.has_capability("tcc_temp_cap") {
+                let min_c = if self.tcc_min_c > 0.0 { self.tcc_min_c } else { 55.0 };
+                let max_c = if self.tcc_max_c > min_c { self.tcc_max_c } else { 100.0 };
+                self.tcc_temp_c = self.tcc_temp_c.clamp(min_c, max_c);
+                let writable = tuning
+                    .and_then(|v| v.pointer("/thermal/tcc/writable").and_then(|x| x.as_bool()))
+                    .unwrap_or(false);
+                ui.label(&format!("CPU Temp Ceiling (TCC): {:.0} °C", self.tcc_temp_c));
+                if writable
+                    && ui
+                        .add(
+                            Slider::new(&mut self.tcc_temp_c, min_c..=max_c)
+                                .step(1.0)
+                                .width(slider_w),
+                        )
+                        .released
+                {
+                    ctx.client.call_rpc(
+                        "tuning.set_thermal_envelope",
+                        json!({ "tcc_max_temp_c": self.tcc_temp_c.round() as u32 }),
+                        Some(format!("TCC ceiling -> {:.0}°C", self.tcc_temp_c)),
+                        true,
+                    );
+                }
+            }
+
+            if ctx.snap.has_capability("pstate_cap") {
+                let min_p = if self.max_perf_min > 0.0 { self.max_perf_min } else { 30.0 };
+                self.max_perf_pct = self.max_perf_pct.clamp(min_p, 100.0);
+                let writable = tuning
+                    .and_then(|v| v.pointer("/thermal/intel_pstate/writable").and_then(|x| x.as_bool()))
+                    .unwrap_or(false);
+                ui.horizontal(|ui| {
+                    ui.label(&format!("CPU Max Perf: {:.0}%", self.max_perf_pct));
+                    let turbo_lbl = if self.no_turbo { "Turbo: OFF" } else { "Turbo: ON" };
+                    if writable && ui.button(turbo_lbl).clicked() {
+                        self.no_turbo = !self.no_turbo;
+                        ctx.client.call_rpc(
+                            "tuning.set_thermal_envelope",
+                            json!({ "no_turbo": self.no_turbo }),
+                            Some(format!(
+                                "CPU Turbo -> {}",
+                                if self.no_turbo { "OFF" } else { "ON" }
+                            )),
+                            true,
+                        );
+                    }
+                });
+                if writable
+                    && ui
+                        .add(
+                            Slider::new(&mut self.max_perf_pct, min_p..=100.0)
+                                .step(5.0)
+                                .width(slider_w),
+                        )
+                        .released
+                {
+                    ctx.client.call_rpc(
+                        "tuning.set_thermal_envelope",
+                        json!({ "max_perf_pct": self.max_perf_pct.round() as u32 }),
+                        Some(format!("CPU Max Perf -> {:.0}%", self.max_perf_pct)),
+                        true,
+                    );
+                }
+            }
+
+            if ctx.snap.has_capability("fan_override_max") {
+                let cur = tuning
+                    .and_then(|v| {
+                        v.pointer("/thermal/bios_fan_override/current_value")
+                            .and_then(|x| x.as_str())
+                    })
+                    .unwrap_or("Disabled");
+                let is_on = cur.eq_ignore_ascii_case("Enabled");
+                if ui
+                    .button(if is_on {
+                        "BIOS Max Fan (100%): ON"
+                    } else {
+                        "BIOS Max Fan (100%): OFF"
+                    })
+                    .clicked()
+                {
+                    ctx.client.call_rpc(
+                        "tuning.set_bios_fan_override",
+                        json!({ "enabled": !is_on }),
+                        Some("BIOS fan override toggled (may require reboot)".into()),
+                        true,
+                    );
+                }
+            }
+
+            if ctx.snap.has_capability("fan_pwm_experimental") {
+                ui.horizontal(|ui| {
+                    if ui.button("Probe SMM Fan").clicked() {
+                        ctx.client.call_rpc(
+                            "tuning.probe_smm_fan",
+                            json!({}),
+                            Some("Experimental SMM fan probe complete".into()),
+                            true,
+                        );
+                    }
+                    if ui.button("Restore Auto Fan").clicked() {
+                        ctx.client.call_rpc(
+                            "tuning.set_smm_fan",
+                            json!({ "mode": "auto" }),
+                            Some("Fan returned to BIOS auto".into()),
+                            true,
+                        );
+                    }
+                });
             }
         });
     }
@@ -298,6 +448,44 @@ impl GlassPanel for ControlPanel {
                 .and_then(|v| v.as_f64())
                 .unwrap_or(-15.0) as f32;
             self.synced_limits = true;
+        }
+
+        if !self.synced_thermal
+            && let Some(th) = ctx.snap.rpc("tuning.status").and_then(|v| v.get("thermal"))
+        {
+            self.pl1_max_w = th
+                .pointer("/rapl/pl1_max_watts")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(65.0) as f32;
+            self.pl1_w = th
+                .pointer("/rapl/pl1_watts")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(self.pl1_max_w as f64) as f32;
+            self.tcc_min_c = th
+                .pointer("/tcc/min_temp_c")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(55.0) as f32;
+            self.tcc_max_c = th
+                .pointer("/tcc/tjmax_c")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(100.0) as f32;
+            self.tcc_temp_c = th
+                .pointer("/tcc/target_temp_c")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(self.tcc_max_c as f64) as f32;
+            self.max_perf_min = th
+                .pointer("/intel_pstate/min_perf_pct")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(30.0) as f32;
+            self.max_perf_pct = th
+                .pointer("/intel_pstate/max_perf_pct")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(100.0) as f32;
+            self.no_turbo = th
+                .pointer("/intel_pstate/no_turbo")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            self.synced_thermal = true;
         }
 
         if !self.synced_power_cfg

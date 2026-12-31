@@ -1,0 +1,12 @@
+# Optional HRPC thermal-envelope udev rules for locked-EC Intel/AMD Linux hosts.
+# Install to: /etc/udev/rules.d/99-hrpc-thermal.rules
+# Then run:   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Unprivileged TCC Offset ceiling control (discovered dynamically by type)
+SUBSYSTEM=="thermal", ATTR{type}=="TCC Offset", RUN+="/bin/sh -c 'chgrp wheel /sys$devpath/cur_state && chmod 0664 /sys$devpath/cur_state'"
+
+# Unprivileged Intel RAPL package-0 read (exact CPU wattage) + PL1/PL2 cap write
+SUBSYSTEM=="powercap", KERNEL=="intel-rapl:0", RUN+="/bin/sh -c 'chgrp wheel /sys$devpath/energy_uj /sys$devpath/constraint_0_power_limit_uw /sys$devpath/constraint_1_power_limit_uw && chmod 0440 /sys$devpath/energy_uj && chmod 0664 /sys$devpath/constraint_0_power_limit_uw /sys$devpath/constraint_1_power_limit_uw'"
+
+# OPTIONAL / EXPERIMENTAL: uncomment ONLY if opting into experimental_smm_fan = true
+# SUBSYSTEM=="hwmon", ATTR{name}=="dell_smm", RUN+="/bin/sh -c 'chgrp wheel /sys$devpath/pwm1 /sys$devpath/pwm1_enable && chmod 0664 /sys$devpath/pwm1 /sys$devpath/pwm1_enable'"

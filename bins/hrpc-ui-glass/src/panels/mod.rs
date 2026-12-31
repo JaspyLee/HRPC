@@ -170,7 +170,17 @@ mod tests {
             modules: vec![
                 fake_module("telemetry", &["sensors", "cpu_temp", "cpu_util", "gpu_nvml"]),
                 fake_module("power", &["wall_estimate", "topology_config", "session_kwh"]),
-                fake_module("tuning", &["profiles", "gpu_power_limit"]),
+                fake_module(
+                    "tuning",
+                    &[
+                        "profiles",
+                        "gpu_power_limit",
+                        "thermal_envelope",
+                        "rapl_power_cap",
+                        "tcc_temp_cap",
+                        "pstate_cap",
+                    ],
+                ),
                 fake_module("ops", &["os_services", "wol_target", "logs"]),
                 fake_module("assets", &["vault_mirror", "synced_vaults"]),
                 fake_module("library", &["library_client", "save_sync_client"]),
@@ -181,7 +191,13 @@ mod tests {
         let vis = reg.visible_indices(&snap);
         let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
         assert_eq!(ids, vec!["control", "modules", "fleet", "glass"]);
+        assert!(snap.has_capability("thermal_envelope"));
+        assert!(snap.has_capability("rapl_power_cap"));
+        assert!(snap.has_capability("tcc_temp_cap"));
+        assert!(snap.has_capability("pstate_cap"));
         assert!(!snap.has_capability("amd_smu"));
         assert!(!snap.has_capability("fan_curves"));
+        assert!(!snap.has_capability("fan_override_max"));
+        assert!(!snap.has_capability("fan_pwm_experimental"));
     }
 }
