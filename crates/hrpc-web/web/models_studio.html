@@ -322,9 +322,22 @@ nav button.active{
 .iv-meta{
   width:380px;max-width:92vw;border-left:1px solid rgba(255,255,255,.14);
   background:rgba(9,14,28,.96);overflow-y:auto;padding:58px 14px 20px;
-  display:flex;flex-direction:column;gap:12px;flex-shrink:0;
+  display:flex;flex-direction:column;gap:12px;flex-shrink:0;position:relative;
+  transition:transform .22s cubic-bezier(.22,1,.36,1),opacity .22s ease;
+  will-change:transform;overscroll-behavior:contain;
 }
+.iv-meta::before{
+  content:'';position:fixed;display:none;
+}
+.iv-meta.dragging{transition:none}
 .iv-meta.hidden{display:none}
+.iv-grab-pill{
+  align-self:center;width:44px;height:4px;border-radius:999px;
+  background:rgba(255,255,255,.28);margin:-4px 0 2px;flex-shrink:0;
+}
+.iv-meta-top{
+  display:flex;align-items:flex-start;justify-content:space-between;gap:8px;
+}
 @media(max-width:980px){
   .iv-meta{
     position:absolute;top:0;right:0;bottom:0;z-index:20;width:min(380px,92vw);
@@ -1831,33 +1844,150 @@ function applyIvZoom(){
   $('iv-zoom-reset').textContent = ivZoom.scale > 1.02 ? `${ivZoom.scale.toFixed(1)}×` : 'Fit';
 }
 
+function hideIvMeta(){
+  ivState.metaOpen = false;
+  const pane = $('iv-meta');
+  if(!pane) return;
+  pane.style.transform = '';
+  pane.style.opacity = '';
+  pane.classList.remove('dragging');
+  pane.classList.add('hidden');
+  showIvHud();
+}
+
 function renderIvMeta(sl, detail = null){
   const pane = $('iv-meta');
   pane.classList.toggle('hidden', !ivState.metaOpen);
+  if(ivState.metaOpen){
+    pane.style.transform = '';
+    pane.style.opacity = '';
+  }
   if(sl.mode === 'community'){
     const cm = sl.commItem || {};
-    const m = cm.meta || {};
+    const gd = sl.genData || null;
+    const gm = gd?.meta || {};
+    const bm = cm.meta || {};
+    const m = {
+      prompt: gm.prompt || bm.prompt || '',
+      negative_prompt: gm.negative_prompt || bm.negative_prompt || '',
+      sampler: gm.sampler || bm.sampler || null,
+      scheduler: gm.scheduler || bm.scheduler || null,
+      steps: gm.steps ?? bm.steps ?? null,
+      cfg: gm.cfg ?? bm.cfg ?? null,
+      seed: gm.seed ?? bm.seed ?? null,
+      denoise: gm.denoise ?? bm.denoise ?? null,
+      clip_skip: gm.clip_skip ?? bm.clip_skip ?? null,
+      engine: gm.engine || bm.engine || null,
+      model: gm.model || bm.model || null,
+      size: gm.size || bm.size || null,
+      vaes: Array.isArray(gm.vaes) ? gm.vaes : [],
+    };
+    const cs = gd?.comfy_settings || {};
+    const wl = gd?.wiring_layout || null;
+    const tools = Array.isArray(gd?.tools) ? gd.tools : [];
+    const techniques = Array.isArray(gd?.techniques) ? gd.techniques : [];
+    const resources = Array.isArray(gd?.resources) ? gd.resources : [];
     const reacts = (cm.stats?.heartCount || 0) + (cm.stats?.likeCount || 0);
+    const metaSub = [
+      `${cm.width || '?'}×${cm.height || '?'}`,
+      cm.id ? `CivitAI #${cm.id}` : '',
+      cm.base_model || '',
+      reacts ? `❤ ${reacts}` : '',
+    ].filter(Boolean).join(' • ');
+
+    const settingsPairs = [];
+    if(m.engine) settingsPairs.push(['Engine', m.engine]);
+    if(m.sampler) settingsPairs.push(['Sampler', m.sampler]);
+    if(m.scheduler) settingsPairs.push(['Scheduler', m.scheduler]);
+    if(m.steps != null) settingsPairs.push(['Steps', m.steps]);
+    if(m.cfg != null) settingsPairs.push(['CFG', m.cfg]);
+    if(cs.guidance != null) settingsPairs.push(['Guidance', cs.guidance]);
+    if(m.denoise != null) settingsPairs.push(['Denoise', m.denoise]);
+    else if(cs.denoise != null) settingsPairs.push(['Denoise', cs.denoise]);
+    if(m.seed != null) settingsPairs.push(['Seed', m.seed]);
+    if(m.clip_skip != null) settingsPairs.push(['CLIP Skip', m.clip_skip]);
+    else if(cs.clip_skip != null) settingsPairs.push(['CLIP Skip', cs.clip_skip]);
+    if(cs.shift != null) settingsPairs.push(['Shift', cs.shift]);
+    if(m.size) settingsPairs.push(['Size', m.size]);
+    if(cs.latent_width && cs.latent_height) settingsPairs.push(['Latent', `${cs.latent_width}×${cs.latent_height}${cs.batch_size > 1 ? ' ×' + cs.batch_size : ''}`]);
+    if(cs.upscaler) settingsPairs.push(['Upscaler', cs.upscaler]);
+    if(cs.scale_by != null) settingsPairs.push(['Scale', `${cs.scale_by}×`]);
+    if(m.model) settingsPairs.push(['Model', m.model]);
+    if(m.vaes.length) settingsPairs.push(['VAE', m.vaes.join(', ')]);
+
+    const catHtml = (wl?.categories || []).map(c =>
+      `<div class="wire-cat-row" title="${esc((c.nodes || []).join(', '))}"><span>${esc(c.category)}</span><span class="tag">${c.count}</span></div>`
+    ).join('');
+
     pane.innerHTML = `
-      <div>
-        <div style="font-weight:700;font-size:15px">${esc(cm.username || 'Community Image')}</div>
-        <div class="sub">${cm.width || '?'}×${cm.height || '?'} • CivitAI #${cm.id || ''}${reacts ? ' • ❤ ' + reacts : ''}</div>
+      <div class="iv-meta-top">
+        <div style="min-width:0;flex:1">
+          <div style="font-weight:700;font-size:15px">${esc(cm.username || 'Community Image')}</div>
+          <div class="sub">${esc(metaSub)}</div>
+        </div>
+        <button class="btn" id="iv-meta-hide" type="button" style="min-height:30px;padding:4px 10px;font-size:12px">Hide ›</button>
       </div>
-      ${(m.sampler || m.steps != null || m.cfg != null || m.seed != null || m.model) ? `<div class="meta-kv">
-        ${m.model ? `<div class="meta-cell" style="grid-column:1/-1"><div class="k">Model</div><div class="v">${esc(m.model)}</div></div>` : ''}
-        ${m.sampler ? `<div class="meta-cell"><div class="k">Sampler</div><div class="v">${esc(m.sampler)}</div></div>` : ''}
-        ${m.steps != null ? `<div class="meta-cell"><div class="k">Steps</div><div class="v">${esc(m.steps)}</div></div>` : ''}
-        ${m.cfg != null ? `<div class="meta-cell"><div class="k">CFG</div><div class="v">${esc(m.cfg)}</div></div>` : ''}
-        ${m.seed != null ? `<div class="meta-cell"><div class="k">Seed</div><div class="v">${esc(m.seed)}</div></div>` : ''}
-      </div>` : '<div class="sub">No embedded generation metadata provided.</div>'}
-      ${m.prompt ? `<div><div class="sub">Positive Prompt</div><div class="log-box" style="max-height:140px">${esc(m.prompt)}</div></div>` : ''}
-      ${m.negative_prompt ? `<div><div class="sub">Negative Prompt</div><div class="log-box" style="max-height:100px">${esc(m.negative_prompt)}</div></div>` : ''}
+      ${sl.genDataLoading ? `<div class="pill">Loading CivitAI generation data…</div>` : ''}
+      ${gd?.auth_required ? `<div class="glass card" style="padding:10px;gap:8px;border-color:rgba(251,191,36,.45)">
+        <div class="sub" style="color:#fef08a">${esc(gd.error || 'CivitAI API key required for extended metadata.')}</div>
+        <button class="btn warn" id="iv-open-settings" type="button">Open Settings</button>
+      </div>` : ''}
+      ${(gd?.process || tools.length || techniques.length) ? `<div class="tags">
+        ${gd?.process ? `<span class="tag cyan">${esc(String(gd.process).toUpperCase())}</span>` : ''}
+        ${tools.map(t => `<span class="tag ok">${esc(t)}</span>`).join('')}
+        ${techniques.map(t => `<span class="tag violet">${esc(t)}</span>`).join('')}
+      </div>` : ''}
+      ${resources.length ? `<div>
+        <div class="sub" style="margin-bottom:5px;font-weight:650">Resources Used (tap to open)</div>
+        <div class="tags" id="iv-comm-resources"></div>
+      </div>` : ''}
+      ${wl ? `<div class="glass card" style="padding:10px;gap:8px">
+        <div class="row" style="justify-content:space-between">
+          <span class="sub" style="font-weight:650">Wiring Layout</span>
+          <span class="tag cyan">${esc(wl.family)}</span>
+        </div>
+        <div class="sub">${wl.node_count} nodes • ${wl.link_count} links • ${wl.sampler_passes} pass(es)</div>
+        ${(wl.subfamilies || []).length ? `<div class="tags">${wl.subfamilies.map(sf => `<span class="tag violet">${esc(sf)}</span>`).join('')}</div>` : ''}
+        ${catHtml ? `<details><summary class="sub" style="cursor:pointer">Node Category Breakdown</summary><div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">${catHtml}</div></details>` : ''}
+      </div>` : ''}
+      ${settingsPairs.length ? `<div>
+        <div class="sub" style="margin-bottom:5px;font-weight:650">Generation Settings</div>
+        <div class="meta-kv">${settingsPairs.map(([k, v]) => `<div class="meta-cell" ${k === 'Model' || k === 'VAE' ? 'style="grid-column:1/-1"' : ''}><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('')}</div>
+      </div>` : (!sl.genDataLoading && !gd?.auth_required && !m.prompt && !resources.length ? '<div class="sub">No embedded generation metadata provided.</div>' : '')}
+      ${m.prompt ? `<div><div class="sub">Positive Prompt</div><div class="log-box" style="max-height:150px">${esc(m.prompt)}</div></div>` : ''}
+      ${m.negative_prompt ? `<div><div class="sub">Negative Prompt</div><div class="log-box" style="max-height:110px">${esc(m.negative_prompt)}</div></div>` : ''}
       <div class="row">
         ${m.prompt ? `<button class="btn" id="iv-copy-prompt" type="button">Copy Prompt</button>` : ''}
+        ${m.negative_prompt ? `<button class="btn" id="iv-copy-neg" type="button">Copy Negative</button>` : ''}
+        ${gd?.workflow_json ? `<button class="btn" id="iv-copy-wf" type="button">Copy Workflow JSON</button>` : ''}
+        ${cm.id ? `<a class="btn" href="https://civitai.com/images/${cm.id}" target="_blank" rel="noopener">CivitAI Page ↗</a>` : ''}
         <a class="btn" href="${esc(sl.src)}" target="_blank" rel="noopener">Open Original ↗</a>
       </div>
     `;
+    if($('iv-meta-hide')) $('iv-meta-hide').onclick = hideIvMeta;
+    if($('iv-open-settings')) $('iv-open-settings').onclick = () => $('settings-modal').classList.add('open');
+    const rbox = $('iv-comm-resources');
+    if(rbox){
+      for(const r of resources){
+        const role = String(r.model_type || 'model').toLowerCase();
+        const pill = document.createElement('span');
+        pill.className = `tag click ${modelTagClass(role)}`;
+        const ver = r.version_name ? ` (${r.version_name})` : '';
+        const w = r.strength != null ? ` · ${Number(r.strength).toFixed(2)}` : '';
+        pill.textContent = `${r.model_type || 'Model'}: ${r.model_name}${ver}${w}${r.found_locally ? ' • Local' : ' • CivitAI'}`;
+        pill.onclick = () => inspectUsedModel({
+          model_id: r.model_id || null,
+          display_name: r.model_name,
+          raw_name: r.model_name,
+          found_locally: Boolean(r.found_locally),
+          local_rel_path: r.local_rel_path || null,
+        });
+        rbox.appendChild(pill);
+      }
+    }
     if($('iv-copy-prompt')) $('iv-copy-prompt').onclick = () => { navigator.clipboard.writeText(m.prompt); toast('Copied prompt'); };
+    if($('iv-copy-neg')) $('iv-copy-neg').onclick = () => { navigator.clipboard.writeText(m.negative_prompt); toast('Copied negative prompt'); };
+    if($('iv-copy-wf')) $('iv-copy-wf').onclick = () => { navigator.clipboard.writeText(gd.workflow_json); toast('Copied workflow JSON'); };
     return;
   }
 
@@ -1884,9 +2014,12 @@ function renderIvMeta(sl, detail = null){
   ).join('');
 
   pane.innerHTML = `
-    <div>
-      <div style="font-weight:700;font-size:15px;word-break:break-word">${esc(im.filename || sl.title)}</div>
-      <div class="sub">${esc(im.rel_path || sl.rel_path)} • ${im.width || '?'}×${im.height || '?'} • ${((im.size_bytes || 0) / 1048576).toFixed(2)} MB</div>
+    <div class="iv-meta-top">
+      <div style="min-width:0;flex:1">
+        <div style="font-weight:700;font-size:15px;word-break:break-word">${esc(im.filename || sl.title)}</div>
+        <div class="sub">${esc(im.rel_path || sl.rel_path)} • ${im.width || '?'}×${im.height || '?'} • ${((im.size_bytes || 0) / 1048576).toFixed(2)} MB</div>
+      </div>
+      <button class="btn" id="iv-meta-hide" type="button" style="min-height:30px;padding:4px 10px;font-size:12px">Hide ›</button>
     </div>
     <div class="glass card" style="padding:10px;gap:8px">
       <div class="row" style="justify-content:space-between">
@@ -1941,6 +2074,7 @@ function renderIvMeta(sl, detail = null){
       mbox.appendChild(pill);
     }
   }
+  if($('iv-meta-hide')) $('iv-meta-hide').onclick = hideIvMeta;
   $('iv-meta-star').onclick = () => $('iv-star').click();
   $('iv-del').onclick = () => deleteCurrentIvSlide();
   $('iv-save-tags').onclick = async () => {
@@ -1988,6 +2122,23 @@ async function renderIvSlide(){
         renderIvMeta(sl, detail);
       }
     }catch{}
+  }else if(sl.mode === 'community' && sl.commItem?.id && !sl.genDataLoaded && !sl.genDataLoading){
+    const wantIdx = ivState.index;
+    sl.genDataLoading = true;
+    renderIvMeta(sl, null);
+    try{
+      const gd = await rpc('ai.civitai_image_meta', { image_id: sl.commItem.id });
+      sl.genData = gd;
+      sl.genDataLoaded = true;
+    }catch(e){
+      sl.genData = { ok: false, error: e.message };
+      sl.genDataLoaded = true;
+    }finally{
+      sl.genDataLoading = false;
+      if($('img-viewer').classList.contains('open') && ivState.index === wantIdx){
+        renderIvMeta(sl, null);
+      }
+    }
   }
 }
 
@@ -2040,10 +2191,74 @@ $('iv-zoom-reset').onclick = e => {
 };
 $('iv-meta-toggle').onclick = e => {
   e.stopPropagation();
-  ivState.metaOpen = !ivState.metaOpen;
-  $('iv-meta').classList.toggle('hidden', !ivState.metaOpen);
-  showIvHud();
+  if(ivState.metaOpen){
+    hideIvMeta();
+  }else{
+    ivState.metaOpen = true;
+    const pane = $('iv-meta');
+    pane.style.transform = '';
+    pane.style.opacity = '';
+    pane.classList.remove('dragging', 'hidden');
+    showIvHud();
+  }
 };
+
+// Swipe-right gesture to dismiss the #iv-meta metadata tray
+(function wireIvMetaSwipe(){
+  const pane = $('iv-meta');
+  if(!pane) return;
+  let startX = 0, startY = 0, startT = 0, dx = 0, locked = null, hideTimer = null;
+
+  pane.addEventListener('touchstart', e => {
+    if(e.touches.length !== 1) return;
+    if(e.target.closest('input, textarea, select')) return;
+    if(hideTimer){ clearTimeout(hideTimer); hideTimer = null; }
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    startT = Date.now();
+    dx = 0;
+    locked = null;
+  }, { passive: true });
+
+  pane.addEventListener('touchmove', e => {
+    if(e.touches.length !== 1 || locked === 'scroll') return;
+    const curDx = e.touches[0].clientX - startX;
+    const curDy = e.touches[0].clientY - startY;
+    if(!locked){
+      if(Math.hypot(curDx, curDy) < 10) return;
+      if(curDx > 0 && curDx > Math.abs(curDy) * 1.25){
+        locked = 'swipe';
+        pane.classList.add('dragging');
+      }else{
+        locked = 'scroll';
+        return;
+      }
+    }
+    e.preventDefault();
+    dx = Math.max(0, curDx);
+    pane.style.transform = `translate3d(${dx}px, 0, 0)`;
+    pane.style.opacity = String(Math.max(0.45, 1 - dx / 420));
+  }, { passive: false });
+
+  const endSwipe = () => {
+    if(locked !== 'swipe'){ locked = null; return; }
+    pane.classList.remove('dragging');
+    const dt = Math.max(1, Date.now() - startT);
+    const velocity = dx / dt;
+    if(dx > 75 || (dx > 35 && velocity > 0.45)){
+      pane.style.transform = 'translate3d(100%, 0, 0)';
+      pane.style.opacity = '0';
+      hideTimer = setTimeout(() => { hideTimer = null; hideIvMeta(); }, 190);
+    }else{
+      pane.style.transform = '';
+      pane.style.opacity = '';
+    }
+    locked = null;
+    dx = 0;
+  };
+  pane.addEventListener('touchend', endSwipe, { passive: true });
+  pane.addEventListener('touchcancel', endSwipe, { passive: true });
+})();
 $('iv-star').onclick = async e => {
   e.stopPropagation();
   const sl = ivState.slides[ivState.index];

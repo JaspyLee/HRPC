@@ -799,9 +799,14 @@ pub async fn fetch_model_images(
                 "prompt": imeta.get("prompt").and_then(|v| v.as_str()).unwrap_or(""),
                 "negative_prompt": imeta.get("negativePrompt").and_then(|v| v.as_str()).unwrap_or(""),
                 "sampler": imeta.get("sampler").and_then(|v| v.as_str()),
+                "scheduler": imeta.get("scheduler").and_then(|v| v.as_str()),
                 "steps": imeta.get("steps").and_then(|v| v.as_u64()),
                 "cfg": imeta.get("cfgScale").and_then(|v| v.as_f64()),
                 "seed": imeta.get("seed").and_then(|v| v.as_u64()),
+                "denoise": imeta.get("denoise").or_else(|| imeta.get("Denoising strength")).and_then(|v| v.as_f64()),
+                "clip_skip": imeta.get("clipSkip").or_else(|| imeta.get("Clip skip")).and_then(|v| v.as_u64()),
+                "engine": imeta.get("engine").and_then(|v| v.as_str()),
+                "size": imeta.get("Size").or_else(|| imeta.get("size")).and_then(|v| v.as_str()),
                 "model": imeta.get("Model").and_then(|v| v.as_str()),
             });
             items.push(json!({
@@ -810,6 +815,8 @@ pub async fn fetch_model_images(
                 "width": it.get("width").and_then(|v| v.as_u64()),
                 "height": it.get("height").and_then(|v| v.as_u64()),
                 "username": it.get("username").and_then(|v| v.as_str()).unwrap_or(""),
+                "base_model": it.get("baseModel").and_then(|v| v.as_str()),
+                "post_id": it.get("postId").and_then(|v| v.as_u64()),
                 "nsfw_level": it.get("nsfwLevel").cloned().unwrap_or(Value::Null),
                 "stats": it.get("stats").cloned().unwrap_or(Value::Null),
                 "meta": norm_meta,
@@ -822,6 +829,393 @@ pub async fn fetch_model_images(
         "next_cursor": next_cursor,
         "metadata": meta.cloned().unwrap_or(Value::Null),
     }))
+}
+
+fn val_as_f64(v: Option<&Value>) -> Option<f64> {
+    v.and_then(|x| {
+        x.as_f64()
+            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+    })
+}
+
+fn val_as_u64(v: Option<&Value>) -> Option<u64> {
+    v.and_then(|x| {
+        x.as_u64()
+            .or_else(|| x.as_i64().and_then(|i| if i >= 0 { Some(i as u64) } else { None }))
+            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+    })
+}
+
+fn val_as_seed(v: Option<&Value>) -> Option<Value> {
+    let x = v?;
+    if let Some(u) = x.as_u64() {
+        Some(json!(u))
+    } else if let Some(i) = x.as_i64() {
+        Some(json!(i))
+    } else if let Some(s) = x.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(json!(s))
+    } else {
+        None
+    }
+}
+
+fn norm_match_token(s: &str) -> String {
+    let clean = s.replace('\\', "/");
+    let base = clean.rsplit('/').next().unwrap_or(&clean).to_ascii_lowercase();
+    base.strip_suffix(".safetensors")
+        .or_else(|| base.strip_suffix(".ckpt"))
+        .or_else(|| base.strip_suffix(".pt"))
+        .or_else(|| base.strip_suffix(".bin"))
+        .or_else(|| base.strip_suffix(".gguf"))
+        .unwrap_or(&base)
+        .to_string()
+}
+
+pub(crate) fn parse_civitai_generation_data(
+    body: &Value,
+    local_models: &[crate::models::LocalModelItem],
+) -> Value {
+    let d = body
+        .pointer("/result/data/json")
+        .or_else(|| body.get("data"))
+        .unwrap_or(body);
+    let process = d.get("process").and_then(|v| v.as_str()).unwrap_or("");
+    let tools: Vec<String> = d
+        .get("tools")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    t.get("name")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| t.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let techniques: Vec<String> = d
+        .get("techniques")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    t.get("name")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| t.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let imeta = d.get("meta").unwrap_or(&Value::Null);
+    let add_resources = imeta.get("additionalResources").and_then(|v| v.as_array());
+
+    let match_local = |mid: Option<u64>, vid: Option<u64>, name: &str| -> Option<&crate::models::LocalModelItem> {
+        if let Some(v) = vid {
+            if let Some(hit) = local_models.iter().find(|m| m.version_id == Some(v)) {
+                return Some(hit);
+            }
+        }
+        if let Some(m_id) = mid {
+            if let Some(hit) = local_models.iter().find(|m| m.model_id == Some(m_id)) {
+                return Some(hit);
+            }
+        }
+        let tok = norm_match_token(name);
+        if tok.len() >= 3 {
+            local_models.iter().find(|m| {
+                let mt = norm_match_token(&m.name);
+                let md = norm_match_token(&m.display_name);
+                mt == tok || md == tok
+            })
+        } else {
+            None
+        }
+    };
+
+    let mut resources: Vec<Value> = Vec::new();
+    let mut seen_res = HashSet::new();
+    if let Some(arr) = d.get("resources").and_then(|v| v.as_array()) {
+        for r in arr {
+            let model_id = val_as_u64(r.get("modelId"));
+            let version_id = val_as_u64(r.get("versionId").or_else(|| r.get("modelVersionId")));
+            let model_name = r
+                .get("modelName")
+                .or_else(|| r.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if model_name.is_empty() && model_id.is_none() {
+                continue;
+            }
+            let version_name = r
+                .get("versionName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let model_type = r
+                .get("modelType")
+                .or_else(|| r.get("type"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let base_model = r
+                .get("baseModel")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let mut strength = val_as_f64(r.get("strength"));
+            if strength.is_none() {
+                if let Some(adds) = add_resources {
+                    let vn_low = version_name.to_ascii_lowercase();
+                    let mn_low = model_name.to_ascii_lowercase();
+                    let is_lora = model_type.eq_ignore_ascii_case("lora")
+                        || model_type.eq_ignore_ascii_case("locon")
+                        || model_type.eq_ignore_ascii_case("dora");
+                    for a in adds {
+                        let an = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+                        let at = a.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        let ast = val_as_f64(a.get("strength").or_else(|| a.get("weight")));
+                        if ast.is_none() {
+                            continue;
+                        }
+                        if (!an.is_empty() && (mn_low.contains(&an) || (!vn_low.is_empty() && an.contains(&vn_low))))
+                            || (is_lora && at.eq_ignore_ascii_case("lora") && adds.len() == 1)
+                        {
+                            strength = ast;
+                            break;
+                        }
+                    }
+                }
+            }
+            let key = format!("{}:{}:{}", model_id.unwrap_or(0), version_id.unwrap_or(0), model_name.to_ascii_lowercase());
+            if !seen_res.insert(key) {
+                continue;
+            }
+            let local_hit = match_local(model_id, version_id, &model_name);
+            resources.push(json!({
+                "model_id": model_id,
+                "version_id": version_id,
+                "model_name": model_name,
+                "version_name": version_name,
+                "model_type": model_type,
+                "base_model": base_model,
+                "strength": strength,
+                "found_locally": local_hit.is_some(),
+                "local_rel_path": local_hit.map(|m| m.rel_path.clone()),
+            }));
+        }
+    }
+
+    if resources.is_empty() {
+        if let Some(c_res) = imeta.get("civitaiResources").and_then(|v| v.as_array()) {
+            for r in c_res {
+                let model_id = val_as_u64(r.get("modelId"));
+                let version_id = val_as_u64(r.get("modelVersionId").or_else(|| r.get("versionId")));
+                let model_name = r
+                    .get("modelName")
+                    .or_else(|| r.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let model_type = r.get("type").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                let strength = val_as_f64(r.get("weight").or_else(|| r.get("strength")));
+                let local_hit = match_local(model_id, version_id, &model_name);
+                if model_name.is_empty() && model_id.is_none() {
+                    continue;
+                }
+                resources.push(json!({
+                    "model_id": model_id,
+                    "version_id": version_id,
+                    "model_name": if model_name.is_empty() { format!("Model #{}", model_id.unwrap_or(0)) } else { model_name },
+                    "version_name": r.get("versionName").and_then(|v| v.as_str()).unwrap_or(""),
+                    "model_type": model_type,
+                    "base_model": "",
+                    "strength": strength,
+                    "found_locally": local_hit.is_some(),
+                    "local_rel_path": local_hit.map(|m| m.rel_path.clone()),
+                }));
+            }
+        }
+        if let Some(adds) = add_resources {
+            for a in adds {
+                let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let ty = a.get("type").and_then(|v| v.as_str()).unwrap_or("LORA").trim().to_string();
+                let strength = val_as_f64(a.get("strength").or_else(|| a.get("weight")));
+                let local_hit = match_local(None, None, &name);
+                resources.push(json!({
+                    "model_id": Value::Null,
+                    "version_id": Value::Null,
+                    "model_name": name,
+                    "version_name": "",
+                    "model_type": ty,
+                    "base_model": "",
+                    "strength": strength,
+                    "found_locally": local_hit.is_some(),
+                    "local_rel_path": local_hit.map(|m| m.rel_path.clone()),
+                }));
+            }
+        }
+        if resources.is_empty() {
+            if let Some(model_str) = imeta.get("Model").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                let local_hit = match_local(None, None, model_str);
+                resources.push(json!({
+                    "model_id": Value::Null,
+                    "version_id": Value::Null,
+                    "model_name": model_str,
+                    "version_name": "",
+                    "model_type": "Checkpoint",
+                    "base_model": "",
+                    "strength": Value::Null,
+                    "found_locally": local_hit.is_some(),
+                    "local_rel_path": local_hit.map(|m| m.rel_path.clone()),
+                }));
+            }
+        }
+    }
+
+    let comfy_parsed_owned: Option<Value> = match imeta.get("comfy") {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+        Some(Value::Object(_)) => imeta.get("comfy").cloned(),
+        _ => None,
+    };
+    let (comfy_prompt, comfy_workflow) = match comfy_parsed_owned.as_ref() {
+        Some(cv) => {
+            let p = cv.get("prompt").and_then(|v| match v {
+                Value::Object(_) => Some(v.clone()),
+                Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                _ => None,
+            });
+            let w = cv.get("workflow").and_then(|v| match v {
+                Value::Object(_) => Some(v.clone()),
+                Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                _ => None,
+            });
+            if p.is_none() && w.is_none() && cv.get("nodes").is_some() {
+                (None, Some(cv.clone()))
+            } else if p.is_none() && w.is_none() && cv.is_object() {
+                (Some(cv.clone()), None)
+            } else {
+                (p, w)
+            }
+        }
+        None => (None, None),
+    };
+    let (comfy_settings, wiring_layout) = if comfy_prompt.is_some() || comfy_workflow.is_some() {
+        let (cs, wl) = crate::images::analyze_comfy_graph(comfy_prompt.as_ref(), comfy_workflow.as_ref());
+        (Some(cs), wl)
+    } else {
+        (None, None)
+    };
+    let workflow_json: Option<String> = comfy_workflow
+        .as_ref()
+        .or(comfy_prompt.as_ref())
+        .and_then(|v| serde_json::to_string_pretty(v).ok())
+        .filter(|s| s.len() <= 512 * 1024);
+
+    let width = val_as_u64(imeta.get("width"));
+    let height = val_as_u64(imeta.get("height"));
+    let size = imeta
+        .get("Size")
+        .or_else(|| imeta.get("size"))
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string)
+        .or_else(|| match (width, height) {
+            (Some(w), Some(h)) => Some(format!("{w}×{h}")),
+            _ => None,
+        });
+    let vaes: Vec<String> = imeta
+        .get("vaes")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect())
+        .unwrap_or_default();
+    let models_arr: Vec<String> = imeta
+        .get("models")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect())
+        .unwrap_or_default();
+
+    let norm_meta = json!({
+        "prompt": imeta.get("prompt").and_then(|v| v.as_str()).unwrap_or(""),
+        "negative_prompt": imeta.get("negativePrompt").and_then(|v| v.as_str()).unwrap_or(""),
+        "sampler": imeta.get("sampler").and_then(|v| v.as_str()),
+        "scheduler": imeta.get("scheduler").and_then(|v| v.as_str()),
+        "steps": val_as_u64(imeta.get("steps")),
+        "cfg": val_as_f64(imeta.get("cfgScale")),
+        "seed": val_as_seed(imeta.get("seed")),
+        "denoise": val_as_f64(imeta.get("denoise").or_else(|| imeta.get("Denoising strength"))),
+        "clip_skip": val_as_u64(imeta.get("clipSkip").or_else(|| imeta.get("Clip skip"))),
+        "engine": imeta.get("engine").and_then(|v| v.as_str()),
+        "model": imeta.get("Model").and_then(|v| v.as_str()),
+        "size": size,
+        "width": width,
+        "height": height,
+        "vaes": vaes,
+        "models": models_arr,
+    });
+
+    json!({
+        "ok": true,
+        "process": process,
+        "tools": tools,
+        "techniques": techniques,
+        "resources": resources,
+        "meta": norm_meta,
+        "comfy_settings": comfy_settings,
+        "wiring_layout": wiring_layout,
+        "workflow_json": workflow_json,
+    })
+}
+
+pub async fn fetch_image_generation_data(
+    api_key: &str,
+    models_dir: &str,
+    image_id: u64,
+) -> Result<Value, String> {
+    let client = http_client(api_key)?;
+    let input_json = json!({ "json": { "id": image_id } }).to_string();
+    let mut url = reqwest::Url::parse("https://civitai.com/api/trpc/image.getGenerationData")
+        .map_err(|e| e.to_string())?;
+    url.query_pairs_mut().append_pair("input", &input_json);
+
+    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Ok(json!({
+            "ok": false,
+            "image_id": image_id,
+            "auth_required": true,
+            "error": "CivitAI API key required for extended generation metadata (configure in Settings)."
+        }));
+    }
+    if !status.is_success() {
+        return Err(format!("CivitAI generation data HTTP {}", status.as_u16()));
+    }
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let local_models = if !models_dir.is_empty() {
+        crate::models::list_models(models_dir, None, None, None, None, false, 10_000)
+    } else {
+        Vec::new()
+    };
+    let mut parsed = parse_civitai_generation_data(&body, &local_models);
+    if let Some(obj) = parsed.as_object_mut() {
+        obj.insert("image_id".into(), json!(image_id));
+    }
+    Ok(parsed)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1237,5 +1631,98 @@ mod tests {
         assert_eq!(card.thumbs_up, 9);
         assert_eq!(card.versions[0].description, "<p>ver note</p>");
         assert_eq!(card.versions[0].trained_words, vec!["heroine_style", "sharp_lines"]);
+    }
+
+    #[test]
+    fn parses_civitai_trpc_comfy_generation_data() {
+        let mut nodes = serde_json::Map::new();
+        for i in 1..=16u32 {
+            let ct = match i {
+                1 => "UNETLoader",
+                2 => "KSampler",
+                3 => "CLIPLoader",
+                4 => "EmptyLatentImage",
+                5 => "VAEDecode",
+                6 => "VAELoader",
+                7 => "CLIPTextEncode",
+                8 => "CLIPTextEncode",
+                9 => "LoraLoader",
+                16 => "SaveImage",
+                _ => "UtilityNode",
+            };
+            let inputs = match i {
+                2 => json!({ "steps": 30, "cfg": 4.5, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0, "seed": 92001441500010u64, "model": ["1", 0] }),
+                4 => json!({ "width": 1024, "height": 1536, "batch_size": 1 }),
+                9 => json!({ "lora_name": "ANIFR_V2.5PB.safetensors", "strength_model": 1.0 }),
+                _ => json!({}),
+            };
+            nodes.insert(i.to_string(), json!({ "class_type": ct, "inputs": inputs }));
+        }
+        let body = json!({
+            "result": {
+                "data": {
+                    "json": {
+                        "process": "comfy",
+                        "tools": [{ "id": 86, "name": "ComfyUI" }],
+                        "techniques": [],
+                        "resources": [
+                            {
+                                "modelId": 2458426,
+                                "versionId": 2945208,
+                                "modelName": "Anima",
+                                "versionName": "base-v1.0",
+                                "modelType": "Checkpoint",
+                                "baseModel": "Anima",
+                                "strength": null
+                            },
+                            {
+                                "modelId": 3048873,
+                                "versionId": 3541291,
+                                "modelName": "[Anima//MOSS]AniFrame // Anime Through the Lens",
+                                "versionName": "Ani V2.5PB",
+                                "modelType": "LORA",
+                                "baseModel": "Anima",
+                                "strength": null
+                            }
+                        ],
+                        "meta": {
+                            "prompt": "masterpiece, seaside",
+                            "negativePrompt": "worst quality",
+                            "cfgScale": 4.5,
+                            "steps": 30,
+                            "sampler": "Euler",
+                            "scheduler": "simple",
+                            "denoise": 1,
+                            "seed": 92001441500010u64,
+                            "engine": "ComfyUI",
+                            "width": 1024,
+                            "height": 1536,
+                            "Model": "ANIMA\\anima_baseV10",
+                            "vaes": ["qwen_image_vae.safetensors"],
+                            "additionalResources": [
+                                { "name": "anima/TEST/anifr/ANIFR_V2.5PB", "type": "lora", "strength": 1.0 }
+                            ],
+                            "comfy": { "prompt": Value::Object(nodes) }
+                        }
+                    }
+                }
+            }
+        });
+        let out = parse_civitai_generation_data(&body, &[]);
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["process"], "comfy");
+        assert_eq!(out["tools"], json!(["ComfyUI"]));
+        assert_eq!(out["resources"].as_array().unwrap().len(), 2);
+        assert_eq!(out["resources"][1]["strength"], json!(1.0));
+        assert_eq!(out["meta"]["prompt"], "masterpiece, seaside");
+        assert_eq!(out["meta"]["negative_prompt"], "worst quality");
+        assert_eq!(out["meta"]["cfg"], 4.5);
+        assert_eq!(out["meta"]["steps"], 30);
+        assert_eq!(out["meta"]["sampler"], "Euler");
+        assert_eq!(out["meta"]["scheduler"], "simple");
+        assert_eq!(out["meta"]["denoise"], 1.0);
+        assert_eq!(out["meta"]["seed"], 92001441500010u64);
+        assert_eq!(out["wiring_layout"]["node_count"], 16);
+        assert!(out["workflow_json"].as_str().unwrap().contains("KSampler"));
     }
 }

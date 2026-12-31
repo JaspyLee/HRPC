@@ -755,6 +755,17 @@ impl HrpcModule for AiModule {
                     limit,
                 ))
             }
+            "ai.civitai_image_meta" => {
+                let image_id = params
+                    .get("image_id")
+                    .and_then(|v| v.as_u64())
+                    .ok_or_else(|| "missing 'image_id'".to_string())?;
+                self.rt.block_on(civitai::fetch_image_generation_data(
+                    &cfg.civitai_api_key,
+                    &cfg.models_dir,
+                    image_id,
+                ))
+            }
             "ai.civitai_presets_list" => Ok(json!({ "presets": civitai::list_presets() })),
             "ai.civitai_presets_save" => {
                 let preset: civitai::CivitaiPreset =

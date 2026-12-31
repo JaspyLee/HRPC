@@ -672,6 +672,21 @@ fn analyze_wiring_layout(
     })
 }
 
+pub(crate) fn analyze_comfy_graph(
+    prompt: Option<&Value>,
+    workflow: Option<&Value>,
+) -> (ComfySettingsSummary, Option<WiringLayoutSummary>) {
+    let mut parsed = ParsedMeta::default();
+    if let Some(p) = prompt {
+        extract_from_prompt_json(p, &mut parsed);
+    }
+    if let Some(w) = workflow {
+        extract_from_workflow_json(w, &mut parsed);
+    }
+    let wiring = analyze_wiring_layout(prompt, workflow, &parsed);
+    (parsed.settings, wiring)
+}
+
 fn build_image_item(
     images_root: &Path,
     path: &Path,
