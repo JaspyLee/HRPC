@@ -282,7 +282,7 @@ tr:hover{background:rgba(255,255,255,.04)}
 
     <!-- BLUETTI <-> LORA + OLED MIRROR -->
     <section class="glass card">
-      <h3>Bluetti Energy ↔ Survival Bridge <span class="badge off" id="en-tier-badge">—</span></h3>
+      <h3>Bluetti Energy ↔ Survival Bridge <span class="row"><button class="btn sm warn" id="btn-en-toggle" onclick="toggleEnergy()" style="display:none">Pause EL300</button><span class="badge off" id="en-tier-badge">—</span></span></h3>
       <div class="row" style="align-items:baseline;justify-content:space-between">
         <div style="font-size:30px;font-weight:800" id="en-soc">—%</div>
         <div class="sub mono" id="en-wh">— / — Wh</div>
@@ -438,6 +438,7 @@ const state = {
   messages: [],
   microRpcs: [],
   energy: null,
+  modules: [],
   net: null,
   wake: null,
   ble: null,
@@ -578,7 +579,7 @@ function autoCentroid() {
 }
 
 async function refreshAll() {
-  const [st, nd, ms, en, ns, wk, bl] = await Promise.all([
+  const [st, nd, ms, en, ns, wk, bl, ml] = await Promise.all([
     safeRpc('lora_mesh.status'),
     safeRpc('lora_mesh.nodes'),
     safeRpc('lora_mesh.messages'),
@@ -586,12 +587,14 @@ async function refreshAll() {
     safeRpc('net_sentinel.status'),
     safeRpc('wake_broker.status'),
     safeRpc('ble_beacon.status'),
+    safeRpc('modules.list'),
   ]);
   state.status = st;
   state.nodes = nd?.nodes || [];
   state.messages = ms?.messages || [];
   state.microRpcs = ms?.micro_rpcs || [];
   state.energy = en;
+  state.modules = Array.isArray(ml) ? ml : [];
   state.net = ns;
   state.wake = wk;
   state.ble = bl;
@@ -919,7 +922,21 @@ async function sendChat() {
 
 function renderEnergy() {
   const en = state.energy, s = en?.snapshot;
+  const enMod = (state.modules || []).find(m => m.id === 'energy');
+  const enBtn = $('btn-en-toggle');
+  if (enMod) {
+    enBtn.style.display = 'inline-flex';
+    enBtn.textContent = enMod.enabled ? 'Pause EL300' : 'Resume EL300';
+    enBtn.className = 'btn sm ' + (enMod.enabled ? 'warn' : 'good');
+  } else {
+    enBtn.style.display = 'none';
+  }
   const badge = $('en-tier-badge');
+  if (enMod && !enMod.enabled) {
+    badge.textContent = 'Paused';
+    badge.className = 'badge off';
+    return;
+  }
   badge.textContent = en?.tier_label || 'Inactive';
   badge.className = 'badge ' + (!en ? 'off' : (s?.grid_present ? 'ok' : (s?.soc_pct < 20 ? 'err' : 'warn')));
   if (!s) return;
@@ -967,6 +984,17 @@ function oledTemplate(kind) {
   }
   [1,2,3,4].forEach((n,i) => $('oled-l'+n).value = l[i].slice(0,24));
   syncOledPreview();
+}
+async function toggleEnergy() {
+  const enMod = (state.modules || []).find(m => m.id === 'energy');
+  if (!enMod) return;
+  const next = !enMod.enabled;
+  try {
+    await rpc('modules.toggle', { id: 'energy', enabled: next });
+    toast(`Energy module ${next ? 'resumed' : 'paused'} on ${state.target}`, 'ok');
+    addTick(`EL300 ${next ? 'resumed' : 'paused'} on ${state.target}`);
+    await refreshAll();
+  } catch (e) { toast(e.message, 'err'); }
 }
 async function pushOled() {
   const lines = [1,2,3,4].map(i => $('oled-l'+i).value);

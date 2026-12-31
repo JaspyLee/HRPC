@@ -377,8 +377,17 @@ button{background:#16324f}b{color:#38bdf8}.ok{color:#6ee7b7}.er{color:#fda4af}</
 <input name=to size=9 placeholder=!id/all> \
 <input name=ch type=number min=0 max=7 value=0 style=width:3.2em> \
 <input name=text maxlength=228 placeholder=msg style=width:52%> \
-<button type=submit>Send</button></form></body></html>",
+<button type=submit>Send</button></form>",
     );
+    if let Some(em) = manifest.modules.iter().find(|m| m.id == "energy") {
+        let (val, lbl) = if em.enabled { ("0", "Pause EL300") } else { ("1", "Resume EL300") };
+        h.push_str(&format!(
+            "<form method=post action=/m/energy style=margin-top:6px>\
+<input type=hidden name=enabled value={val}>\
+<button type=submit>{lbl}</button></form>"
+        ));
+    }
+    h.push_str("</body></html>");
     h
 }
 
@@ -471,6 +480,53 @@ pub async fn post_lite_send(State(st): State<Arc<DaemonState>>, body: Bytes) -> 
 
     let manifest = st.manifest();
     let energy = call_mod(&st, "energy.status");
+    let lora = call_mod(&st, "lora_mesh.status");
+    let nodes = call_mod(&st, "lora_mesh.nodes");
+    let msgs = call_mod(&st, "lora_mesh.messages");
+    let html = render_lite_html(
+        &manifest,
+        energy.as_ref(),
+        lora.as_ref(),
+        nodes.as_ref(),
+        msgs.as_ref(),
+        Some((&notice.0, notice.1)),
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
+pub async fn post_lite_energy_toggle(State(st): State<Arc<DaemonState>>, body: Bytes) -> Response {
+    let form_str = String::from_utf8_lossy(&body);
+    let pairs = decode_form_urlencoded(&form_str);
+    let raw = pairs
+        .iter()
+        .find(|(k, _)| k == "enabled")
+        .map(|(_, v)| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let enable = matches!(raw.as_str(), "1" | "true" | "on" | "yes");
+    let mgr = Arc::clone(&st.modules);
+    let res = tokio::task::spawn_blocking(move || {
+        if enable {
+            mgr.enable("energy")
+        } else {
+            mgr.disable("energy")
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("join error: {e}")));
+    let notice = match res {
+        Ok(_) => (
+            if enable { "EL300 resumed" } else { "EL300 paused" }.to_string(),
+            true,
+        ),
+        Err(e) => (e, false),
+    };
+    let manifest = st.manifest();
+    let energy = if enable { call_mod(&st, "energy.status") } else { None };
     let lora = call_mod(&st, "lora_mesh.status");
     let nodes = call_mod(&st, "lora_mesh.nodes");
     let msgs = call_mod(&st, "lora_mesh.messages");

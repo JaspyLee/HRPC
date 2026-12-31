@@ -233,9 +233,42 @@ async fn post_call(
     let method = req.method;
     let params = req.params;
     let hostname = st.hostname.clone();
-    let mut resp = tokio::task::spawn_blocking(move || mgr.dispatch_rpc(&method, params))
-        .await
-        .unwrap_or_else(|e| RpcResponse::err(format!("worker join error: {e}")));
+    let mut resp = tokio::task::spawn_blocking(move || match method.as_str() {
+        "modules.list" => {
+            RpcResponse::ok(serde_json::to_value(mgr.list_statuses()).unwrap_or(Value::Null))
+        }
+        "modules.toggle" => {
+            let Some(id) = params
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return RpcResponse::err("missing 'id' string");
+            };
+            let res = if let Some(action) = params.get("action").and_then(|v| v.as_str()) {
+                match action.to_ascii_lowercase().as_str() {
+                    "restart" => mgr.restart(id),
+                    "enable" | "start" => mgr.enable(id),
+                    "disable" | "stop" => mgr.disable(id),
+                    other => Err(format!("unknown action '{other}'")),
+                }
+            } else if let Some(en) = params.get("enabled").and_then(|v| v.as_bool()) {
+                if en { mgr.enable(id) } else { mgr.disable(id) }
+            } else {
+                Err("provide 'enabled' (bool) or 'action' (start|stop|restart)".into())
+            };
+            match res {
+                Ok(status) => {
+                    RpcResponse::ok(serde_json::to_value(status).unwrap_or(Value::Null))
+                }
+                Err(e) => RpcResponse::err(e),
+            }
+        }
+        _ => mgr.dispatch_rpc(&method, params),
+    })
+    .await
+    .unwrap_or_else(|e| RpcResponse::err(format!("worker join error: {e}")));
     resp.handled_by = Some(hostname);
     Json(resp)
 }
@@ -614,6 +647,7 @@ async fn main() {
         .route("/m.txt", get(mesh_lite::serve_beacon_txt))
         .route("/m/nodes.txt", get(mesh_lite::serve_nodes_txt))
         .route("/m/send", post(mesh_lite::post_lite_send))
+        .route("/m/energy", post(mesh_lite::post_lite_energy_toggle))
         .route("/models", get(serve_smart_sorter))
         .route("/smart-sorter", get(serve_smart_sorter))
         .route("/hrpc/v1/manifest", get(get_manifest))

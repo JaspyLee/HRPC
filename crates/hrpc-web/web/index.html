@@ -227,6 +227,9 @@ pre.log{
           <span>Polls</span><span id="en-polls">—</span>
           <span>Safety</span><span id="en-safety">—</span>
         </div>
+        <div class="row" style="justify-content:flex-end">
+          <button class="btn" id="btn-en-toggle" onclick="toggleEnergyCard()">Pause Energy</button>
+        </div>
       </div>
       <div class="glass card hidden" id="card-lora">
         <h3>LoRa Mesh <span class="badge stopped" id="lr-badge">—</span></h3>
@@ -506,6 +509,12 @@ function applyCapabilities(t, tu){
   showEl('card-asus-ops', nodeCaps.has('driver_updates'));
   showEl('card-update', nodeMods.has('update'));
 }
+let enEnabled = true;
+async function toggleEnergyCard(){
+  await toggleModule('energy', !enEnabled);
+  refreshHeader();
+  refreshOffgrid();
+}
 async function refreshHeader(){
   try{
     const [m, e, p, mods] = await Promise.all([
@@ -515,7 +524,22 @@ async function refreshHeader(){
       fetch('/hrpc/v1/modules').then(r=>r.json()).catch(()=>null),
     ]);
     nodeCaps = new Set(Array.isArray(m.capabilities)?m.capabilities:[]);
-    if(Array.isArray(mods)) nodeMods = new Set(mods.map(x=>x.id));
+    if(Array.isArray(mods)){
+      nodeMods = new Set(mods.map(x=>x.id));
+      const em = mods.find(x=>x.id==='energy');
+      if(em){
+        enEnabled = Boolean(em.enabled);
+        const eb = $('btn-en-toggle');
+        if(eb){
+          eb.textContent = enEnabled ? 'Pause Energy' : 'Resume Energy';
+          eb.className = 'btn ' + (enEnabled ? 'danger' : 'good');
+        }
+        if(!enEnabled){
+          $('en-tier').textContent = 'Paused';
+          $('en-tier').className = 'badge stopped';
+        }
+      }
+    }
     capsLoaded = true;
     applyCapabilities(null, null);
     $('hdr-sub').textContent = `${m.hostname} • ${m.os}/${m.arch} ${m.hardware?.is_admin?'• Admin':''}`;
@@ -552,11 +576,12 @@ async function refreshFleetExtra(){
   }catch{}
 }
 async function refreshOffgrid(){
-  if(nodeMods.has('energy')){
+  if(nodeMods.has('energy') && enEnabled){
     try{
       const en = await rpc('energy.status');
       const s = en.snapshot;
       $('en-tier').textContent = en.tier_label || en.tier || '—';
+      $('en-tier').className = 'badge active';
       if(s){
         const soc = Math.max(0, Math.min(100, Number(s.soc_pct||0)));
         $('en-soc').textContent = `${soc.toFixed(1)} %`;
