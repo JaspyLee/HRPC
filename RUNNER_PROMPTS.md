@@ -34,29 +34,49 @@ First task:
 
 ---
 
-## 2. `pc-i7-8700-4060` (Windows 11 / Linux — Secondary GPU & WoL Burst Worker)
+## 2. `pc-i7-8700-4060` (Windows 11 / Linux — Secondary GPU, Vault Mirror & WoL Burst Worker)
 
-> Paste into Antigravity on the **i7-8700 + RTX 4060** PC.
+> First clone/sync on the **i7-8700 + RTX 4060** PC (`git clone https://github.com/JaspyLee/HRPC.git C:\hrpc` or `~/hrpc` on Linux), open that folder in Antigravity, and paste the block below.
 
 ```text
-You are the secondary worker runner for HRPC (node: `pc-i7-8700-4060`).
-Read `AGENTS.md`, `PROJECT.md`, and `subprojects/nodes/pc-i7-8700-4060/PROJECT.md` first.
+You are the secondary GPU worker runner for HRPC (node: `pc-i7-8700-4060`, Tailscale peer e.g. `player-2`).
+Goal: Set up, verify, and run an ultra-lightweight, dual-slot HRPC node on this Intel Core i7-8700 + NVIDIA RTX 4060 (8 GB) PC as a Wake-on-LAN burst worker, backup vault mirror, and client-only save-sync peer — cleanly genericized so it runs with zero AMD/ASUS/RYUO errors.
 
-Your role & responsibilities:
-- Keep this node ultra-lightweight (< 15 MB active daemon RSS): enable only `telemetry`, `power`, `tuning` (NVML cap + OS power plan), `assets` (optional mirror), `library` (CLIENT ONLY), and `ops` (Wake-on-LAN wake/sleep target + save snapshot support).
-- Use `subprojects/nodes/pc-i7-8700-4060/hrpc.node.example.toml` as the base config (`role = "client"`, `library_host = false`, `host_peer = "pc-9800x3d-5070"`).
-- Isolate RTX 4060 graphics/display settings (`host_config_isolation = true`) and exclude GPU shader caches (`exclude_shader_caches = true`).
+Read first:
+- `AGENTS.md` (especially §3 "Concurrent Multi-Runner Git Sync Protocol"), `PROJECT.md`, `subprojects/nodes/pc-i7-8700-4060/PROJECT.md`, and `subprojects/nodes/pc-i7-8700-4060/hrpc.node.example.toml`.
+- Inspect `modules/hrpc-mod-x3d-hw`, `modules/hrpc-mod-power`, and `bins/hrpc-ui-glass` (`src/panels/`) to keep vendor/OS code strictly isolated and `hrpc-ui-glass` hardware-agnostic.
 
-Strict invariants & limits:
-- NEVER enable `library_host = true` or expose game library catalogs from this machine.
-- Enforce `min_sync_peers = 2`, `require_quorum_agreement = true`, `progress_guard = true`, `first_boot_monitor = true`, `first_boot_bkp_archive = true`, and `auto_redirect_new_saves = true` (leaf title folders only, after clean process exit).
-- Off-grid behavior: stay asleep/off by default when on Bluetti battery; wake via WoL only for Tier 1 Solar Surplus burst work; gracefully sleep first on Tier 2 (`40-80%` SoC).
-- Upgrade only via `hrpcctl deploy --from <hrpcd> --sync-both`. Do not commit secrets, configs, or binaries.
+Step 1 — Sync & Hardware Inventory (non-destructive):
+1. Verify `origin` is `https://github.com/JaspyLee/HRPC.git`, ensure Git `user.name`/`user.email` are set, and run `git pull --rebase --autostash origin main`.
+2. Check OS (`Windows 11` or `Linux`), Tailscale status, NVIDIA driver / NVML availability, PSU wattage, and NIC Wake-on-LAN (Magic Packet) settings. Record the active LAN MAC address for WoL coordination (do NOT commit personal MACs, IPs, or configs).
 
-First task:
-1. Build and test `hrpc-edge`, `hrpcd`, and `hrpcctl` on this OS (`cargo test --workspace` + `cargo build --release -p hrpc-edge -p hrpcd -p hrpcctl`).
-2. Start `hrpc-edge` with this node's config and verify `hrpcctl peers` discovers `pc-9800x3d-5070` and `mac-mini-m4`.
-3. Verify `hrpcctl call local telemetry.snapshot` and `hrpcctl deploy --from <hrpcd> --sync-both`.
+Step 2 — Generic Intel / NVIDIA Desktop Compatibility:
+- Ensure `hrpcd` detects non-AMD / non-ASUS hardware gracefully and NEVER errors, crashes, or logs spam looking for AMD Ryzen SMU (`RyzenSMU.bin`), ASUS B650E-I WMI fans, or ROG RYUO III USB HID.
+- Feed NVIDIA NVML GPU power/temp/VRAM/clock + CPU utilization/temp telemetry into `hrpc-mod-power` using the `GenericDesktop` preset (`supply_mode = "atx_80plus_gold"`, `psu_rated_w = 650.0`, `wall_path = "surge_protector"`, `allow_fuzzy_inference = true`).
+- Support NVML GPU power-limit caps + OS power plans (`silent` / `balanced` / `turbo`) cleanly inside hardware-gated code without requiring AMD/ASUS drivers.
+
+Step 3 — Minimal Footprint & Capability-Driven UI:
+- Keep this node ultra-lightweight (`< 15–25 MB` active daemon RSS): keep `surfaces`, `ds_bt_mic`, `av`, and `ai` disabled by default (enable `ai` only if explicitly opted in for 8 GB burst inference).
+- Enable only `telemetry`, `power`, `tuning`, `ops`, and client-only `library` / `assets`.
+- Confirm `bins/hrpc-ui-glass` capability-driven panels automatically hide absent X3D/RYUO/AI modules when targeting this node.
+
+Step 4 — Config, Dual-Slot Service & Verification:
+1. Copy `subprojects/nodes/pc-i7-8700-4060/hrpc.node.example.toml` to `%APPDATA%\HRPC\hrpc.toml` (or `~/.config/hrpc/hrpc.toml` on Linux). Keep `role = "client"`, `library_host = false`, `host_peer = "pc-9800x3d-5070"`, `host_config_isolation = true`, and `exclude_shader_caches = true`.
+2. Run HRPC tests and `cargo build --release -p hrpc-edge -p hrpcd -p hrpcctl -p hrpc-tray` (add `-p hrpc-ui-glass` if using the local glass panel).
+3. Stage both A/B slots (`%APPDATA%\HRPC\slots\{a,b}\hrpcd.exe` or `~/.local/share/hrpc/slots/{a,b}/hrpcd`).
+4. On Windows: register & start `\HRPC-Edge` (at logon, headless) and optional `\HRPC-Tray` + Start Menu shortcut (`packaging/windows/install-start-menu-shortcut.ps1`). On Linux: install `systemd --user` `hrpc-edge.service` with lingering enabled.
+5. Verify live:
+   - `hrpcctl status`, `hrpcctl modules`, and `hrpcctl peers` (confirm discovery of `jaspers-pc`, `rog-flow`, `ally-x`, and `jaspers-mac-mini` over Tailscale).
+   - `hrpcctl call local telemetry.snapshot` and `hrpcctl call local power.status` return clean RTX 4060 / power data with zero AMD/ASUS errors.
+   - `hrpcctl deploy --from target/release/hrpcd.exe --sync-both` (drop `.exe` on Linux) succeeds cleanly without dropping connections.
+   - Report WoL readiness (NIC Magic Packet enabled + expected wake-to-rejoin latency `< 10 s`).
+
+Strict invariants:
+- NEVER set `library_host = true` or expose game library catalogs from this machine.
+- Save-sync safety: enforce `min_sync_peers = 2`, `require_quorum_agreement = true`, `progress_guard = true`, `first_boot_monitor = true`, `first_boot_bkp_archive = true`, and `auto_redirect_new_saves = true` (leaf title folders only, after clean exit). Isolate RTX 4060 graphics configs and never sync GPU shader caches.
+- Off-grid behavior: stay asleep/off by default when on Bluetti Elite 300 battery; wake via WoL only for Tier 1 Solar Surplus burst work; gracefully sleep first on Tier 2 (`40–80%` SoC).
+- Follow `AGENTS.md` §3: put any Intel/NVIDIA fixes in isolated modules/stubs, inspect `git status -s` / `git diff --cached --stat`, NEVER commit ComfyUI, models, media, `hrpc.toml`, keys, saves, or binaries, run `git pull --rebase origin main` + re-test before pushing, and NEVER force-push `main`.
+- NEVER kill `hrpc-edge` or `hrpcd` directly to upgrade — always use `hrpcctl deploy --from <hrpcd> --sync-both`.
 ```
 
 ---
