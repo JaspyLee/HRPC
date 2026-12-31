@@ -1,5 +1,13 @@
 //! Pure, zero-IO protocol types shared across `hrpc-edge`, `hrpcd`, `hrpc-tray`, `hrpcctl`, and peers.
 
+pub mod wire;
+
+pub use wire::{
+    decode_wire_packet, encode_wire_packet, format_lora_emergency_text, truncate_utf8,
+    WireChannel, WirePacket, WirePriority, MAX_LORA_TEXT_BYTES, MAX_WIRE_BODY_BYTES,
+    MAX_WIRE_CODE_BYTES, MAX_WIRE_NODE_BYTES, MAX_WIRE_PACKET_BYTES, WIRE_MAGIC, WIRE_VERSION,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

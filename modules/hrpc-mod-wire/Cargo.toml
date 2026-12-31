@@ -1,0 +1,17 @@
+[package]
+name = "hrpc-mod-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpc-core.workspace = true
+hrpc-proto.workspace = true
+hrpc-mesh.workspace = true
+hrpc-hal.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+chrono.workspace = true
+toml.workspace = true

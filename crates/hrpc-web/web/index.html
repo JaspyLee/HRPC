@@ -243,6 +243,20 @@ pre.log{
         </div>
         <div class="list" id="lr-list"></div>
       </div>
+      <div class="glass card hidden" id="card-wire">
+        <h3>Fleet Wire Ticker <span class="badge active" id="wr-badge">—</span></h3>
+        <div class="sub" id="wr-lora">RF relay: standby</div>
+        <div class="list" id="wr-list"></div>
+        <div class="row">
+          <input id="wr-input" placeholder="Broadcast to HRPC fleet…" style="flex:1;min-width:140px" />
+          <select id="wr-prio">
+            <option value="info">Info</option>
+            <option value="warning">Warn</option>
+            <option value="emergency">Emergency</option>
+          </select>
+          <button class="btn primary" onclick="emitWire()">Send</button>
+        </div>
+      </div>
       <div class="glass card hidden" id="card-rpi-ext">
         <h3>Edge Services (Ext.) <a class="btn primary" href="/setup" style="text-decoration:none;padding:4px 10px;font-size:11.5px">Open /setup ↗</a></h3>
         <div class="kv">
@@ -505,6 +519,7 @@ function applyCapabilities(t, tu){
   showEl('co-wrap', nodeMods.has('tuning') && Boolean((tu?.ryzen_backend||'').length));
   showEl('card-energy', nodeMods.has('energy'));
   showEl('card-lora', nodeMods.has('lora_mesh'));
+  showEl('card-wire', nodeMods.has('wire'));
   showEl('card-rpi-ext', RPI_EXT_IDS.some(id=>nodeMods.has(id)));
   showEl('card-asus-ops', nodeCaps.has('driver_updates'));
   showEl('card-update', nodeMods.has('update'));
@@ -654,6 +669,36 @@ async function refreshOffgrid(){
     const fb = get('fleet_beacon');
     if(fb) $('rx-beacon').textContent = `${fb.alerts_count??0} alert(s) • ${fb.quorum_entries??0} quorum • clip ${fb.clipboard_bytes??0}B`;
   }
+  if(nodeMods.has('wire')){
+    try{
+      const [ws, wf] = await Promise.all([
+        rpc('wire.status'),
+        rpc('wire.feed',{limit:8}),
+      ]);
+      const unread = ws.unread_count??0;
+      $('wr-badge').textContent = unread ? `${unread} new` : 'Clear';
+      $('wr-badge').className = 'badge '+(unread?'standby':'active');
+      const gw = ws.lora_gateway_host ? ` • gw ${ws.lora_gateway_host}` : '';
+      $('wr-lora').textContent = `Emergency -> LoRa: ${ws.lora_emergency_relay?'ON':'OFF'}${gw}${ws.last_lora_status?' • '+ws.last_lora_status:''}`;
+      const pkts = wf?.packets || [];
+      $('wr-list').innerHTML = pkts.length ? pkts.map(p=>{
+        const rf = p.lora_relayed ? ' • RF' : '';
+        return `<div class="list-item"><span><b>[${esc(String(p.priority||'info').toUpperCase())}]</b> ${esc(p.from_node)}: ${esc(p.code?p.code+': ':'')}${esc(p.body)}</span><span class="mono">${esc(p.wire_bytes||0)}B${rf}</span></div>`;
+      }).join('') : '<div class="sub">No Fleet Wire packets yet.</div>';
+    }catch{}
+  }
+}
+async function emitWire(){
+  const input = $('wr-input');
+  const body = (input?.value||'').trim();
+  if(!body) return;
+  const prio = $('wr-prio')?.value || 'info';
+  try{
+    await rpc('wire.emit',{channel:'operator',priority:prio,body,lora_eligible:prio==='emergency'});
+    input.value = '';
+    toast('Fleet Wire broadcast sent');
+    refreshOffgrid();
+  }catch(e){ toast(e); }
 }
 async function refreshControl(){
   try{

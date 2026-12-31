@@ -180,6 +180,11 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             lifecycle: if exclusive_hw { lifecycle_excl } else { lifecycle_std },
             surface_hint: "Keeps transmit gated until antenna confirmation is explicitly set in node configuration.",
         },
+        "wire" => ModuleOverview {
+            summary: "Meshtastic-inspired <=195B binary packet event bus spanning every HRPC node with hop-limit flooding, deduplication, autonomous thermal/power/update/peer watchdog alerts, and opt-in RF-interlocked emergency phone relay.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Drives the live Home pane ticker, operator broadcast composer, and Fleet Wire card on the web dashboard.",
+        },
         "wake_broker" => ModuleOverview {
             summary: "Always-on Layer-2 Wake-on-LAN broker and LAN ARP scanner hosted on the low-power Raspberry Pi so sleeping desktops can be woken remotely over Tailscale or Wi-Fi.",
             lifecycle: lifecycle_std,

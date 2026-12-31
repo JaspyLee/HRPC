@@ -696,9 +696,11 @@ fn touch_drag_scroll_moves_content_on_handheld_control_tab() {
     cfg.borderless_fullscreen = true;
     cfg.fullscreen_backdrop = FullscreenBackdropMode::GlassBackdrop;
 
-    let (client, _rx) = ClientHandle::mock(mock_ally_x_snapshot());
+    let snap = mock_ally_x_snapshot();
+    let (client, _rx) = ClientHandle::mock(snap.clone());
     let platform = PlatformHost::new();
     let mut app = HrpcGlassApp::new(client, platform, cfg, None);
+    assert!(app.set_tab_by_id("control", &snap));
     h.settle(&mut app, 0.25);
     let before = h.pixels();
 
@@ -735,9 +737,11 @@ fn clicking_control_preset_emits_rpc_action() {
     cfg.borderless_fullscreen = true;
     cfg.fullscreen_backdrop = FullscreenBackdropMode::GlassBackdrop;
 
-    let (client, rx) = ClientHandle::mock(mock_ally_x_snapshot());
+    let snap = mock_ally_x_snapshot();
+    let (client, rx) = ClientHandle::mock(snap.clone());
     let platform = PlatformHost::new();
     let mut app = HrpcGlassApp::new(client, platform, cfg, None);
+    assert!(app.set_tab_by_id("control", &snap));
     h.settle(&mut app, 0.25);
 
     // Click the first preset button ("Silent (Eco)") in the top-left of the Control card.

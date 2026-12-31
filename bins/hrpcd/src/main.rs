@@ -28,6 +28,8 @@ use hrpc_mod_ai::AiModule;
 use hrpc_mod_energy::EnergyModule;
 #[cfg(feature = "lora-mesh")]
 use hrpc_mod_lora_mesh::LoraMeshModule;
+#[cfg(feature = "wire")]
+use hrpc_mod_wire::WireModule;
 #[cfg(feature = "lmrunner")]
 use hrpc_mod_lmrunner::LmRunnerModule;
 #[cfg(feature = "update")]
@@ -579,6 +581,27 @@ async fn main() {
         modules.register(lmrunner_mod, cfg.module_enabled("lmrunner").unwrap_or(true));
     }
 
+    // Register Fleet Wire ecosystem messaging & alert bus (after all other modules so watchdog sees all).
+    #[cfg(feature = "wire")]
+    let wire_mod = {
+        #[cfg(feature = "update")]
+        let git_sha = env!("HRPC_GIT_SHA").to_string();
+        #[cfg(not(feature = "update"))]
+        let git_sha = String::new();
+        let m = WireModule::new(
+            &cfg,
+            Arc::clone(&modules),
+            Arc::clone(&peers),
+            tokio::runtime::Handle::current(),
+            node_id.clone(),
+            cfg.node_name.clone(),
+            slot,
+            git_sha,
+        );
+        modules.register(m.clone(), cfg.module_enabled("wire").unwrap_or(true));
+        m
+    };
+
     if args.check {
         let m = NodeManifest {
             protocol_version: PROTOCOL_VERSION,
@@ -607,13 +630,33 @@ async fn main() {
     let mgr_start = Arc::clone(&modules);
     let _ = tokio::task::spawn_blocking(move || mgr_start.start_all()).await;
 
+    #[cfg(feature = "wire")]
+    wire_mod.start_watchdog();
+
     #[cfg(feature = "update")]
     hrpc_mod_update::start_background_monitor(&update_mod);
 
-    #[cfg(feature = "update")]
-    let peer_hook = Some(update_mod.reconnect_hook());
-    #[cfg(not(feature = "update"))]
-    let peer_hook: Option<Arc<dyn Fn(bool) + Send + Sync>> = None;
+    let peer_hook: Option<Arc<dyn Fn(bool) + Send + Sync>> = {
+        #[cfg(feature = "update")]
+        let upd_hook = Some(update_mod.reconnect_hook());
+        #[cfg(not(feature = "update"))]
+        let upd_hook: Option<Arc<dyn Fn(bool) + Send + Sync>> = None;
+
+        #[cfg(feature = "wire")]
+        let wire_hook = Some(wire_mod.reconnect_hook());
+        #[cfg(not(feature = "wire"))]
+        let wire_hook: Option<Arc<dyn Fn(bool) + Send + Sync>> = None;
+
+        match (upd_hook, wire_hook) {
+            (Some(u), Some(w)) => Some(Arc::new(move |reconn| {
+                u(reconn);
+                w(reconn);
+            })),
+            (Some(u), None) => Some(u),
+            (None, Some(w)) => Some(w),
+            (None, None) => None,
+        }
+    };
 
     hrpc_mesh::spawn_discovery_loop_with_hook(
         Arc::clone(&peers),

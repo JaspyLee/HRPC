@@ -4,6 +4,7 @@ pub mod ai;
 pub mod control;
 pub mod fleet;
 pub mod glass;
+pub mod home;
 pub mod lmrunner;
 pub mod modules;
 pub mod peripherals;
@@ -68,6 +69,7 @@ impl PanelRegistry {
     pub fn default_panels() -> Self {
         Self {
             panels: vec![
+                Box::new(home::HomePanel::default()),
                 Box::new(control::ControlPanel::default()),
                 Box::new(modules::ModulesPanel::default()),
                 Box::new(surfaces::SurfacesPanel::default()),
@@ -224,7 +226,7 @@ mod tests {
         };
         let vis = reg.visible_indices(&snap);
         let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
-        assert_eq!(ids, vec!["control", "modules", "fleet", "glass"]);
+        assert_eq!(ids, vec!["home", "control", "modules", "fleet", "glass"]);
     }
 
     #[test]
@@ -260,13 +262,14 @@ mod tests {
         let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
         assert_eq!(
             ids,
-            vec!["control", "modules", "ai", "lmrunner", "fleet", "glass"]
+            vec!["home", "control", "modules", "ai", "lmrunner", "fleet", "glass"]
         );
-        assert_eq!(reg.panels[0].scope(), PanelScope::DeviceLocal);
-        assert_eq!(reg.panels[1].scope(), PanelScope::FleetOverview);
-        assert_eq!(reg.panels[4].scope(), PanelScope::FleetService);
+        assert_eq!(reg.panels[0].scope(), PanelScope::FleetOverview);
+        assert_eq!(reg.panels[1].scope(), PanelScope::DeviceLocal);
+        assert_eq!(reg.panels[2].scope(), PanelScope::FleetOverview);
         assert_eq!(reg.panels[5].scope(), PanelScope::FleetService);
-        assert_eq!(reg.panels[6].scope(), PanelScope::FleetOverview);
+        assert_eq!(reg.panels[6].scope(), PanelScope::FleetService);
+        assert_eq!(reg.panels[7].scope(), PanelScope::FleetOverview);
     }
 
     #[test]
@@ -287,6 +290,7 @@ mod tests {
         assert_eq!(
             ids,
             vec![
+                "home",
                 "control",
                 "modules",
                 "surfaces",
@@ -330,7 +334,7 @@ mod tests {
         };
         let vis = reg.visible_indices(&snap);
         let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
-        assert_eq!(ids, vec!["control", "modules", "fleet", "glass"]);
+        assert_eq!(ids, vec!["home", "control", "modules", "fleet", "glass"]);
         assert!(snap.has_capability("thermal_envelope"));
         assert!(snap.has_capability("rapl_power_cap"));
         assert!(snap.has_capability("tcc_temp_cap"));
@@ -361,6 +365,7 @@ mod tests {
         assert_eq!(
             ids,
             vec![
+                "home",
                 "control",
                 "modules",
                 "surfaces",
@@ -408,7 +413,7 @@ mod tests {
         };
         let vis = reg.visible_indices(&snap);
         let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
-        assert_eq!(ids, vec!["control", "modules", "fleet", "glass"]);
+        assert_eq!(ids, vec!["home", "control", "modules", "fleet", "glass"]);
         assert!(snap.has_capability("gpu_metal"));
         assert!(snap.has_capability("apple_silicon"));
         assert!(!snap.has_capability("amd_smu"));

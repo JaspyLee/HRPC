@@ -52,7 +52,7 @@ pub struct FleetPowerSummary {
     pub confidence_label: &'static str,
 }
 
-fn parse_node_power_sample(
+pub(crate) fn parse_node_power_sample(
     name: String,
     os: String,
     is_external: bool,
@@ -209,7 +209,7 @@ impl FleetPowerSummary {
     }
 }
 
-fn collect_power_peers(snap: &UiSnapshot) -> Vec<(String, String)> {
+pub(crate) fn collect_power_peers(snap: &UiSnapshot) -> Vec<(String, String)> {
     let current_node_id = snap.manifest.as_ref().map(|m| m.node_id.as_str());
     let mut out = Vec::new();
     for p in &snap.peers {
@@ -260,7 +260,7 @@ pub struct FleetEnergySample {
     pub last_error: Option<String>,
 }
 
-fn parse_energy_status(
+pub(crate) fn parse_energy_status(
     host_name: String,
     is_external: bool,
     val: &Value,
@@ -319,7 +319,7 @@ fn parse_energy_status(
     }
 }
 
-fn collect_energy_hosts(snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
+pub(crate) fn collect_energy_hosts(snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
     let mut out = Vec::new();
     if snap.module_enabled("energy") {
         out.push((None, snap.node_display_name()));
@@ -372,7 +372,7 @@ pub struct FleetLoraStatus {
     pub last_error: Option<String>,
 }
 
-fn parse_lora_status(host_name: String, is_external: bool, val: &Value) -> FleetLoraStatus {
+pub(crate) fn parse_lora_status(host_name: String, is_external: bool, val: &Value) -> FleetLoraStatus {
     FleetLoraStatus {
         host_name,
         is_external,
@@ -428,7 +428,7 @@ fn parse_lora_status(host_name: String, is_external: bool, val: &Value) -> Fleet
     }
 }
 
-fn collect_lora_hosts(snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
+pub(crate) fn collect_lora_hosts(snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
     let mut out = Vec::new();
     if snap.module_enabled("lora_mesh") {
         out.push((None, snap.node_display_name()));

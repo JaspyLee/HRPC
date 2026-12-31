@@ -1861,6 +1861,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpc-mod-wire"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hrpc-core",
+ "hrpc-hal",
+ "hrpc-mesh",
+ "hrpc-proto",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "hrpc-mod-x3d-hw"
 version = "0.1.0"
 dependencies = [
@@ -1971,6 +1987,7 @@ dependencies = [
  "hrpc-mod-power",
  "hrpc-mod-rpi-ext",
  "hrpc-mod-update",
+ "hrpc-mod-wire",
  "hrpc-mod-x3d-hw",
  "hrpc-mod-z13-hw",
  "hrpc-proto",
