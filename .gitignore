@@ -20,3 +20,57 @@ Desktop.ini
 .idea/
 *.swp
 *.swo
+
+# AI / SD / LLM model weights, caches, and sidecars (never commit)
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.gguf
+*.onnx
+*.bin
+*.civitai.info
+*.cm-info.json
+*.sha256
+*.part
+
+# ComfyUI & ML runtime trees (never commit)
+ComfyUI/
+comfyui/
+Packages/
+Models/
+models/
+custom_nodes/
+venv/
+.venv/
+python_embeded/
+extra_model_paths.yaml
+output/
+Images/
+
+# Generated media, previews & calibration photos
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.mp4
+*.webm
+*.ico
+
+# Local HRPC runtime configs, secrets, saves, bundles & binaries
+ai_config.json
+x3d_config.json
+ui_glass_config.json
+surface_optics.json
+ai_image_tags.json
+ai_model_flags.json
+settings.json
+RyzenSMU.bin
+*.exe
+*.dll
+*.so
+*.dylib
+*.bundle
+*.bkp
+*.log
