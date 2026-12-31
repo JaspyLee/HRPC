@@ -319,9 +319,17 @@ impl UpdateModule {
                 &client,
             ) {
                 Ok(manifest) => {
-                    new_remote_sha = Some(manifest.git_sha);
                     new_remote_tag = Some(manifest.tag);
-                    new_behind = None;
+                    if let Some(ref dir) = repo_dir
+                        && !sha_matches(self.local_sha(), &manifest.git_sha)
+                        && git_ops::is_ancestor(dir, &manifest.git_sha, self.local_sha())
+                    {
+                        new_remote_sha = Some(self.local_sha().to_string());
+                        new_behind = Some(0);
+                    } else {
+                        new_remote_sha = Some(manifest.git_sha);
+                        new_behind = None;
+                    }
                 }
                 Err(e)
                     if self.cfg.channel == UpdateChannel::Auto
@@ -1059,5 +1067,16 @@ release_public_key_hex = "aabbccdd"
         let loaded = load_persisted_state(&path);
         assert_eq!(loaded, st);
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn is_ancestor_rejects_empty_and_unknown_safely() {
+        let cwd = std::env::current_dir().unwrap();
+        assert!(!git_ops::is_ancestor(&cwd, "", "HEAD"));
+        assert!(!git_ops::is_ancestor(&cwd, "unknown", "HEAD"));
+        assert!(!git_ops::is_ancestor(&cwd, "HEAD", "unknown"));
+        if let Some(repo) = git_ops::detect_repo_dir(None) {
+            assert!(git_ops::is_ancestor(&repo, "HEAD", "HEAD"));
+        }
     }
 }

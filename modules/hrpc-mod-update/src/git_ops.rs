@@ -49,6 +49,23 @@ pub fn detect_repo_dir(configured: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// Returns `true` when `ancestor_sha` is an ancestor of (or identical to) `descendant_sha`.
+pub fn is_ancestor(repo_dir: &Path, ancestor_sha: &str, descendant_sha: &str) -> bool {
+    let anc = ancestor_sha.trim();
+    let desc = descendant_sha.trim();
+    if anc.is_empty()
+        || desc.is_empty()
+        || anc.eq_ignore_ascii_case("unknown")
+        || desc.eq_ignore_ascii_case("unknown")
+    {
+        return false;
+    }
+    git_cmd(repo_dir)
+        .args(["merge-base", "--is-ancestor", anc, desc])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 pub fn inspect_git_repo(
     repo_dir: &Path,
     remote: &str,

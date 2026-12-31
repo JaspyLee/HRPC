@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -230,6 +230,7 @@ pub struct WireModule {
     running: Arc<AtomicBool>,
     role: Mutex<SlotRole>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    self_weak: Mutex<Weak<WireModule>>,
 }
 
 impl WireModule {
@@ -290,7 +291,7 @@ impl WireModule {
         }
         let next_id = persisted.next_id.max(1);
 
-        Arc::new(Self {
+        let arc = Arc::new(Self {
             cfg,
             modules,
             peers,
@@ -312,7 +313,10 @@ impl WireModule {
             running: Arc::new(AtomicBool::new(false)),
             role: Mutex::new(SlotRole::Standby),
             worker: Mutex::new(None),
-        })
+            self_weak: Mutex::new(Weak::new()),
+        });
+        *arc.self_weak.lock() = Arc::downgrade(&arc);
+        arc
     }
 
     /// Reconnect/new-peer hook wired into `hrpc_mesh::spawn_discovery_loop_with_hook`.
@@ -1140,8 +1144,11 @@ impl HrpcModule for WireModule {
     fn start(&self, role: SlotRole) -> Result<(), String> {
         *self.role.lock() = role;
         self.running.store(true, Ordering::Relaxed);
-        if role == SlotRole::Active {
-            // Reconstruct Arc-less self isn't possible here; spawn via helper from main or keep lazy.
+        if role == SlotRole::Active
+            && let Some(me) = self.self_weak.lock().upgrade()
+        {
+            me.spawn_worker();
+            me.sync_from_peers();
         }
         Ok(())
     }
@@ -1154,6 +1161,10 @@ impl HrpcModule for WireModule {
     fn acquire_exclusive(&self) -> Result<(), String> {
         *self.role.lock() = SlotRole::Active;
         self.running.store(true, Ordering::Relaxed);
+        if let Some(me) = self.self_weak.lock().upgrade() {
+            me.spawn_worker();
+            me.sync_from_peers();
+        }
         Ok(())
     }
 
@@ -1694,5 +1705,29 @@ cpu_warn_c = 86.0
         assert_eq!(wc.lora_channel_index, 1);
         assert_eq!(wc.max_packets, 128);
         assert!((wc.cpu_warn_c - 86.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn standby_to_active_promotion_starts_watchdog_and_emits_node_up() {
+        let (m, _rt, path) = make_module("promote", None, WireConfig::default());
+        m.start(SlotRole::Standby).unwrap();
+        assert_eq!(m.status_json()["packet_count"], 0);
+
+        m.acquire_exclusive().unwrap();
+        let mut saw_node_up = false;
+        for _ in 0..40 {
+            if let Ok(feed) = m.handle_rpc("wire.feed", json!({ "limit": 5 }))
+                && feed["packets"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|p| p["code"] == "NODE_UP"))
+            {
+                saw_node_up = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        m.stop().unwrap();
+        let _ = fs::remove_file(path);
+        assert!(saw_node_up, "Expected NODE_UP after Standby -> Active promotion");
     }
 }
