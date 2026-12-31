@@ -1,0 +1,666 @@
+#!/usr/bin/env python3
+"""Zero-cloud Bluetti Elite 300 (EL300) V2 BLE GATT bridge for hrpc-mod-energy.
+
+Implements:
+- Standard Modbus RTU CRC-16 (poly 0xA001, little-endian trailer)
+- Bluetti V2 BLE channel encryption (ECDH SECP256R1 + ECDSA + AES-128-CBC)
+- Connect-read-disconnect polling to minimize radio contention & power draw
+- Clean JSON stdout matching HRPC EnergySnapshot (diagnostics to stderr only)
+"""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+import re
+import struct
+import sys
+import time
+from typing import Dict, List, Optional, Tuple
+
+WRITE_UUID = "0000ff02-0000-1000-8000-00805f9b34fb"
+NOTIFY_UUID = "0000ff01-0000-1000-8000-00805f9b34fb"
+SERVICE_UUID_PREFIX = "0000ff00"
+
+NAME_RE = re.compile(r"^(EL|AC|AP|EP|PR|EB|AORA|BLUETTI)", re.IGNORECASE)
+
+KEX_MAGIC = b"**"
+AES_BLOCK_SIZE = 16
+LOCAL_AES_KEY = bytes.fromhex("459FC535808941F17091E0993EE3E93D")
+PRIVATE_KEY_L1 = int.from_bytes(
+    bytes.fromhex("4F19A16E3E87BDD9BD24D3E5495B88041511943CBC8B969ADE9641D0F56AF337"),
+    "big",
+)
+PUBLIC_KEY_K2 = bytes.fromhex(
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004"
+    "A73ABF5D2232C8C1C72E68304343C272495E3A8FD6F30EA96DE2F4B3CE60B251"
+    "EE21AC667CF8A71E18B46B664EAEFFE3C489F24F695B6411DB7E22CCC85A8594"
+)
+SECP256R1_PUB_PREFIX = bytes.fromhex(
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004"
+)
+
+MSG_CHALLENGE = 1
+MSG_CHALLENGE_RESPONSE = 2
+MSG_CHALLENGE_ACCEPTED = 3
+MSG_PEER_PUBKEY = 4
+MSG_MY_PUBKEY = 5
+MSG_PUBKEY_ACCEPTED = 6
+
+
+def log(msg: str) -> None:
+    print(f"[hrpc-bluetti-ble] {msg}", file=sys.stderr, flush=True)
+
+
+def modbus_crc16(data: bytes) -> int:
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            if crc & 0x0001:
+                crc = (crc >> 1) ^ 0xA001
+            else:
+                crc >>= 1
+    return crc & 0xFFFF
+
+
+def build_read_holding(unit_id: int, start: int, count: int) -> bytes:
+    body = struct.pack(">BBHH", unit_id, 0x03, start, count)
+    crc = modbus_crc16(body)
+    return body + struct.pack("<H", crc)
+
+
+def parse_read_holding(resp: bytes, expected_count: int) -> List[int]:
+    if len(resp) < 5:
+        raise ValueError(f"Modbus RTU response too short ({len(resp)} bytes)")
+    expected_crc = modbus_crc16(resp[:-2])
+    actual_crc = struct.unpack("<H", resp[-2:])[0]
+    if expected_crc != actual_crc:
+        raise ValueError(
+            f"Modbus CRC mismatch: expected 0x{expected_crc:04x}, got 0x{actual_crc:04x}"
+        )
+    fc = resp[1]
+    if fc == 0x83:
+        exc = resp[2]
+        raise RuntimeError(f"Modbus exception 0x{exc:02x}")
+    if fc != 0x03:
+        raise ValueError(f"Unexpected function code 0x{fc:02x}")
+    byte_count = resp[2]
+    if byte_count != expected_count * 2 or len(resp) != 3 + byte_count + 2:
+        raise ValueError(
+            f"Unexpected payload length: byte_count={byte_count}, expected={expected_count * 2}, total={len(resp)}"
+        )
+    return list(struct.unpack(f">{expected_count}H", resp[3:-2]))
+
+
+def decode_swap_string(words: List[int]) -> str:
+    raw = bytearray()
+    for w in words:
+        raw.append(w & 0xFF)
+        raw.append((w >> 8) & 0xFF)
+    return raw.split(b"\x00", 1)[0].decode("ascii", errors="replace").strip()
+
+
+def kex_checksum(body: bytes) -> bytes:
+    return (sum(body) & 0xFFFF).to_bytes(2, "big")
+
+
+def verify_kex_frame(frame: bytes) -> Tuple[int, bytes]:
+    if len(frame) < 6 or frame[:2] != KEX_MAGIC:
+        raise ValueError("Invalid KEX frame header")
+    body = frame[2:-2]
+    csum = frame[-2:]
+    expected = kex_checksum(body)
+    if csum != expected:
+        raise ValueError(f"KEX checksum mismatch: got {csum.hex()}, expected {expected.hex()}")
+    msg_type = body[0]
+    data = body[2:]
+    return msg_type, data
+
+
+def build_kex_frame(msg_type: int, data: bytes) -> bytes:
+    body = bytes([msg_type, len(data)]) + data
+    return KEX_MAGIC + body + kex_checksum(body)
+
+
+def xor_bytes(a: bytes, b: bytes) -> bytes:
+    if len(a) != len(b):
+        raise ValueError("XOR length mismatch")
+    return bytes(x ^ y for x, y in zip(a, b))
+
+
+class BluettiCrypto:
+    """Bluetti V2 ECDH (SECP256R1) + ECDSA + AES-128-CBC channel encryption."""
+
+    def __init__(self) -> None:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import (
+            decode_dss_signature,
+            encode_dss_signature,
+        )
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+        self._ec = ec
+        self._hashes = hashes
+        self._serialization = serialization
+        self._decode_dss = decode_dss_signature
+        self._encode_dss = encode_dss_signature
+        self._Cipher = Cipher
+        self._algorithms = algorithms
+        self._modes = modes
+
+        self.unsecure_aes_iv: Optional[bytes] = None
+        self.unsecure_aes_key: Optional[bytes] = None
+        self.secure_aes_key: Optional[bytes] = None
+        self.peer_pubkey = None
+        self.my_privkey = None
+        self.my_pubkey = None
+
+    @property
+    def is_ready(self) -> bool:
+        return self.secure_aes_key is not None and self.peer_pubkey is not None
+
+    def current_key_iv(self) -> Tuple[Optional[bytes], Optional[bytes]]:
+        if self.secure_aes_key is not None:
+            return self.secure_aes_key, None
+        return self.unsecure_aes_key, self.unsecure_aes_iv
+
+    def aes_encrypt(self, data: bytes, key: bytes, iv: Optional[bytes]) -> bytes:
+        header = len(data).to_bytes(2, "big")
+        if iv is None:
+            iv_seed = os.urandom(4)
+            iv = hashlib.md5(iv_seed).digest()
+            header += iv_seed
+        pad_len = (AES_BLOCK_SIZE - len(data) % AES_BLOCK_SIZE) % AES_BLOCK_SIZE
+        padded = data + bytes(pad_len)
+        enc = self._Cipher(self._algorithms.AES(key), self._modes.CBC(iv)).encryptor()
+        return header + enc.update(padded) + enc.finalize()
+
+    def aes_decrypt(self, data: bytes, key: bytes, iv: Optional[bytes]) -> bytes:
+        data_len = (data[0] << 8) + data[1]
+        if iv is None:
+            iv = hashlib.md5(data[2:6]).digest()
+            encrypted = data[6:]
+        else:
+            encrypted = data[2:]
+        if len(encrypted) % AES_BLOCK_SIZE != 0:
+            raise ValueError(f"Ciphertext not aligned to 16 bytes ({len(encrypted)})")
+        dec = self._Cipher(self._algorithms.AES(key), self._modes.CBC(iv)).decryptor()
+        plain = dec.update(encrypted) + dec.finalize()
+        return plain[:data_len]
+
+    def expected_encrypted_len(self, buf: bytearray) -> Optional[int]:
+        if len(buf) < 2:
+            return None
+        data_len = (buf[0] << 8) + buf[1]
+        _, iv = self.current_key_iv()
+        header = 6 if iv is None else 2
+        padded_len = ((data_len + AES_BLOCK_SIZE - 1) // AES_BLOCK_SIZE) * AES_BLOCK_SIZE
+        return header + padded_len
+
+    def handle_challenge(self, data: bytes) -> bytes:
+        if len(data) != 4:
+            raise ValueError(f"Unexpected challenge length: {len(data)}")
+        self.unsecure_aes_iv = hashlib.md5(data[::-1]).digest()
+        self.unsecure_aes_key = xor_bytes(self.unsecure_aes_iv, LOCAL_AES_KEY)
+        return build_kex_frame(MSG_CHALLENGE_RESPONSE, self.unsecure_aes_iv[8:12])
+
+    def handle_peer_pubkey(self, data: bytes) -> bytes:
+        if len(data) != 128:
+            raise ValueError(f"Unexpected peer pubkey message length: {len(data)}")
+        assert self.unsecure_aes_iv is not None and self.unsecure_aes_key is not None
+        peer_raw = data[:64]
+        sig_raw = data[64:]
+        r = int.from_bytes(sig_raw[:32], "big")
+        s = int.from_bytes(sig_raw[32:], "big")
+        der_sig = self._encode_dss(r, s)
+        k2 = self._serialization.load_der_public_key(PUBLIC_KEY_K2)
+        k2.verify(der_sig, peer_raw + self.unsecure_aes_iv, self._ec.ECDSA(self._hashes.SHA256()))
+
+        self.peer_pubkey = self._serialization.load_der_public_key(SECP256R1_PUB_PREFIX + peer_raw)
+        self.my_privkey = self._ec.generate_private_key(self._ec.SECP256R1())
+        self.my_pubkey = self.my_privkey.public_key()
+        uncompressed = self.my_pubkey.public_bytes(
+            encoding=self._serialization.Encoding.X962,
+            format=self._serialization.PublicFormat.UncompressedPoint,
+        )
+        if len(uncompressed) != 65 or uncompressed[0] != 0x04:
+            raise RuntimeError("Unexpected SECP256R1 public key format")
+        my_raw = uncompressed[1:]
+
+        signing_key = self._ec.derive_private_key(PRIVATE_KEY_L1, self._ec.SECP256R1())
+        my_der_sig = signing_key.sign(
+            my_raw + self.unsecure_aes_iv, self._ec.ECDSA(self._hashes.SHA256())
+        )
+        mr, ms = self._decode_dss(my_der_sig)
+        my_raw_sig = mr.to_bytes(32, "big") + ms.to_bytes(32, "big")
+
+        frame = build_kex_frame(MSG_MY_PUBKEY, my_raw + my_raw_sig)
+        return self.aes_encrypt(frame, self.unsecure_aes_key, self.unsecure_aes_iv)
+
+    def handle_key_accepted(self, data: bytes) -> None:
+        if len(data) != 1 or data[0] != 0:
+            raise ValueError(f"Key acceptance rejected: {data.hex()}")
+        self.secure_aes_key = self.my_privkey.exchange(self._ec.ECDH(), self.peer_pubkey)
+
+
+def build_snapshot(
+    regs: Dict[int, int],
+    capacity_wh: float,
+    model: str = "Bluetti Elite 300",
+    protocol: str = "v2",
+) -> dict:
+    if 102 not in regs:
+        raise ValueError("Missing SoC register 102")
+    soc_pct = max(0.0, min(100.0, float(regs[102])))
+    dc_output_w = float(regs.get(140, 0))
+    ac_output_w = float(regs.get(142, 0))
+    pv_input_w = float(regs.get(144, 0))
+    ac_input_w = float(regs.get(146, 0))
+
+    ac_in_v = float(regs[1314]) / 10.0 if 1314 in regs else None
+    grid_present = (ac_in_v is not None and ac_in_v >= 80.0) or ac_input_w >= 5.0
+    ups_on_battery = (not grid_present) and (ac_output_w > 0.5 or dc_output_w > 0.5)
+
+    cap = max(1.0, float(capacity_wh))
+    remaining_wh = max(0.0, min(cap, cap * soc_pct / 100.0))
+    net_power_w = (ac_input_w + pv_input_w) - (ac_output_w + dc_output_w)
+
+    if net_power_w < -5.0:
+        eta_minutes: Optional[int] = int(round((remaining_wh / (-net_power_w)) * 60.0))
+    elif net_power_w > 5.0 and remaining_wh < cap:
+        eta_minutes = int(round(((cap - remaining_wh) / net_power_w) * 60.0))
+    else:
+        eta_minutes = None
+
+    ac_rail_on = (regs.get(2011, 0) != 0) or (ac_output_w > 0.5)
+    dc_rail_on = (regs.get(2012, 0) != 0) or (dc_output_w > 0.5)
+
+    return {
+        "soc_pct": soc_pct,
+        "capacity_wh": cap,
+        "remaining_wh": round(remaining_wh, 2),
+        "grid_present": grid_present,
+        "ups_on_battery": ups_on_battery,
+        "ac_input_w": ac_input_w,
+        "pv_input_w": pv_input_w,
+        "pv_voltage_v": None,
+        "pv_current_a": None,
+        "ac_output_w": ac_output_w,
+        "dc_output_w": dc_output_w,
+        "net_power_w": round(net_power_w, 2),
+        "eta_minutes": eta_minutes,
+        "ac_rail_on": ac_rail_on,
+        "dc_rail_on": dc_rail_on,
+        "device_model": model,
+        "source_transport": "ble_bridge",
+        "protocol": protocol,
+        "sampled_epoch_s": int(time.time()),
+    }
+
+
+def run_self_test() -> int:
+    # 1. Modbus RTU CRC-16 known vector: 01 03 00 66 00 03 -> check round-trip
+    frame = build_read_holding(1, 102, 3)
+    assert len(frame) == 8
+    assert frame[:2] == b"\x01\x03"
+    # Verify response parser with SoC=83, reg103=0, reg104=120
+    payload = struct.pack(">BBBHHH", 1, 3, 6, 83, 0, 120)
+    resp = payload + struct.pack("<H", modbus_crc16(payload))
+    vals = parse_read_holding(resp, 3)
+    assert vals == [83, 0, 120], vals
+
+    # Exception frame
+    exc_body = bytes([1, 0x83, 0x02])
+    exc_frame = exc_body + struct.pack("<H", modbus_crc16(exc_body))
+    try:
+        parse_read_holding(exc_frame, 3)
+        raise AssertionError("Expected Modbus exception")
+    except RuntimeError as e:
+        assert "0x02" in str(e)
+
+    # 2. KEX challenge derivation + checksum
+    crypto = BluettiCrypto()
+    chal = bytes.fromhex("01020304")
+    kex_resp = crypto.handle_challenge(chal)
+    msg_type, body_data = verify_kex_frame(kex_resp)
+    assert msg_type == MSG_CHALLENGE_RESPONSE
+    assert len(body_data) == 4
+    expected_iv = hashlib.md5(chal[::-1]).digest()
+    assert crypto.unsecure_aes_iv == expected_iv
+    assert body_data == expected_iv[8:12]
+    assert crypto.unsecure_aes_key == xor_bytes(expected_iv, LOCAL_AES_KEY)
+
+    # 3. AES-CBC pre-KEX round-trip (iv provided)
+    sample = b"hello bluetti v2 protocol!"
+    ct_pre = crypto.aes_encrypt(sample, crypto.unsecure_aes_key, crypto.unsecure_aes_iv)
+    assert crypto.expected_encrypted_len(bytearray(ct_pre)) == len(ct_pre)
+    assert crypto.aes_decrypt(ct_pre, crypto.unsecure_aes_key, crypto.unsecure_aes_iv) == sample
+
+    # 4. AES-CBC post-KEX round-trip (random 4-byte IV seed)
+    sec_key = os.urandom(16)
+    crypto.secure_aes_key = sec_key
+    ct_post = crypto.aes_encrypt(frame, sec_key, None)
+    assert crypto.expected_encrypted_len(bytearray(ct_post)) == len(ct_post)
+    assert crypto.aes_decrypt(ct_post, sec_key, None) == frame
+
+    # 5. EnergySnapshot JSON formatting
+    snap = build_snapshot(
+        {102: 83, 140: 18, 142: 120, 144: 0, 146: 0, 1314: 1205, 2011: 1, 2012: 1},
+        3014.4,
+    )
+    assert snap["soc_pct"] == 83.0
+    assert snap["grid_present"] is True  # AC in voltage >= 80V even at 0W draw
+    assert snap["ups_on_battery"] is False
+    assert snap["ac_rail_on"] is True and snap["dc_rail_on"] is True
+    assert snap["source_transport"] == "ble_bridge"
+    required_keys = {
+        "soc_pct", "capacity_wh", "remaining_wh", "grid_present", "ups_on_battery",
+        "ac_input_w", "pv_input_w", "pv_voltage_v", "pv_current_a", "ac_output_w",
+        "dc_output_w", "net_power_w", "eta_minutes", "ac_rail_on", "dc_rail_on",
+        "device_model", "source_transport", "protocol", "sampled_epoch_s",
+    }
+    assert set(snap.keys()) == required_keys
+    json.dumps(snap)
+
+    print(json.dumps({"ok": True, "self_test": "passed", "checks": 5}))
+    return 0
+
+
+async def cmd_scan(timeout: float) -> int:
+    from bleak import BleakScanner
+
+    discovered = await BleakScanner.discover(timeout=timeout, return_adv=True)
+    matches = []
+    named = []
+    for addr, (dev, adv) in discovered.items():
+        name = dev.name or adv.local_name or ""
+        uuids = [u.lower() for u in (adv.service_uuids or [])]
+        mfr_items = adv.manufacturer_data or {}
+        mfr_ascii_parts = []
+        encrypted = False
+        has_bluetti_mfr = False
+        for cid, payload in mfr_items.items():
+            txt = "".join(chr(b) if 32 <= b < 127 else "." for b in payload)
+            mfr_ascii_parts.append(f"0x{cid:04x}:{txt}")
+            if b"BLUETTF" in payload:
+                encrypted = True
+                has_bluetti_mfr = True
+            elif b"BLUETT" in payload:
+                has_bluetti_mfr = True
+        has_ff00 = any(u.startswith(SERVICE_UUID_PREFIX) for u in uuids)
+        is_match = bool(NAME_RE.match(name)) or has_bluetti_mfr or has_ff00
+        entry = {
+            "mac": addr,
+            "name": name,
+            "rssi": getattr(adv, "rssi", None),
+            "encrypted": encrypted,
+            "mfr_ascii": mfr_ascii_parts,
+            "uuids": uuids,
+        }
+        if is_match:
+            matches.append(entry)
+        if name:
+            named.append(entry)
+
+    matches.sort(key=lambda x: x["rssi"] if x["rssi"] is not None else -999, reverse=True)
+    named.sort(key=lambda x: x["rssi"] if x["rssi"] is not None else -999, reverse=True)
+    print(json.dumps({
+        "ok": True,
+        "total_seen": len(discovered),
+        "matches": matches,
+        "named": named,
+    }, indent=2))
+    return 0
+
+
+class BluettiBleSession:
+    def __init__(self, client, unit_id: int, no_encryption: bool) -> None:
+        self.client = client
+        self.unit_id = unit_id
+        self.no_encryption = no_encryption
+        self.use_encryption = False
+        self.kex_seen = asyncio.Event()
+        self.kex_ready = asyncio.Event()
+        self.kex_error: Optional[str] = None
+        self.crypto = BluettiCrypto()
+        self.encrypted_buffer = bytearray()
+        self.notify_response = bytearray()
+        self.notify_future: Optional[asyncio.Future] = None
+        self.expected_plain_len: Optional[int] = None
+        self._tasks: List[asyncio.Task] = []
+
+    def _fail_kex(self, err: str) -> None:
+        self.kex_error = err
+        self.kex_ready.set()
+
+    async def _write(self, data: bytes) -> None:
+        await self.client.write_gatt_char(WRITE_UUID, data)
+
+    def _schedule_write(self, data: bytes) -> None:
+        t = asyncio.create_task(self._write(data))
+        self._tasks.append(t)
+
+    def _on_notify(self, _handle, data: bytearray) -> None:
+        raw = bytes(data)
+        if not self.no_encryption and raw[:2] == KEX_MAGIC:
+            self.use_encryption = True
+            self.kex_seen.set()
+            try:
+                msg_type, body_data = verify_kex_frame(raw)
+                if msg_type == MSG_CHALLENGE:
+                    reply = self.crypto.handle_challenge(body_data)
+                    self._schedule_write(reply)
+                elif msg_type == MSG_CHALLENGE_ACCEPTED:
+                    pass
+                else:
+                    log(f"Unexpected plaintext KEX message type {msg_type}")
+            except Exception as e:
+                self._fail_kex(f"KEX plaintext step failed: {e}")
+            return
+
+        if self.use_encryption:
+            if self.crypto.unsecure_aes_key is None:
+                self._fail_kex("Received encrypted data before KEX challenge")
+                return
+            self.encrypted_buffer.extend(raw)
+            while True:
+                exp = self.crypto.expected_encrypted_len(self.encrypted_buffer)
+                if exp is None or len(self.encrypted_buffer) < exp:
+                    break
+                chunk = bytes(self.encrypted_buffer[:exp])
+                del self.encrypted_buffer[:exp]
+                key, iv = self.crypto.current_key_iv()
+                try:
+                    plain = self.crypto.aes_decrypt(chunk, key, iv)
+                except Exception as e:
+                    self._fail_kex(f"AES decrypt failed: {e}")
+                    return
+                if not self.crypto.is_ready and plain[:2] == KEX_MAGIC:
+                    try:
+                        msg_type, body_data = verify_kex_frame(plain)
+                        if msg_type == MSG_PEER_PUBKEY:
+                            reply = self.crypto.handle_peer_pubkey(body_data)
+                            self._schedule_write(reply)
+                        elif msg_type == MSG_PUBKEY_ACCEPTED:
+                            self.crypto.handle_key_accepted(body_data)
+                            self.kex_ready.set()
+                        else:
+                            self._fail_kex(f"Unexpected encrypted KEX type {msg_type}")
+                    except Exception as e:
+                        self._fail_kex(f"KEX encrypted step failed: {e}")
+                    continue
+                self._deliver_plain(plain)
+            return
+
+        self._deliver_plain(raw)
+
+    def _deliver_plain(self, plain: bytes) -> None:
+        self.notify_response.extend(plain)
+        fut = self.notify_future
+        if fut is None or fut.done():
+            return
+        if len(self.notify_response) >= 5 and self.notify_response[1] == 0x83:
+            fut.set_result(bytes(self.notify_response[:5]))
+            return
+        if self.expected_plain_len is not None and len(self.notify_response) >= self.expected_plain_len:
+            fut.set_result(bytes(self.notify_response[: self.expected_plain_len]))
+
+    async def start(self) -> None:
+        await self.client.start_notify(NOTIFY_UUID, self._on_notify)
+        if self.no_encryption:
+            return
+        try:
+            await asyncio.wait_for(self.kex_seen.wait(), timeout=1.5)
+        except asyncio.TimeoutError:
+            log("No KEX magic within 1.5s; falling back to plaintext Modbus RTU")
+            self.use_encryption = False
+            return
+        try:
+            await asyncio.wait_for(self.kex_ready.wait(), timeout=4.5)
+        except asyncio.TimeoutError as e:
+            raise RuntimeError("V2 BLE encryption handshake timed out") from e
+        if self.kex_error:
+            raise RuntimeError(self.kex_error)
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+            self._tasks.clear()
+
+    async def read_regs(self, start: int, count: int, timeout: float = 4.0) -> Dict[int, int]:
+        loop = asyncio.get_running_loop()
+        self.notify_response.clear()
+        self.encrypted_buffer.clear()
+        self.expected_plain_len = 5 + 2 * count
+        self.notify_future = loop.create_future()
+        cmd = build_read_holding(self.unit_id, start, count)
+        if self.use_encryption:
+            assert self.crypto.secure_aes_key is not None
+            cmd = self.crypto.aes_encrypt(cmd, self.crypto.secure_aes_key, None)
+        await self._write(cmd)
+        resp = await asyncio.wait_for(self.notify_future, timeout=timeout)
+        vals = parse_read_holding(resp, count)
+        return {start + i: v for i, v in enumerate(vals)}
+
+    async def cleanup(self) -> None:
+        for t in self._tasks:
+            if not t.done():
+                t.cancel()
+        self._tasks.clear()
+
+
+async def cmd_read(
+    address: str,
+    timeout: float,
+    unit_id: int,
+    raw: bool,
+    no_encryption: bool,
+    capacity_wh: float,
+) -> int:
+    from bleak import BleakClient, BleakScanner
+
+    deadline = time.monotonic() + timeout
+    target = address
+    device = None
+    try:
+        device = await BleakScanner.find_device_by_address(address, timeout=min(4.0, timeout * 0.3))
+        if device is not None:
+            target = device
+    except Exception as e:
+        log(f"Targeted scan skipped: {e}")
+
+    client = BleakClient(target, timeout=max(5.0, deadline - time.monotonic()))
+    session: Optional[BluettiBleSession] = None
+    has_notify = False
+    try:
+        await client.connect()
+        session = BluettiBleSession(client, unit_id=unit_id, no_encryption=no_encryption)
+        await session.start()
+        has_notify = True
+
+        regs: Dict[int, int] = {}
+        # Core required EL300 V2 blocks
+        for start, count in ((102, 3), (140, 8)):
+            regs.update(await session.read_regs(start, count, timeout=4.5))
+
+        # Optional best-effort blocks
+        optional_blocks = [(1314, 1), (2011, 2)]
+        if raw:
+            optional_blocks.extend([(110, 6), (150, 4)])
+        for start, count in optional_blocks:
+            try:
+                regs.update(await session.read_regs(start, count, timeout=3.5))
+            except Exception as e:
+                log(f"Optional block ({start}, {count}) skipped: {e}")
+
+        if raw:
+            out = {
+                "ok": True,
+                "address": address,
+                "encrypted": session.use_encryption,
+                "registers": {str(k): v for k, v in sorted(regs.items())},
+            }
+            if all(k in regs for k in range(110, 116)):
+                out["device_type_decoded"] = decode_swap_string([regs[k] for k in range(110, 116)])
+            try:
+                out["snapshot"] = build_snapshot(regs, capacity_wh)
+            except Exception as e:
+                out["snapshot_error"] = str(e)
+            print(json.dumps(out, indent=2))
+        else:
+            snap = build_snapshot(regs, capacity_wh)
+            print(json.dumps(snap))
+        return 0
+    finally:
+        if session is not None:
+            await session.cleanup()
+        if has_notify:
+            try:
+                await client.stop_notify(NOTIFY_UUID)
+            except Exception:
+                pass
+        try:
+            if client.is_connected:
+                await client.disconnect()
+        except Exception:
+            pass
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Bluetti Elite 300 V2 BLE bridge for HRPC")
+    parser.add_argument("--self-test", action="store_true", help="Run offline unit tests")
+    parser.add_argument("--scan", action="store_true", help="Scan BLE for Bluetti devices")
+    parser.add_argument("--address", type=str, help="Target BLE MAC address")
+    parser.add_argument("--timeout", type=float, default=None, help="Timeout seconds")
+    parser.add_argument("--unit-id", type=int, default=1, help="Modbus unit ID (default: 1)")
+    parser.add_argument("--raw", action="store_true", help="Dump raw register map JSON")
+    parser.add_argument("--no-encryption", action="store_true", help="Force plaintext Modbus RTU")
+    parser.add_argument("--capacity-wh", type=float, default=3014.4, help="Battery capacity in Wh")
+    args = parser.parse_args()
+
+    try:
+        if args.self_test:
+            return run_self_test()
+        if args.scan:
+            return asyncio.run(cmd_scan(args.timeout if args.timeout is not None else 10.0))
+        if args.address:
+            return asyncio.run(
+                cmd_read(
+                    address=args.address,
+                    timeout=args.timeout if args.timeout is not None else 25.0,
+                    unit_id=args.unit_id,
+                    raw=args.raw,
+                    no_encryption=args.no_encryption,
+                    capacity_wh=args.capacity_wh,
+                )
+            )
+        parser.error("Specify one of --self-test, --scan, or --address <MAC>")
+    except Exception as e:
+        log(f"ERROR: {e}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

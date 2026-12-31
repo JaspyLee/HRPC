@@ -62,7 +62,7 @@ host = ""                 # Optional LAN IP of Bluetti Elite 300 (e.g. "192.168.
 port = 502
 unit_id = 1
 ble_address = ""          # Optional BLE MAC for off-grid polling
-ble_helper_cmd = ""       # Optional external BLE bridge printing EnergySnapshot JSON (keeps musl binary C-free)
+ble_helper_cmd = "/usr/local/bin/hrpc-bluetti-ble" # Bundled V2 encrypted BLE bridge (requires python3-bleak + python3-cryptography)
 poll_interval_secs = 30
 allow_output_switching = false
 # Fails over automatically to coordinator role when primary hub (e.g. Mac Mini M4) sleeps
