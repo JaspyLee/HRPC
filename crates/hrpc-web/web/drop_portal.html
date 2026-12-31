@@ -134,6 +134,7 @@
         <span class="pill ok" id="pill-profile">Profile —</span>
         <a class="btn" id="lnk-win-applet" href="/api/drop/applet?os=windows">↓ Win Applet (.ps1)</a>
         <a class="btn" id="lnk-sh-applet" href="/api/drop/applet?os=linux">↓ Linux/Mac (.sh)</a>
+        <a class="btn ok" id="lnk-profile-zip" href="/api/drop/profile/backup">↓ Full Profile (.zip)</a>
         <button class="btn" onclick="doLogout()">Sign Out</button>
       </div>
     </header>
@@ -255,6 +256,7 @@ async function showApp() {
   document.getElementById('app-sub').textContent = `Local Network · Signed in as ${ME.display_name || ME.username} · Gamer profile ready`;
   document.getElementById('lnk-win-applet').href = withTok('/api/drop/applet?os=windows');
   document.getElementById('lnk-sh-applet').href = withTok('/api/drop/applet?os=linux');
+  document.getElementById('lnk-profile-zip').href = withTok('/api/drop/profile/backup');
   const r = await dropFetch('/api/drop/games');
   if (r.status === 401) { setDropToken(''); return doLogout(); }
   const j = await r.json();

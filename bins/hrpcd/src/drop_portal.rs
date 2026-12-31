@@ -710,6 +710,43 @@ async fn get_applet(
     }
 }
 
+async fn get_profile_backup(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
+    Query(tq): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers, tq.token.as_deref());
+        let lib = Arc::clone(&st.library_mod);
+        let res = tokio::task::spawn_blocking(move || lib.portal_export_friend_profile_container(&tok))
+            .await
+            .unwrap_or_else(|e| Err(format!("worker error: {e}")));
+        return match res {
+            Ok((filename, bytes)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/zip")
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{filename}\""),
+                )
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+            Err(e) => err_resp(StatusCode::UNAUTHORIZED, e),
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers, tq);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
 pub fn attach_drop_routes(router: Router<Arc<DaemonState>>) -> Router<Arc<DaemonState>> {
     router
         .route("/drop", get(serve_drop_html))
@@ -720,6 +757,7 @@ pub fn attach_drop_routes(router: Router<Arc<DaemonState>>) -> Router<Arc<Daemon
         .route("/api/drop/games", get(get_games))
         .route("/api/drop/lobby", get(get_lobby))
         .route("/api/drop/lobby/ready", post(post_lobby_ready))
+        .route("/api/drop/profile/backup", get(get_profile_backup))
         .route("/api/drop/artwork", get(get_artwork))
         .route("/api/drop/games/{game_id}/files", get(get_game_files))
         .route("/api/drop/games/{game_id}/manifest", get(get_game_manifest))

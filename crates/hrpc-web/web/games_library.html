@@ -232,6 +232,7 @@
       <span class="pill ok" id="pill-ready">0 Ready</span>
       <a class="btn" href="/">← Dashboard</a>
       <button class="btn ok host-only" onclick="openHostLobbyModal()">🎮 Host LAN / Co-Op</button>
+      <button class="btn host-only" onclick="openCarryModal()">💾 USB Carry Pack</button>
       <button class="btn primary host-only" onclick="openPortalManager()">📡 LAN Game Drop</button>
       <button class="btn" id="btn-settings" onclick="openSettings()">⚙ Settings</button>
     </div>
@@ -292,6 +293,15 @@
     <button class="modal-close" onclick="closeModal('mdl-seat')">✕</button>
     <h2 style="margin-top:0" id="mdl-seat-title">Player Seat</h2>
     <div id="mdl-seat-body"></div>
+  </div>
+</div>
+
+<!-- USB Carry-Pack & Singular Profile Container Modal -->
+<div class="modal-bg" id="mdl-carry" onclick="if(event.target===this)closeModal('mdl-carry')">
+  <div class="modal">
+    <button class="modal-close" onclick="closeModal('mdl-carry')">✕</button>
+    <h2 style="margin-top:0">💾 USB Carry-Pack &amp; Singular Profile Container</h2>
+    <div id="mdl-carry-body"></div>
   </div>
 </div>
 
@@ -1421,6 +1431,100 @@ async function stopLobby() {
     LOBBY = { active: false };
     toast('LAN session ended');
     renderLobbyBanner();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function openCarryModal() {
+  let drives = [];
+  try {
+    const dr = await rpc('library.usb_drives_list', {});
+    drives = dr.drives || [];
+  } catch (_) {}
+  const driveOpts = drives.map(d => `<option value="${esc(d.path)}HRPC-Carry">${esc(d.label)} — ${esc(d.path)}HRPC-Carry</option>`).join('');
+  const profOpts = PROFILES.map(p => `<option value="${esc(p.id)}">${esc(p.display_name)} (${esc(p.id)})</option>`).join('');
+  const instGames = GAMES.filter(g => g.installed_on_host && g.install_dir);
+  const gameChecks = instGames.map(g => `<label class="pill" style="cursor:pointer"><input type="checkbox" class="cy-game" value="${esc(g.id)}" /> ${esc(g.title)} <span style="color:var(--muted);font-size:10px">${esc(g.platform)}</span></label>`).join('');
+
+  document.getElementById('mdl-carry-body').innerHTML = `
+    <div class="section" style="margin-top:0">
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">
+        Bundle a <b>singular <code>.hrpcpack.zip</code> profile save container</b> (optional full game files) onto a USB drive with offline unpack/pack-back applets (<code>Run-HRPC-Unpack.bat</code> / <code>HRPC-Unpack-Unix.sh</code>). Friends plug it in, unpack offline, and configure internet or LAN multiplayer per game outside the applet.
+      </div>
+      <div class="row">
+        <label style="flex:1">Profile Container:<br/><select id="cy-profile" style="width:100%">${profOpts}</select></label>
+        <label style="flex:1">Detected Drive:<br/><select id="cy-drive" style="width:100%" onchange="if(this.value)document.getElementById('cy-dest').value=this.value"><option value="">Choose drive…</option>${driveOpts}</select></label>
+      </div>
+      <div class="row"><input id="cy-dest" style="flex:1" placeholder="Destination USB folder (e.g. E:\\HRPC-Carry)" /></div>
+      <div class="row">
+        <label class="pill ok" style="cursor:pointer"><input type="checkbox" id="cy-copy-games" checked /> Include Game Files (Full USB Transfer — skips matching files)</label>
+      </div>
+      <div class="row" style="justify-content:space-between">
+        <span style="font-size:12px;color:var(--muted)">Installed Games (${instGames.length}):</span>
+        <div style="display:flex;gap:6px">
+          <button class="btn" style="padding:3px 9px;font-size:12px" onclick="document.querySelectorAll('.cy-game').forEach(c=>c.checked=true)">Select All</button>
+          <button class="btn" style="padding:3px 9px;font-size:12px" onclick="document.querySelectorAll('.cy-game').forEach(c=>c.checked=false)">Clear</button>
+        </div>
+      </div>
+      <div class="row" style="max-height:190px;overflow-y:auto">${gameChecks || '<span style="color:var(--muted)">No installed games with local install_dir yet.</span>'}</div>
+      <div class="row">
+        <button class="btn ok" id="btn-cy-export" onclick="runUsbCarryExport()">💾 Build USB Carry-Pack</button>
+        <button class="btn primary" onclick="downloadProfileContainer()">↓ Download .hrpcpack.zip</button>
+      </div>
+      <div id="cy-result" style="margin-top:10px;font-size:12px"></div>
+    </div>
+    <div class="section">
+      <h3>Import Returned Profile Container (.hrpcpack.zip)</h3>
+      <div class="row">
+        <input id="cy-imp-path" style="flex:1" placeholder="Path to returned .hrpcpack.zip (e.g. E:\\HRPC-Carry\\profile\\friend-alex-return.hrpcpack.zip)" />
+        <button class="btn primary" onclick="runProfileContainerImport()">↑ Import into Vault</button>
+      </div>
+    </div>`;
+  document.getElementById('mdl-carry').classList.add('open');
+}
+
+function downloadProfileContainer() {
+  const pid = document.getElementById('cy-profile')?.value || 'owner';
+  window.open('/hrpc/v1/library/profile-container?profile_id=' + encodeURIComponent(pid), '_blank');
+}
+
+async function runUsbCarryExport() {
+  const dest = (document.getElementById('cy-dest')?.value || '').trim();
+  const pid = document.getElementById('cy-profile')?.value || 'owner';
+  const copyGames = !!document.getElementById('cy-copy-games')?.checked;
+  const gids = [...document.querySelectorAll('.cy-game:checked')].map(el => el.value);
+  const resEl = document.getElementById('cy-result');
+  const btn = document.getElementById('btn-cy-export');
+  if (!dest) return toast('Enter a destination USB folder', true);
+  if (btn) btn.disabled = true;
+  if (resEl) resEl.textContent = 'Packing singular profile container & copying files…';
+  try {
+    const r = await rpc('library.usb_carry_export', {
+      dest_dir: dest,
+      profile_id: pid,
+      game_ids: gids,
+      copy_game_files: copyGames,
+    });
+    const rows = (r.games || []).map(g => `<li><b>${esc(g.title)}</b> ${g.parity_code ? `<span class="pill ok mono">${esc(g.parity_code)}</span>` : ''} — ${g.copied_files || 0} game file(s)</li>`).join('');
+    if (resEl) resEl.innerHTML = `<div class="pill ok" style="margin-bottom:6px">✓ USB Carry-Pack Ready: ${esc(r.dest_dir)}</div>
+      <div class="mono">Container: ${esc(r.container_path)} (${r.container_zip_bytes || 0} B)</div>
+      <ul style="margin:6px 0">${rows}</ul>
+      <div style="color:var(--muted)">Friend runs <b>Run-HRPC-Unpack.bat</b> (Windows) or <b>./HRPC-Unpack-Unix.sh</b> (Linux/Mac) offline to unpack everything.</div>`;
+    toast('USB Carry-Pack built successfully!');
+  } catch (e) {
+    if (resEl) resEl.innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`;
+    toast(e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function runProfileContainerImport() {
+  const src = (document.getElementById('cy-imp-path')?.value || '').trim();
+  if (!src) return toast('Enter path to .hrpcpack.zip', true);
+  try {
+    const r = await rpc('library.profile_container_import', { source_path: src });
+    toast(`Imported ${r.imported_count || 0} game save(s) into profile '${r.profile_id}'!`);
+    await refreshAll();
   } catch (e) { toast(e.message, true); }
 }
 

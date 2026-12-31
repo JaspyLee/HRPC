@@ -371,6 +371,49 @@ struct PreviewQuery {
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)]
+struct LibraryProfileContainerQuery {
+    #[serde(default)]
+    profile_id: Option<String>,
+}
+
+async fn get_library_profile_container(
+    State(st): State<Arc<DaemonState>>,
+    Query(q): Query<LibraryProfileContainerQuery>,
+) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let pid = q
+            .profile_id
+            .unwrap_or_else(|| "owner".into())
+            .trim()
+            .to_string();
+        let lib = Arc::clone(&st.library_mod);
+        let res = tokio::task::spawn_blocking(move || lib.export_profile_container_bytes(&pid, &[]))
+            .await
+            .unwrap_or_else(|e| Err(format!("worker error: {e}")));
+        return match res {
+            Ok((filename, bytes)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/zip")
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{filename}\""),
+                )
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, q);
+        (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "library not compiled" }))).into_response()
+    }
+}
+
+#[derive(Deserialize)]
 struct LibraryArtQuery {
     game_id: String,
     #[serde(default)]
@@ -1242,7 +1285,8 @@ async fn main() {
         .route("/proxy/{service}/{*rest}", any(proxy_runner_path))
         .route("/hrpc/v1/ai/preview", get(get_ai_preview))
         .route("/hrpc/v1/ai/image", get(get_ai_image))
-        .route("/hrpc/v1/library/artwork", get(get_library_artwork));
+        .route("/hrpc/v1/library/artwork", get(get_library_artwork))
+        .route("/hrpc/v1/library/profile-container", get(get_library_profile_container));
     let app = drop_portal::attach_drop_routes(app);
     let app = app
         .route("/internal/health", get(internal_health))

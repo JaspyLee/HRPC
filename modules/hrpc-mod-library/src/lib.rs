@@ -1,6 +1,7 @@
 //! Generic HRPC Game Catalog, Sandboxed First-Boot Priming, Save-Sync Vault & Relay Spool.
 
 pub mod bundle;
+pub mod carry;
 pub mod catalog;
 pub mod config;
 pub mod lobby;
@@ -1339,6 +1340,56 @@ impl LibraryModule {
         })
     }
 
+    pub fn portal_export_friend_profile_container(
+        &self,
+        token: &str,
+    ) -> Result<(String, Vec<u8>), String> {
+        let (profile_id, allowed_games) = {
+            let p = self.portal.read();
+            let sessions = self.drop_sessions.lock();
+            let acct = portal::validate_session(&p, &sessions, token)?;
+            let cat = self.catalog.read();
+            let ids: Vec<String> = cat
+                .games
+                .values()
+                .filter(|g| acct.can_access_game(g))
+                .map(|g| g.id.clone())
+                .collect();
+            (acct.profile_id.clone(), ids)
+        };
+        self.export_profile_container_bytes(&profile_id, &allowed_games)
+    }
+
+    pub fn export_profile_container_bytes(
+        &self,
+        profile_id: &str,
+        game_ids: &[String],
+    ) -> Result<(String, Vec<u8>), String> {
+        let vault = self.cfg.read().vault_path();
+        let cat = self.catalog.read();
+        let tmp_zip = std::env::temp_dir().join(format!(
+            "hrpc_container_{}_{}.hrpcpack.zip",
+            profile_id,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let res = carry::export_profile_container(
+            &vault,
+            &cat,
+            profile_id,
+            game_ids,
+            &self.hostname,
+            &tmp_zip,
+        );
+        drop(cat);
+        let _ = res?;
+        let bytes = fs::read(&tmp_zip).map_err(|e| format!("read container: {e}"))?;
+        let _ = fs::remove_file(&tmp_zip);
+        Ok((format!("{profile_id}-profile.hrpcpack.zip"), bytes))
+    }
+
     pub fn portal_lobby_status(&self, token: &str) -> Result<Value, String> {
         let p = self.portal.read();
         let sessions = self.drop_sessions.lock();
@@ -2500,6 +2551,101 @@ impl HrpcModule for LibraryModule {
                 self.lobby.write().stop();
                 self.save_lobby_if_persistent();
                 Ok(json!({ "ok": true, "active": false }))
+            }
+            "library.usb_drives_list" => Ok(json!({
+                "ok": true,
+                "drives": carry::detect_removable_roots(),
+            })),
+            "library.profile_container_export" => {
+                self.require_host()?;
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("owner");
+                let game_ids: Vec<String> = params
+                    .get("game_ids")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let vault = self.cfg.read().vault_path();
+                let dest = params
+                    .get("dest_path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        vault
+                            .join("exports")
+                            .join(format!("{profile_id}-profile.hrpcpack.zip"))
+                    });
+                let cat = self.catalog.read();
+                carry::export_profile_container(
+                    &vault,
+                    &cat,
+                    profile_id,
+                    &game_ids,
+                    &self.hostname,
+                    &dest,
+                )
+            }
+            "library.profile_container_import" => {
+                let src = params
+                    .get("source_path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "missing source_path".to_string())?;
+                let profile_override = params.get("profile_id").and_then(|v| v.as_str());
+                let lc = self.cfg.read().clone();
+                carry::import_profile_container(
+                    &lc.vault_path(),
+                    Path::new(src),
+                    profile_override,
+                    &self.hostname,
+                    lc.corruption_guard,
+                )
+            }
+            "library.usb_carry_export" => {
+                self.require_host()?;
+                let dest_dir = params
+                    .get("dest_dir")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "missing dest_dir".to_string())?;
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("owner");
+                let copy_game_files = params
+                    .get("copy_game_files")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let game_ids: Vec<String> = params
+                    .get("game_ids")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let vault = self.cfg.read().vault_path();
+                let cat = self.catalog.read();
+                carry::export_usb_carry_pack(
+                    &vault,
+                    &cat,
+                    profile_id,
+                    &game_ids,
+                    Path::new(dest_dir),
+                    copy_game_files,
+                    &self.hostname,
+                )
             }
             "library.prime_start" => self.rpc_prime_start(params),
             "library.prime_status" => self.rpc_prime_status(params),
@@ -4050,6 +4196,113 @@ sync_savestates = false
         assert_eq!(st["ready_count"], 1);
         m.handle_rpc("library.lobby_stop", json!({})).unwrap();
         assert_eq!(m.handle_rpc("library.lobby_status", json!({})).unwrap()["active"], false);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zip_roundtrip_and_zip_slip_rejection() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_zip_{nanos}"));
+        let zpath = root.join("ok.zip");
+        let entries = vec![
+            carry::ZipEntryData { name: "hello.txt".into(), data: b"hello world hello world hello world".to_vec() },
+            carry::ZipEntryData { name: "sub/empty.bin".into(), data: Vec::new() },
+        ];
+        let sz = carry::write_zip(&zpath, &entries).unwrap();
+        assert!(sz > 0);
+        let got = carry::read_zip(&zpath).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].data, b"hello world hello world hello world");
+        assert!(got[1].data.is_empty());
+
+        let bad_zip = root.join("slip.zip");
+        carry::write_zip(&bad_zip, &[carry::ZipEntryData { name: "../evil.txt".into(), data: b"nope".to_vec() }]).unwrap();
+        assert!(carry::read_zip(&bad_zip).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn singular_profile_container_export_and_import_preserves_all_games() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_container_{nanos}"));
+        let vault_a = root.join("vault_a");
+        let vault_b = root.join("vault_b");
+        let m_a = make_host_module(&vault_a);
+        m_a.handle_rpc("library.profile_create", json!({ "id": "friend-usb", "display_name": "USB Buddy", "avatar_color": "#a855f7" })).unwrap();
+        let s1 = profiles::vault_save_dir(&vault_a, "friend-usb", "g1");
+        let s2 = profiles::vault_save_dir(&vault_a, "friend-usb", "g2");
+        fs::create_dir_all(&s1).unwrap();
+        fs::create_dir_all(&s2).unwrap();
+        fs::write(s1.join("slot1.sav"), b"game-one-progress").unwrap();
+        fs::write(s2.join("slot2.sav"), b"game-two-progress").unwrap();
+
+        let container = root.join("friend-usb.hrpcpack.zip");
+        let exp = m_a.handle_rpc("library.profile_container_export", json!({
+            "profile_id": "friend-usb",
+            "dest_path": container.to_string_lossy(),
+        })).unwrap();
+        assert_eq!(exp["game_count"], 2);
+        assert!(container.is_file());
+
+        let m_b = make_host_module(&vault_b);
+        let imp = m_b.handle_rpc("library.profile_container_import", json!({
+            "source_path": container.to_string_lossy(),
+        })).unwrap();
+        assert_eq!(imp["imported_count"], 2);
+        assert_eq!(fs::read(profiles::vault_save_dir(&vault_b, "friend-usb", "g1").join("slot1.sav")).unwrap(), b"game-one-progress");
+        assert_eq!(fs::read(profiles::vault_save_dir(&vault_b, "friend-usb", "g2").join("slot2.sav")).unwrap(), b"game-two-progress");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn usb_carry_pack_exports_games_singular_container_and_offline_applets() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_usb_{nanos}"));
+        let vault = root.join("vault");
+        let gdir = root.join("src_game");
+        let usb = root.join("usb_drive");
+        fs::create_dir_all(&gdir).unwrap();
+        fs::write(gdir.join("data.pak"), b"game-data-payload").unwrap();
+        let m = make_host_module(&vault);
+        let sdir = profiles::vault_save_dir(&vault, "owner", "coop-game");
+        fs::create_dir_all(&sdir).unwrap();
+        fs::write(sdir.join("save.bin"), b"owner-save-data").unwrap();
+        m.catalog.write().games.insert(
+            "coop-game".into(),
+            GameEntry {
+                id: "coop-game".into(),
+                title: "Coop Game".into(),
+                install_dir: Some(gdir.to_string_lossy().to_string()),
+                save_spec: Some(catalog::SavePathSpec {
+                    canonical_template: "{SAVEDGAMES}/CoopGame".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let res = m.handle_rpc("library.usb_carry_export", json!({
+            "dest_dir": usb.to_string_lossy(),
+            "profile_id": "owner",
+            "game_ids": ["coop-game"],
+            "copy_game_files": true,
+        })).unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["copied_files"], 1);
+        assert!(usb.join("profile/owner-profile.hrpcpack.zip").is_file());
+        assert!(usb.join("games/coop-game/data.pak").is_file());
+        assert!(usb.join("HRPC-Unpack-Windows.ps1").is_file());
+        assert!(usb.join("Run-HRPC-Unpack.bat").is_file());
+        assert!(usb.join("HRPC-Unpack-Unix.sh").is_file());
+        assert!(usb.join("hrpc-carry-manifest.json").is_file());
         let _ = fs::remove_dir_all(&root);
     }
 }

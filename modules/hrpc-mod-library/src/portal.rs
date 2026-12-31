@@ -745,7 +745,7 @@ pub fn render_windows_applet_ps1(base_url: &str, username: &str, game_id: Option
   Pre-configured for: {base} (User: {user})
 #>
 param(
-  [ValidateSet('menu','list','sync','save-pull','save-push')]
+  [ValidateSet('menu','list','sync','save-pull','save-push','profile-pull')]
   [string]$Action = 'menu',
   [string]$GameId = '{gid}',
   [string]$DestDir = (Join-Path $PWD 'HRPC-Games'),
@@ -822,6 +822,13 @@ if ($Action -eq 'save-push') {{
   Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/drop/games/$GameId/save?token=$tq" -Headers (Get-DropHeaders) -ContentType 'application/octet-stream' -Body $bytes | ConvertTo-Json
   exit 0
 }}
+if ($Action -eq 'profile-pull') {{
+  $tq = Get-DropTokenQuery
+  $out = if ($SaveFile) {{ $SaveFile }} else {{ "$Username-profile.hrpcpack.zip" }}
+  Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/api/drop/profile/backup?token=$tq" -Headers (Get-DropHeaders) -OutFile $out
+  Write-Host "Downloaded singular profile container -> $out" -ForegroundColor Green
+  exit 0
+}}
 $games = Show-DropGames
 if (-not $GameId) {{ $GameId = Read-Host 'Enter Game ID to sync (or blank to exit)' }}
 if ($GameId) {{ Sync-DropGame -Id $GameId -OutRoot $DestDir }}
@@ -854,9 +861,16 @@ GAMES_JSON=$(curl -fsS -H "Authorization: Bearer $TOKEN" -H "X-HRPC-Drop-Token: 
 echo "$GAMES_JSON" | python3 -c "import sys,json; [print(f\"{{g['id']}}  {{g['title']}}  [{{g.get('parity_code','')}}]  {{g.get('file_count',0)}} files\") for g in json.load(sys.stdin).get('games',[])]"
 
 if [ -z "$GAME_ID" ]; then
-  read -rp "Enter Game ID to sync: " GAME_ID
+  read -rp "Enter Game ID to sync (or 'profile-pull' for full .hrpcpack.zip): " GAME_ID
 fi
 [ -z "$GAME_ID" ] && exit 0
+if [ "$GAME_ID" = "profile-pull" ]; then
+  OUT="${{DEST_DIR}}/${{USERNAME}}-profile.hrpcpack.zip"
+  mkdir -p "$DEST_DIR"
+  curl -fsSL -H "Authorization: Bearer $TOKEN" -H "X-HRPC-Drop-Token: $TOKEN" "$BASE_URL/api/drop/profile/backup?token=$TOKEN" -o "$OUT"
+  echo "Downloaded singular profile container -> $OUT"
+  exit 0
+fi
 
 MAN_JSON=$(curl -fsS -H "Authorization: Bearer $TOKEN" -H "X-HRPC-Drop-Token: $TOKEN" "$BASE_URL/api/drop/games/$GAME_ID/manifest?token=$TOKEN")
 PARITY=$(echo "$MAN_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('parity_code',''))")
