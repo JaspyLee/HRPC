@@ -13,6 +13,7 @@
   --r:18px;
 }
 *{box-sizing:border-box;margin:0;padding:0}
+html,body{overflow-x:clip}
 body{
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
   color:var(--txt);background:
@@ -20,7 +21,7 @@ body{
     radial-gradient(800px 600px at 88% 8%, rgba(167,139,250,.20), transparent 58%),
     radial-gradient(700px 500px at 50% 105%, rgba(52,211,153,.14), transparent 60%),
     linear-gradient(160deg,var(--bg0),var(--bg1));
-  min-height:100vh;padding:14px;line-height:1.4;
+  min-height:100vh;padding:calc(env(safe-area-inset-top,0px) + 14px) 14px calc(env(safe-area-inset-bottom,0px) + 14px);line-height:1.4;
 }
 .shell{max-width:1280px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
 .glass{
@@ -43,6 +44,7 @@ header{
 .pill{
   padding:5px 10px;border-radius:999px;background:rgba(255,255,255,.10);
   border:1px solid rgba(255,255,255,.22);color:#f1f5f9;white-space:nowrap;
+  font-variant-numeric:tabular-nums;
 }
 .pill.ok{border-color:rgba(52,211,153,.45);color:#a7f3d0}
 .pill.warn{border-color:rgba(251,191,36,.45);color:#fde68a}
@@ -64,7 +66,7 @@ nav button.active{
 .card{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
 .card h3{font-size:14px;font-weight:650;display:flex;align-items:center;justify-content:space-between;gap:8px}
 .sub{font-size:12px;color:var(--muted)}
-.big{font-size:28px;font-weight:750;letter-spacing:-.5px}
+.big{font-size:28px;font-weight:750;letter-spacing:-.5px;font-variant-numeric:tabular-nums}
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .col{display:flex;flex-direction:column;gap:6px}
 .btn{
@@ -86,6 +88,7 @@ input[type=range]{padding:0;accent-color:var(--cyan);width:100%}
 label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
 .kv{display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-size:12.5px}
 .kv span:nth-child(odd){color:var(--muted)}
+.kv span:nth-child(even){font-variant-numeric:tabular-nums}
 .badge{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;text-transform:uppercase;letter-spacing:.4px}
 .badge.active{background:rgba(52,211,153,.2);color:#6ee7b7;border:1px solid rgba(52,211,153,.4)}
 .badge.standby{background:rgba(56,189,248,.18);color:#7dd3fc;border:1px solid rgba(56,189,248,.38)}
@@ -114,7 +117,7 @@ pre.log{
   padding:6px 9px;border-radius:10px;background:rgba(255,255,255,.04);
   border:1px solid rgba(255,255,255,.09);font-size:12px;
 }
-.list-item .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#cbd5e1;white-space:nowrap}
+.list-item .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#cbd5e1;white-space:nowrap;font-variant-numeric:tabular-nums}
 @media(max-width:768px){
   input,select{font-size:16px}
 }
@@ -477,7 +480,18 @@ let fleetAiHosts = [];
 let aiTarget = 'local';
 let lastAiHostsSig = '';
 let capsLoaded = false;
+let lastTelemetry = null;
+let lastTuning = null;
+let refreshing = false;
+const lastHtmlMap = new Map();
 let toastTimer;
+function setHtmlIfChanged(id, html){
+  const el = $(id);
+  if(!el) return;
+  if(lastHtmlMap.get(id) === html) return;
+  lastHtmlMap.set(id, html);
+  el.innerHTML = html;
+}
 function esc(s){
   return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -529,7 +543,11 @@ function saveAura(){
   rpc('surfaces.set_aura',{mode:$('aura-mode').value,ryuo_style:$('aura-style').value,brightness_pct:+$('aura-b').value,saturation_pct:+$('aura-s').value,hyper_saturation:$('aura-hyper').checked}).then(()=>toast('Aura saved')).catch(toast);
 }
 function applyCapabilities(t, tu){
+  if(t) lastTelemetry = t;
+  if(tu) lastTuning = tu;
   if(!capsLoaded) return;
+  const effT = lastTelemetry;
+  const effTu = lastTuning;
   const tabShow = {
     surfaces: nodeMods.has('surfaces'),
     periph: nodeMods.has('peripherals') || nodeMods.has('av') || nodeMods.has('ds_bt_mic'),
@@ -547,14 +565,14 @@ function applyCapabilities(t, tu){
     const ctrl = document.querySelector('#tabs button[data-tab="control"]');
     if(ctrl) ctrl.click();
   }
-  const hasGpu = nodeCaps.has('gpu_nvml') || nodeCaps.has('amdgpu_drm') || nodeCaps.has('gpu_metal') || Boolean(t?.gpu);
+  const hasGpu = nodeCaps.has('gpu_nvml') || nodeCaps.has('amdgpu_drm') || nodeCaps.has('gpu_metal') || Boolean(effT?.gpu);
   const hasFans = nodeCaps.has('hwmon_fans') || nodeCaps.has('apu_fans') || nodeMods.has('tuning') ||
-    (t?.mobo && (t.mobo.cpu_fan_rpm!=null || t.mobo.chassis_fan_rpm!=null || t.mobo.aio_pump_rpm!=null || t.mobo.vrm_fan_rpm!=null));
+    (effT?.mobo && (effT.mobo.cpu_fan_rpm!=null || effT.mobo.chassis_fan_rpm!=null || effT.mobo.aio_pump_rpm!=null || effT.mobo.vrm_fan_rpm!=null));
   showEl('card-profile', nodeMods.has('tuning'));
   showEl('card-gpu', hasGpu);
   showEl('gpu-lim-wrap', nodeCaps.has('gpu_power_limit'));
   showEl('card-fans', hasFans);
-  showEl('co-wrap', nodeMods.has('tuning') && Boolean((tu?.ryzen_backend||'').length));
+  showEl('co-wrap', nodeMods.has('tuning') && Boolean((effTu?.ryzen_backend||'').length));
   showEl('card-energy', nodeMods.has('energy'));
   showEl('card-lora', nodeMods.has('lora_mesh'));
   showEl('card-wire', nodeMods.has('wire'));
@@ -577,7 +595,13 @@ async function refreshHeader(){
       fetch('/hrpc/v1/peers').then(r=>r.json()).catch(()=>[]),
       fetch('/hrpc/v1/modules').then(r=>r.json()).catch(()=>null),
     ]);
-    nodeCaps = new Set(Array.isArray(m.capabilities)?m.capabilities:[]);
+    const capList = [];
+    if(Array.isArray(m.capabilities)) capList.push(...m.capabilities);
+    const modSource = Array.isArray(mods) ? mods : (Array.isArray(m.modules) ? m.modules : []);
+    for(const x of modSource){
+      if(Array.isArray(x.capabilities)) capList.push(...x.capabilities);
+    }
+    nodeCaps = new Set(capList);
     if(Array.isArray(mods)){
       nodeMods = new Set(mods.map(x=>x.id));
       const em = mods.find(x=>x.id==='energy');
@@ -625,18 +649,18 @@ async function refreshHeader(){
     if(e){
       $('pill-slot').textContent = `Slot ${e.active_slot.toUpperCase()} (${e.standby_mode})`;
       $('pill-rss').textContent = `Total ${(e.total_rss_bytes/1048576).toFixed(1)} MB`;
-      $('slots-info').innerHTML = e.slots.map(s=>`<div class="kv"><span>Slot ${esc(s.slot.toUpperCase())} (${esc(s.role)})</span><span>${s.healthy?'Healthy':'Down'} • ${(s.rss_bytes/1048576).toFixed(1)} MB • PID ${esc(s.pid||'-')}</span></div>`).join('') + (e.last_deploy?`<div class="sub">Last deploy: ${esc(e.last_deploy)}</div>`:'');
+      setHtmlIfChanged('slots-info', e.slots.map(s=>`<div class="kv"><span>Slot ${esc(s.slot.toUpperCase())} (${esc(s.role)})</span><span>${s.healthy?'Healthy':'Down'} • ${(s.rss_bytes/1048576).toFixed(1)} MB • PID ${esc(s.pid||'-')}</span></div>`).join('') + (e.last_deploy?`<div class="sub">Last deploy: ${esc(e.last_deploy)}</div>`:''));
     }else{
       $('pill-slot').textContent = `Slot ${m.slot.toUpperCase()}`;
       $('pill-rss').textContent = `${(m.rss_bytes/1048576).toFixed(1)} MB`;
     }
     const online = (p||[]).filter(x=>x.online).length;
     $('pill-peers').textContent = `Peers ${online}/${(p||[]).length}`;
-    $('peers-list').innerHTML = (p||[]).length ? p.map(x=>{
+    setHtmlIfChanged('peers-list', (p||[]).length ? p.map(x=>{
       const sha = x.update?.git_sha ? ` • ${esc(x.update.git_sha)}` : '';
       const rtt = x.rtt_ms!=null ? ` ${esc(x.rtt_ms)}ms` : '';
       return `<div class="kv"><span>${esc(x.name)} (${esc(x.os)})</span><span>${x.online?'● Online':'○ Offline'}${rtt}${sha}</span></div>`;
-    }).join('') : 'No peers discovered yet.';
+    }).join('') : 'No peers discovered yet.');
     refreshFleetExtra();
   }catch{}
 }
@@ -703,14 +727,14 @@ async function refreshOffgrid(){
       $('lr-util').textContent = `${ch} / ${air}`;
       $('lr-err').textContent = lr.last_error || 'None';
       const nodes = (nr?.nodes || []).slice(0, 8);
-      $('lr-list').innerHTML = nodes.length ? nodes.map(n=>{
+      setHtmlIfChanged('lr-list', nodes.length ? nodes.map(n=>{
         const name = esc(n.long_name || n.short_name || n.id_hex || 'unknown');
         const sig = [];
         if(n.rssi!=null) sig.push(`${esc(n.rssi)}dBm`);
         if(n.snr!=null) sig.push(`SNR ${esc(Number(n.snr).toFixed(1))}`);
         if(n.hops_away!=null) sig.push(`${esc(n.hops_away)}h`);
         return `<div class="list-item"><span>${name}</span><span class="mono">${sig.join(' • ')||esc(n.id_hex||'')}</span></div>`;
-      }).join('') : '<div class="sub">No mesh neighbors heard yet.</div>';
+      }).join('') : '<div class="sub">No mesh neighbors heard yet.</div>');
     }catch{}
   }
   const hasExt = RPI_EXT_IDS.some(id=>nodeMods.has(id));
@@ -745,10 +769,10 @@ async function refreshOffgrid(){
       const gw = ws.lora_gateway_host ? ` • gw ${ws.lora_gateway_host}` : '';
       $('wr-lora').textContent = `Emergency -> LoRa: ${ws.lora_emergency_relay?'ON':'OFF'}${gw}${ws.last_lora_status?' • '+ws.last_lora_status:''}`;
       const pkts = wf?.packets || [];
-      $('wr-list').innerHTML = pkts.length ? pkts.map(p=>{
+      setHtmlIfChanged('wr-list', pkts.length ? pkts.map(p=>{
         const rf = p.lora_relayed ? ' • RF' : '';
         return `<div class="list-item"><span><b>[${esc(String(p.priority||'info').toUpperCase())}]</b> ${esc(p.from_node)}: ${esc(p.code?p.code+': ':'')}${esc(p.body)}</span><span class="mono">${esc(p.wire_bytes||0)}B${rf}</span></div>`;
-      }).join('') : '<div class="sub">No Fleet Wire packets yet.</div>';
+      }).join('') : '<div class="sub">No Fleet Wire packets yet.</div>');
     }catch{}
   }
   if(nodeMods.has('oem_updates')){
@@ -761,10 +785,10 @@ async function refreshOffgrid(){
       const p = o.platform || {};
       $('oem-plat').textContent = `${p.vendor||'—'} ${p.model||'—'} • BIOS ${p.bios_version||'—'}`;
       const items = (o.items||[]).filter(i=>i.status==='update_available'||i.status==='advisory').slice(0,8);
-      $('oem-list').innerHTML = items.length ? items.map(i=>{
+      setHtmlIfChanged('oem-list', items.length ? items.map(i=>{
         const lnk = i.download_url ? ` <a href="${esc(i.download_url)}" target="_blank" rel="noopener">↗</a>` : '';
         return `<div class="list-item"><span><b>[${esc(String(i.category||'').toUpperCase())}]</b> ${esc(i.title)}${lnk}</span><span class="mono">${esc(i.installed_version||'—')} → ${esc(i.available_version||'—')}</span></div>`;
-      }).join('') : '<div class="sub">No pending OEM firmware or driver updates.</div>';
+      }).join('') : '<div class="sub">No pending OEM firmware or driver updates.</div>');
     }catch{}
   }
 }
@@ -816,8 +840,14 @@ async function refreshControl(){
     if(tu){
       $('tune-backend').textContent = tu.ryzen_backend||'';
       if(tu.profile){
-        $('gpu-lim').value = tu.profile.gpu_power_watts||280; $('gpu-lim-lbl').textContent = $('gpu-lim').value;
-        $('co-val').value = tu.profile.co_all_core||0; $('co-lbl').textContent = $('co-val').value;
+        if(document.activeElement !== $('gpu-lim')){
+          $('gpu-lim').value = tu.profile.gpu_power_watts||280;
+          $('gpu-lim-lbl').textContent = $('gpu-lim').value;
+        }
+        if(document.activeElement !== $('co-val')){
+          $('co-val').value = tu.profile.co_all_core||0;
+          $('co-lbl').textContent = $('co-val').value;
+        }
       }
     }
     if(p?.estimate){
@@ -990,7 +1020,16 @@ document.querySelectorAll('#tabs button').forEach(btn=>{
     if(btn.dataset.tab==='fleet') { loadLogs(); refreshFleetExtra(); }
   };
 });
-async function refreshAll(){ await refreshHeader(); refreshControl(); }
+async function refreshAll(){
+  if(refreshing) return;
+  refreshing = true;
+  try{
+    await refreshHeader();
+    await refreshControl();
+  }finally{
+    refreshing = false;
+  }
+}
 if(location.hash==='#ai'){ document.querySelector('[data-tab="ai"]').click(); }
 refreshAll();
 setInterval(refreshAll, 2500);
