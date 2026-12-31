@@ -142,6 +142,9 @@ nav button.active{
   #img-folder,#img-q,#mdl-q,#mdl-cat,#mdl-base,#mdl-ufilter,#civ-presets,#civ-lookup{
     width:100%;flex:1 1 100%;min-width:0!important;
   }
+  .mv-ctrl-row select,.mv-ctrl-row input{
+    width:100%;flex:1 1 100%;min-width:0!important;
+  }
 }
 .mcard{overflow:hidden;border-radius:14px;background:rgba(255,255,255,.075);border:1px solid rgba(255,255,255,.18);display:flex;flex-direction:column;position:relative;min-width:0}
 .mcard img{width:100%;height:200px;object-fit:cover;background:rgba(0,0,0,.35);cursor:pointer}
@@ -360,6 +363,24 @@ nav button.active{
   background:rgba(14,165,233,.86);color:#fff;z-index:2;
 }
 .origin-badge.comm{background:rgba(15,23,42,.78);border:1px solid rgba(255,255,255,.22);color:#e2e8f0}
+.mcard.mdl-card{cursor:pointer;transition:transform .12s,border-color .14s}
+.mcard.mdl-card:hover{border-color:rgba(125,211,252,.48)}
+.mcard.mdl-card .mb{padding:9px 10px;gap:5px}
+.mcard.mdl-card .mt{font-size:12.5px}
+.mcard.mdl-card .sub{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mv-mgmt{
+  padding:12px 14px;border-radius:14px;background:rgba(15,23,42,.74);
+  border:1px solid rgba(148,163,184,.28);display:flex;flex-direction:column;gap:12px;
+}
+.mv-mgmt-sec{
+  display:flex;flex-direction:column;gap:7px;padding-top:10px;
+  border-top:1px solid rgba(255,255,255,.10);
+}
+.mv-mgmt-sec:first-of-type{padding-top:0;border-top:none}
+.mv-mgmt-lbl{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--muted)}
+.mv-ctrl-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.mv-ctrl-row>*{min-width:0;max-width:100%}
+.mv-ctrl-grow{flex:1 1 180px}
 </style>
 </head>
 <body>
@@ -983,22 +1004,31 @@ async function loadModels(){
 
     for(const it of items){
       const card = document.createElement('div');
-      card.className = 'mcard';
+      card.className = 'mcard mdl-card';
+      card.title = 'Open model viewer & management';
+      card.onclick = () => openModelInspector(it);
 
+      const wrap = document.createElement('div');
+      wrap.className = 'img-wrap';
+      if(it.update_info && it.update_info.update_available){
+        const badge = document.createElement('span');
+        badge.className = 'origin-badge';
+        badge.style.background = 'rgba(245,158,11,.92)';
+        badge.style.color = '#0f172a';
+        badge.textContent = 'Update';
+        wrap.appendChild(badge);
+      }
       if(it.preview_url){
         const img = document.createElement('img');
         img.loading = 'lazy';
         img.src = mediaUrl(it.preview_url);
-        img.alt = '';
-        img.onclick = () => openModelInspector(it);
-        card.appendChild(img);
+        img.alt = it.display_name || '';
+        wrap.appendChild(img);
       }else{
         const np = document.createElement('div');
         np.className = 'no-prev';
         np.textContent = 'No Preview';
-        np.style.cursor = 'pointer';
-        np.onclick = () => openModelInspector(it);
-        card.appendChild(np);
+        wrap.appendChild(np);
       }
 
       const body = document.createElement('div');
@@ -1009,102 +1039,17 @@ async function loadModels(){
       title.title = it.display_name;
       title.textContent = it.display_name;
 
-      const tags = document.createElement('div');
-      tags.className = 'tags';
-      tags.innerHTML = `<span class="tag">${esc(it.category)}</span><span class="tag">${esc(it.arch)}</span><span class="tag">${(it.size_bytes / 1048576).toFixed(0)} MB</span>${updateBadgeHtml(it.update_info)}`;
-
       const rel = document.createElement('div');
       rel.className = 'sub';
-      rel.style.wordBreak = 'break-all';
+      rel.title = it.rel_path;
       rel.textContent = it.rel_path;
 
-      const flagRow = document.createElement('div');
-      flagRow.className = 'row';
-      const flagSel = document.createElement('select');
-      flagSel.style.flex = '1';
-      for(const [val, lbl] of MODEL_FLAGS){
-        const opt = document.createElement('option');
-        opt.value = val;
-        opt.textContent = `Flag: ${lbl}`;
-        if((it.update_flag || 'auto') === val) opt.selected = true;
-        flagSel.appendChild(opt);
-      }
-      flagSel.onchange = async () => {
-        try{
-          await rpc('ai.models_set_flag', { rel_path: it.rel_path, flag: flagSel.value });
-          toast(`Flag updated (${flagSel.value})`);
-        }catch(e){ toast('Flag error: ' + e.message); }
-      };
+      const tags = document.createElement('div');
+      tags.className = 'tags';
+      tags.innerHTML = `<span class="tag">${esc(it.category)}</span><span class="tag cyan">${esc(it.base_model || it.arch || '—')}</span><span class="tag">${(it.size_bytes / 1048576).toFixed(0)} MB</span>${updateBadgeHtml(it.update_info)}`;
 
-      const inspBtn = document.createElement('button');
-      inspBtn.className = 'btn';
-      inspBtn.textContent = 'Inspect';
-      inspBtn.onclick = () => openModelInspector(it);
-
-      const imgsBtn = document.createElement('button');
-      imgsBtn.className = 'btn';
-      imgsBtn.textContent = 'Images';
-      imgsBtn.onclick = () => filterImagesByModel(it.name);
-
-      flagRow.append(flagSel, inspBtn, imgsBtn);
-
-      if(it.update_info && it.update_info.update_available){
-        const upBtn = document.createElement('button');
-        upBtn.className = 'btn warn';
-        upBtn.textContent = `Update → ${it.update_info.latest_version_name || 'Latest'}`;
-        upBtn.onclick = async () => {
-          upBtn.disabled = true;
-          try{
-            await rpc('ai.models_apply_update', { rel_path: it.rel_path, replace_old: true });
-            toast('Update download started');
-            pollDownloads();
-          }catch(e){
-            toast('Update failed: ' + e.message);
-            upBtn.disabled = false;
-          }
-        };
-        body.append(title, tags, rel, flagRow, upBtn);
-      }else{
-        body.append(title, tags, rel, flagRow);
-      }
-
-      const moveRow = document.createElement('div');
-      moveRow.className = 'row';
-      moveRow.style.marginTop = 'auto';
-
-      const dest = document.createElement('input');
-      dest.type = 'text';
-      dest.value = it.rel_path.includes('/') ? it.rel_path.slice(0, it.rel_path.lastIndexOf('/')) : it.category;
-      dest.setAttribute('list', 'folder-list');
-      dest.style.flex = '1';
-      dest.style.minWidth = '95px';
-
-      const mvBtn = document.createElement('button');
-      mvBtn.className = 'btn';
-      mvBtn.textContent = 'Move';
-      mvBtn.onclick = async () => {
-        try{
-          await rpc('ai.models_move', { rel_path: it.rel_path, dest_folder: dest.value.trim() });
-          toast('Moved ' + it.display_name);
-          loadModels();
-        }catch(e){ toast('Move failed: ' + e.message); }
-      };
-
-      const delBtn = document.createElement('button');
-      delBtn.className = 'btn danger';
-      delBtn.textContent = 'Del';
-      delBtn.onclick = async () => {
-        if(!confirm(`Delete "${it.display_name}" and its sidecars?`)) return;
-        try{
-          await rpc('ai.models_delete', { rel_path: it.rel_path });
-          toast('Deleted ' + it.display_name);
-          loadModels();
-        }catch(e){ toast('Delete failed: ' + e.message); }
-      };
-
-      moveRow.append(dest, mvBtn, delBtn);
-      body.append(moveRow);
-      card.appendChild(body);
+      body.append(title, rel, tags);
+      card.append(wrap, body);
       grid.appendChild(card);
     }
   }catch(e){
@@ -1264,8 +1209,90 @@ async function loadMvCommunityImages(append = false){
   }
 }
 
+function renderMvVersionControls(card){
+  const box = $('mv-ver-controls');
+  if(!box) return;
+  const localItem = mvState.localItem;
+  const resolvedId = mvState.modelId;
+  const mtype = card?.model_type || localItem?.category || '';
+  const versions = card?.versions || [];
+
+  if(versions.length){
+    const verOpts = versions.map((v, i) => `<option value="${i}">${esc(v.name)} (${esc(v.base_model || '—')})${v.installed ? ' ✓' : ''}</option>`).join('');
+    box.innerHTML = `<div class="mv-ctrl-row">
+      <select id="mv-ver-sel" class="mv-ctrl-grow">${verOpts}</select>
+      <input id="mv-dl-dest" list="folder-list" value="${esc(defaultDestForType(mtype, versions[0]?.base_model))}" placeholder="Destination folder" class="mv-ctrl-grow" />
+      <button class="btn primary" id="mv-dl-btn" type="button">Download</button>
+    </div>`;
+    const syncVer = () => {
+      const v = versions[Number($('mv-ver-sel').value)] || versions[0];
+      const f = v?.files?.[0];
+      if($('mv-dl-dest')) $('mv-dl-dest').value = defaultDestForType(mtype, v?.base_model);
+      if($('mv-dl-btn')){
+        $('mv-dl-btn').disabled = !f;
+        $('mv-dl-btn').textContent = f ? `Download (${(f.size_kb / 1024).toFixed(0)} MB)` : 'No File';
+      }
+      if(v?.trained_words?.length && $('mv-trained-words')){
+        $('mv-trained-words').innerHTML = v.trained_words.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('');
+      }
+    };
+    syncVer();
+    $('mv-ver-sel').onchange = syncVer;
+    $('mv-dl-btn').onclick = async () => {
+      const v = versions[Number($('mv-ver-sel').value)] || versions[0];
+      const f = v?.files?.[0];
+      if(!f) return;
+      $('mv-dl-btn').disabled = true;
+      try{
+        await rpc('ai.civitai_download', {
+          download_url: f.download_url,
+          filename: f.name,
+          dest_folder: $('mv-dl-dest').value.trim() || 'Lora',
+          model_id: card.id,
+          version_id: v.id,
+          model_name: card.name,
+          base_model: v.base_model,
+          preview_url: v.preview_url,
+          tags: (card.tags || []).slice(0, 8),
+          nsfw: !!card.nsfw,
+          description: card.description || v.description || '',
+          trained_words: v.trained_words || [],
+        });
+        toast('Download started: ' + f.name);
+        if($('mv-status')) $('mv-status').textContent = 'Download queued: ' + f.name;
+        pollDownloads();
+      }catch(e){ toast('Download error: ' + e.message); }
+      finally{ $('mv-dl-btn').disabled = false; }
+    };
+    return;
+  }
+
+  if(resolvedId){
+    box.innerHTML = `<div class="sub">Loading CivitAI versions…</div>`;
+    return;
+  }
+
+  box.innerHTML = `<div class="mv-ctrl-row">
+    <span class="sub" style="flex:1 1 200px">No CivitAI model linked yet.</span>
+    <button class="btn" id="mv-btn-find-civ" type="button">Search on CivitAI</button>
+  </div>`;
+  if($('mv-btn-find-civ')){
+    $('mv-btn-find-civ').onclick = () => {
+      const q = localItem?.display_name || '';
+      closeModelViewer();
+      switchView('civitai');
+      if($('civ-q')) $('civ-q').value = q;
+      resetCivitaiAndSearch();
+    };
+  }
+}
+
 async function openModelViewer({ localItem = null, civitaiCard = null, modelId = null, modelTag = null }){
   const resolvedId = localItem?.model_id || civitaiCard?.id || modelId || null;
+  if(!localItem && resolvedId){
+    const match = localModelsCache.find(m => m.model_id === resolvedId);
+    if(match) localItem = match;
+  }
   mvState = {
     modelId: resolvedId,
     versionId: localItem?.version_id || civitaiCard?.versions?.[0]?.id || null,
@@ -1291,25 +1318,37 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
   const base = civitaiCard?.versions?.[0]?.base_model || localItem?.base_model || localItem?.arch || '';
   const creator = civitaiCard?.creator || '';
   const civUrl = resolvedId ? `https://civitai.com/models/${resolvedId}` : '';
+  const modPill = (localItem && resolvedId)
+    ? `<span class="tag ok">Installed · CivitAI</span>`
+    : localItem
+      ? `<span class="tag ok">Local Model</span>`
+      : `<span class="tag cyan">CivitAI Model</span>`;
+  const subText = [localItem?.rel_path, creator ? 'by ' + creator : ''].filter(Boolean).join(' • ');
+  const initFolder = localItem
+    ? (localItem.rel_path.includes('/') ? localItem.rel_path.slice(0, localItem.rel_path.lastIndexOf('/')) : localItem.category)
+    : '';
+  const filterTag = localItem?.name || modelTag || civitaiCard?.name || '';
 
   const initDesc = civitaiCard?.description || civitaiCard?.versions?.[0]?.description || localItem?.description || '';
   mvState.descOrigHtml = sanitizeHtml(initDesc);
   mvState.descOrigText = htmlToPlainText(initDesc);
 
   const root = $('mdl-modal-card');
-  const versions = civitaiCard?.versions || [];
-  const verOpts = versions.map((v, i) => `<option value="${i}">${esc(v.name)} (${esc(v.base_model || '—')})${v.installed ? ' ✓' : ''}</option>`).join('');
   const trained = civitaiCard?.versions?.[0]?.trained_words || localItem?.trained_words || [];
+  const flagOpts = MODEL_FLAGS.map(([val, lbl]) => `<option value="${esc(val)}" ${(localItem?.update_flag || 'auto') === val ? 'selected' : ''}>Policy: ${esc(lbl)}</option>`).join('');
 
   root.innerHTML = `
     <div class="mv-hdr">
-      <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">
         <div style="min-width:0;flex:1">
-          <div style="font-size:18px;font-weight:750;word-break:break-word">${esc(title)}</div>
-          <div class="sub">${esc(localItem?.rel_path || (creator ? 'by ' + creator : ''))}</div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+            <span style="font-size:18px;font-weight:750;word-break:break-word">${esc(title)}</span>
+            ${modPill}
+          </div>
+          <div class="sub" id="mv-sub">${esc(subText)}</div>
         </div>
       </div>
-      <div class="row">
+      <div class="row" id="mv-tags-row">
         ${mtype ? `<span class="tag">${esc(mtype)}</span>` : ''}
         ${base ? `<span class="tag cyan">${esc(base)}</span>` : ''}
         ${localItem ? `<span class="tag">${(localItem.size_bytes / 1048576).toFixed(1)} MB</span>` : ''}
@@ -1317,14 +1356,11 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
         ${civitaiCard?.thumbs_up ? `<span class="tag">👍 ${Number(civitaiCard.thumbs_up).toLocaleString()}</span>` : ''}
         ${resolvedId ? `<span class="tag cyan">CivitAI #${resolvedId}</span>` : ''}
         ${localItem?.update_info ? updateBadgeHtml(localItem.update_info) : ''}
-        ${civUrl ? `<a class="btn" target="_blank" rel="noopener" href="${civUrl}">Open on CivitAI ↗</a>` : ''}
-        ${localItem && resolvedId ? `<button class="btn warn" id="mv-chk-upd" type="button">Check Update</button>` : ''}
       </div>
-      ${versions.length ? `<div class="row">
-        <select id="mv-ver-sel" style="min-width:170px">${verOpts}</select>
-        <input id="mv-dl-dest" list="folder-list" value="${esc(defaultDestForType(mtype, base))}" style="width:190px" />
-        <button class="btn primary" id="mv-dl-btn" type="button">Download</button>
-      </div>` : ''}
+      <div class="row">
+        ${civUrl ? `<a class="btn" target="_blank" rel="noopener" href="${civUrl}">Open on CivitAI ↗</a>` : ''}
+        ${filterTag ? `<button class="btn" id="mv-btn-filter-imgs" type="button">Filter Outputs Gallery</button>` : ''}
+      </div>
       <div class="sub" id="mv-status"></div>
     </div>
     <div class="mv-scroll">
@@ -1343,20 +1379,48 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
         <div class="tags" id="mv-trained-words">${trained.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('')}</div>
       </div>
 
-      ${localItem ? `<details style="border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:8px 12px;background:rgba(255,255,255,.04)">
-        <summary class="sub" style="cursor:pointer;font-weight:650">Edit Local Sidecar Metadata</summary>
-        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-          <div class="row">
-            <input id="mi-name" placeholder="Display Name" value="${esc(localItem.display_name)}" style="flex:1" />
-            <input id="mi-base" placeholder="Base Model" value="${esc(localItem.base_model || '')}" style="width:160px" />
-          </div>
-          <input id="mi-tags" placeholder="Tags (comma-separated)" value="${esc((localItem.tags || []).join(', '))}" />
-          <div class="row">
-            <button class="btn good" id="mi-save-meta" type="button">Save Metadata</button>
-            <button class="btn danger" id="mi-del-model" type="button">Delete Model</button>
-          </div>
+      <section class="mv-mgmt">
+        <div class="row" style="justify-content:space-between">
+          <span style="font-weight:700;font-size:13.5px">Model Management</span>
+          <span class="tag ${localItem ? 'ok' : ''}">${localItem ? 'Installed Locally' : 'Remote / Not Installed'}</span>
         </div>
-      </details>` : ''}
+
+        <div class="mv-mgmt-sec" id="mv-ver-sec">
+          <div class="mv-mgmt-lbl">Versions &amp; Download</div>
+          ${localItem?.update_info?.update_available ? `<div class="mv-ctrl-row">
+            <button class="btn warn" id="mv-apply-upd" type="button">⬆ Update → ${esc(localItem.update_info.latest_version_name || 'Latest')}</button>
+          </div>` : ''}
+          <div id="mv-ver-controls"></div>
+        </div>
+
+        <div class="mv-mgmt-sec" id="mv-local-sec">
+          <div class="mv-mgmt-lbl">Local Library Management</div>
+          ${localItem ? `
+            <div class="mv-ctrl-row">
+              <select id="mv-flag-sel" class="mv-ctrl-grow">${flagOpts}</select>
+              ${resolvedId ? `<button class="btn warn" id="mv-chk-upd" type="button">Check Update</button>` : ''}
+            </div>
+            <div class="mv-ctrl-row">
+              <input id="mv-move-dest" type="text" list="folder-list" value="${esc(initFolder)}" placeholder="Destination folder" class="mv-ctrl-grow" />
+              <button class="btn" id="mv-move-btn" type="button">Move Folder</button>
+            </div>
+            <details style="border:1px solid rgba(255,255,255,.12);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,.04)">
+              <summary class="sub" style="cursor:pointer;font-weight:650">Edit Sidecar Metadata &amp; Delete</summary>
+              <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+                <div class="mv-ctrl-row">
+                  <input id="mi-name" placeholder="Display Name" value="${esc(localItem.display_name)}" class="mv-ctrl-grow" />
+                  <input id="mi-base" placeholder="Base Model" value="${esc(localItem.base_model || '')}" class="mv-ctrl-grow" />
+                </div>
+                <input id="mi-tags" placeholder="Tags (comma-separated)" value="${esc((localItem.tags || []).join(', '))}" />
+                <div class="mv-ctrl-row" style="justify-content:space-between">
+                  <button class="btn good" id="mi-save-meta" type="button">Save Metadata</button>
+                  <button class="btn danger" id="mi-del-model" type="button">🗑 Delete Local Model</button>
+                </div>
+              </div>
+            </details>
+          ` : `<div class="sub">Not installed locally yet — choose a version and destination folder above to download into your library.</div>`}
+        </div>
+      </section>
 
       <section id="mv-user-sec" style="display:none;flex-direction:column;gap:10px">
         <div class="mv-sec-hdr">
@@ -1398,6 +1462,14 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
   $('mdl-modal').classList.add('open');
   document.body.style.overflow = 'hidden';
   renderMvDesc();
+  renderMvVersionControls(civitaiCard);
+
+  if($('mv-btn-filter-imgs')){
+    $('mv-btn-filter-imgs').onclick = () => {
+      closeModelViewer();
+      filterImagesByModel(filterTag);
+    };
+  }
 
   $('mv-btn-expand').onclick = () => { mvState.descExpanded = !mvState.descExpanded; renderMvDesc(); };
   $('mv-btn-translate').onclick = async () => {
@@ -1429,45 +1501,52 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
     }
   };
 
-  if($('mv-ver-sel')){
-    const syncVer = () => {
-      const v = versions[Number($('mv-ver-sel').value)] || versions[0];
-      const f = v?.files?.[0];
-      if($('mv-dl-dest')) $('mv-dl-dest').value = defaultDestForType(mtype, v?.base_model);
-      if($('mv-dl-btn')){
-        $('mv-dl-btn').disabled = !f;
-        $('mv-dl-btn').textContent = f ? `Download (${(f.size_kb / 1024).toFixed(0)} MB)` : 'No File';
-      }
-      if(v?.trained_words?.length && $('mv-trained-words')){
-        $('mv-trained-words').innerHTML = v.trained_words.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('');
+  if($('mv-apply-upd')){
+    $('mv-apply-upd').onclick = async () => {
+      $('mv-apply-upd').disabled = true;
+      try{
+        await rpc('ai.models_apply_update', { rel_path: localItem.rel_path, replace_old: true });
+        toast('Update download started');
+        $('mv-status').textContent = 'Update download started.';
+        pollDownloads();
+      }catch(e){
+        toast('Update failed: ' + e.message);
+        $('mv-apply-upd').disabled = false;
       }
     };
-    syncVer();
-    $('mv-ver-sel').onchange = syncVer;
-    $('mv-dl-btn').onclick = async () => {
-      const v = versions[Number($('mv-ver-sel').value)] || versions[0];
-      const f = v?.files?.[0];
-      if(!f) return;
-      $('mv-dl-btn').disabled = true;
+  }
+
+  if($('mv-flag-sel')){
+    $('mv-flag-sel').onchange = async () => {
+      const val = $('mv-flag-sel').value;
       try{
-        await rpc('ai.civitai_download', {
-          download_url: f.download_url,
-          filename: f.name,
-          dest_folder: $('mv-dl-dest').value.trim() || 'Lora',
-          model_id: civitaiCard.id,
-          version_id: v.id,
-          model_name: civitaiCard.name,
-          base_model: v.base_model,
-          preview_url: v.preview_url,
-          tags: (civitaiCard.tags || []).slice(0, 8),
-          nsfw: !!civitaiCard.nsfw,
-          description: civitaiCard.description || v.description || '',
-          trained_words: v.trained_words || [],
-        });
-        toast('Download started: ' + f.name);
-        pollDownloads();
-      }catch(e){ toast('Download error: ' + e.message); }
-      finally{ $('mv-dl-btn').disabled = false; }
+        await rpc('ai.models_set_flag', { rel_path: localItem.rel_path, flag: val });
+        localItem.update_flag = val;
+        toast(`Flag updated (${val})`);
+        $('mv-status').textContent = `Update policy set to ${val}.`;
+      }catch(e){ toast('Flag error: ' + e.message); }
+    };
+  }
+
+  if($('mv-move-btn')){
+    $('mv-move-btn').onclick = async () => {
+      const destFolder = $('mv-move-dest').value.trim();
+      if(!destFolder) return;
+      $('mv-move-btn').disabled = true;
+      try{
+        const r = await rpc('ai.models_move', { rel_path: localItem.rel_path, dest_folder: destFolder });
+        const newRel = r?.new_rel_path || r?.rel_path || `${destFolder}/${localItem.rel_path.split('/').pop()}`;
+        localItem.rel_path = newRel;
+        if($('mv-sub')) $('mv-sub').textContent = [localItem.rel_path, creator ? 'by ' + creator : ''].filter(Boolean).join(' • ');
+        toast('Moved to ' + newRel);
+        $('mv-status').textContent = 'Moved to ' + newRel;
+        loadMeta();
+        loadModels();
+      }catch(e){
+        toast('Move failed: ' + e.message);
+      }finally{
+        $('mv-move-btn').disabled = false;
+      }
     };
   }
 
@@ -1482,6 +1561,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
           tags,
         });
         toast('Model metadata saved');
+        $('mv-status').textContent = 'Sidecar metadata saved.';
         loadModels();
       }catch(e){ toast('Save failed: ' + e.message); }
     };
@@ -1515,7 +1595,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
   $('mv-comm-more').onclick = () => loadMvCommunityImages(true);
 
   // Load user-created images first (if we have a model tag/name)
-  const tagQuery = localItem?.name || modelTag || civitaiCard?.name || '';
+  const tagQuery = filterTag;
   if(tagQuery){
     rpc('ai.images_list', { model_tag: tagQuery, limit: 24, offset: 0 }).then(r => {
       mvState.userImages = r.items || [];
@@ -1524,7 +1604,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
     }).catch(() => {});
   }
 
-  // Enrich local model with live CivitAI description & trained words if model_id exists
+  // Enrich local model with live CivitAI description, trained words & version download controls
   if(!civitaiCard && resolvedId){
     rpc('ai.civitai_by_id', { model_id: resolvedId }).then(r => {
       if(r?.model && mvState.modelId === resolvedId){
@@ -1539,8 +1619,14 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
         if(tw.length && $('mv-trained-words')){
           $('mv-trained-words').innerHTML = tw.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('');
         }
+        renderMvVersionControls(r.model);
       }
-    }).catch(() => {});
+    }).catch(() => {
+      const box = $('mv-ver-controls');
+      if(box && mvState.modelId === resolvedId && !mvState.card){
+        box.innerHTML = `<div class="sub">Could not load CivitAI versions right now.</div>`;
+      }
+    });
   }
 
   if(resolvedId){
@@ -2464,24 +2550,31 @@ async function searchCivitai(scrollToTop = false){
 
     for(const it of items){
       const card = document.createElement('div');
-      card.className = 'mcard';
+      card.className = 'mcard mdl-card';
+      card.title = 'Open model viewer & management';
+      card.onclick = () => openModelViewer({ civitaiCard: it });
 
+      const wrap = document.createElement('div');
+      wrap.className = 'img-wrap';
+      if(it.installed){
+        const badge = document.createElement('span');
+        badge.className = 'origin-badge';
+        badge.style.background = 'rgba(16,185,129,.90)';
+        badge.style.color = '#022c22';
+        badge.textContent = 'Installed';
+        wrap.appendChild(badge);
+      }
       if(it.thumb_url){
         const img = document.createElement('img');
         img.loading = 'lazy';
         img.src = it.thumb_url;
         img.alt = it.name || '';
-        img.style.cursor = 'pointer';
-        img.title = 'Open model viewer';
-        img.onclick = () => openModelViewer({ civitaiCard: it });
-        card.appendChild(img);
+        wrap.appendChild(img);
       }else{
         const np = document.createElement('div');
         np.className = 'no-prev';
         np.textContent = 'No Preview';
-        np.style.cursor = 'pointer';
-        np.onclick = () => openModelViewer({ civitaiCard: it });
-        card.appendChild(np);
+        wrap.appendChild(np);
       }
 
       const body = document.createElement('div');
@@ -2489,10 +2582,15 @@ async function searchCivitai(scrollToTop = false){
 
       const title = document.createElement('div');
       title.className = 'mt';
-      title.style.cursor = 'pointer';
       title.title = it.name;
       title.textContent = it.name;
-      title.onclick = () => openModelViewer({ civitaiCard: it });
+
+      const versions = it.versions || [];
+      const sub = document.createElement('div');
+      sub.className = 'sub';
+      const subText = [versions[0]?.base_model, it.creator ? 'by ' + it.creator : ''].filter(Boolean).join(' • ') || 'CivitAI';
+      sub.title = subText;
+      sub.textContent = subText;
 
       const tags = document.createElement('div');
       tags.className = 'tags';
@@ -2501,69 +2599,8 @@ async function searchCivitai(scrollToTop = false){
         : (it.rating > 0 ? `<span class="tag">★ ${it.rating.toFixed(1)}</span>` : '');
       tags.innerHTML = `<span class="tag">${esc(it.model_type)}</span>${scoreBadge}<span class="tag">${(it.downloads || 0).toLocaleString()} DL</span>${it.installed ? '<span class="tag ok">Installed</span>' : ''}`;
 
-      const versions = it.versions || [];
-      const verSel = document.createElement('select');
-      for(let i = 0; i < versions.length; i++){
-        const v = versions[i];
-        const opt = document.createElement('option');
-        opt.value = String(i);
-        opt.textContent = `${v.name} (${v.base_model || '—'})${v.installed ? ' ✓' : ''}`;
-        verSel.appendChild(opt);
-      }
-
-      const dest = document.createElement('input');
-      dest.type = 'text';
-      dest.setAttribute('list', 'folder-list');
-      dest.value = defaultDestForType(it.model_type, versions[0]?.base_model);
-      verSel.onchange = () => {
-        const v = versions[Number(verSel.value)];
-        dest.value = defaultDestForType(it.model_type, v?.base_model);
-      };
-
-      const dlBtn = document.createElement('button');
-      dlBtn.className = 'btn primary';
-      dlBtn.style.marginTop = 'auto';
-      const syncBtnLabel = () => {
-        const v = versions[Number(verSel.value)] || versions[0];
-        const f = v?.files?.[0];
-        dlBtn.disabled = !f;
-        dlBtn.textContent = f ? `Download (${(f.size_kb / 1024).toFixed(0)} MB)` : 'No File';
-      };
-      syncBtnLabel();
-      verSel.addEventListener('change', syncBtnLabel);
-
-      dlBtn.onclick = async () => {
-        const v = versions[Number(verSel.value)] || versions[0];
-        const f = v?.files?.[0];
-        if(!f) return;
-        dlBtn.disabled = true;
-        try{
-          await rpc('ai.civitai_download', {
-            download_url: f.download_url,
-            filename: f.name,
-            dest_folder: dest.value.trim() || 'Lora',
-            model_id: it.id,
-            version_id: v.id,
-            model_name: it.name,
-            base_model: v.base_model,
-            preview_url: v.preview_url,
-            tags: (it.tags || []).slice(0, 8),
-            nsfw: !!it.nsfw,
-            description: it.description || v.description || '',
-            trained_words: v.trained_words || [],
-          });
-          toast('Download started: ' + f.name);
-          pollDownloads();
-        }catch(e){
-          toast('Download error: ' + e.message);
-        }finally{
-          dlBtn.disabled = false;
-        }
-      };
-
-      body.append(title, tags);
-      if(versions.length) body.append(verSel, dest, dlBtn);
-      card.appendChild(body);
+      body.append(title, sub, tags);
+      card.append(wrap, body);
       grid.appendChild(card);
     }
     if(scrollToTop){
@@ -2651,7 +2688,7 @@ async function loadWorkflows(){
         try{
           const d = await rpc('ai.workflows_content', { rel_path: wf.rel_path });
           const card = $('mdl-modal-card');
-          card.innerHTML = `<div class="row" style="justify-content:space-between"><b>${esc(wf.name)}</b><button class="btn" onclick="$('mdl-modal').classList.remove('open')">Close</button></div><pre class="log-box" style="max-height:70vh">${esc(JSON.stringify(d.content, null, 2))}</pre>`;
+          card.innerHTML = `<div style="padding:14px 56px 14px 16px;overflow:auto;flex:1;min-height:0;display:flex;flex-direction:column;gap:10px"><div style="font-weight:700;font-size:15px">${esc(wf.name)}</div><pre class="log-box" style="max-height:none;flex:1">${esc(JSON.stringify(d.content, null, 2))}</pre></div>`;
           $('mdl-modal').classList.add('open');
         }catch(e){ toast(e.message); }
       };
