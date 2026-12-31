@@ -281,18 +281,17 @@ impl LibraryModule {
             return Err("artwork is not a file".into());
         }
         let lc = self.cfg.read();
-        let mut allowed = Vec::new();
-        allowed.push(lc.vault_path().join("metadata_cache"));
-        if !lc.launchbox_root.trim().is_empty() {
-            allowed.push(PathBuf::from(lc.launchbox_root.trim()).join("Images"));
-        }
+        let allowed = [
+            lc.vault_path().join("artwork"),
+            lc.vault_path().join("metadata_cache"),
+        ];
         let ok = allowed.iter().any(|root| {
             fs::canonicalize(root)
                 .ok()
                 .is_some_and(|r| canon.starts_with(r))
         });
         if !ok {
-            return Err("artwork path outside allowed roots".into());
+            return Err("artwork path outside HRPC vault artwork store".into());
         }
         Ok(canon)
     }
@@ -492,6 +491,8 @@ impl LibraryModule {
         let (added, updated, total) = {
             let mut cat = self.catalog.write();
             let (a, u) = catalog::merge_scanned_entries(&mut cat, all_scanned, &self.hostname);
+            // Copy any imported artwork directly into HRPC's own vault store so external folders are never needed.
+            let _mig = metadata::migrate_external_artwork_to_vault(&lc.vault_path(), &mut cat);
             (a, u, cat.games.len())
         };
         self.save_catalog_if_persistent()?;
@@ -1879,7 +1880,9 @@ impl HrpcModule for LibraryModule {
                 };
                 Ok(json!({ "ok": true, "platforms": plats }))
             }
-            "library.scan_launchbox" => self.rpc_scan_launchbox(params),
+            "library.scan_launchbox" | "library.import_external_catalog" => {
+                self.rpc_scan_launchbox(params)
+            }
             "library.scan_roots" => self.rpc_scan_roots(),
             "library.catalog_list" => self.rpc_catalog_list(params),
             "library.game_get" => {
@@ -2792,6 +2795,131 @@ impl HrpcModule for LibraryModule {
                 self.catalog.write().games.insert(game_id.to_string(), game);
                 self.save_catalog_if_persistent()?;
                 Ok(res)
+            }
+            "library.artwork_migrate_vault" => {
+                self.require_host()?;
+                let vault = self.cfg.read().vault_path();
+                let res = {
+                    let mut cat = self.catalog.write();
+                    metadata::migrate_external_artwork_to_vault(&vault, &mut cat)
+                };
+                self.save_catalog_if_persistent()?;
+                Ok(res)
+            }
+            "library.artwork_set_url" => {
+                self.require_host()?;
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let kind = params
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("cover");
+                let url = params
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing url".to_string())?;
+                let rt = self
+                    .rt
+                    .as_ref()
+                    .ok_or_else(|| "tokio runtime unavailable".to_string())?;
+                let vault = self.cfg.read().vault_path();
+                let saved = metadata::import_artwork_from_url_blocking(rt, &vault, game_id, kind, url)?;
+                let mut cat = self.catalog.write();
+                let g = cat
+                    .games
+                    .get_mut(game_id)
+                    .ok_or_else(|| format!("game '{game_id}' not found"))?;
+                let saved_str = saved.to_string_lossy().to_string();
+                match kind.trim().to_ascii_lowercase().as_str() {
+                    "backdrop" | "bg" | "fanart" | "hero" => {
+                        g.metadata.backdrop_local_path = Some(saved_str.clone());
+                    }
+                    "logo" | "clear_logo" => {
+                        g.metadata.clear_logo_local_path = Some(saved_str.clone());
+                    }
+                    _ => {
+                        g.metadata.cover_local_path = Some(saved_str.clone());
+                    }
+                }
+                g.metadata.provider = "custom".into();
+                g.metadata.updated_at_utc = Some(chrono::Utc::now().to_rfc3339());
+                g.updated_at_utc = chrono::Utc::now().to_rfc3339();
+                drop(cat);
+                self.save_catalog_if_persistent()?;
+                Ok(json!({ "ok": true, "game_id": game_id, "kind": kind, "path": saved_str }))
+            }
+            "library.artwork_clear" => {
+                self.require_host()?;
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let kind = params
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("all")
+                    .trim()
+                    .to_ascii_lowercase();
+                let mut cat = self.catalog.write();
+                let g = cat
+                    .games
+                    .get_mut(game_id)
+                    .ok_or_else(|| format!("game '{game_id}' not found"))?;
+                let clear_one = |slot: &mut Option<String>| {
+                    if let Some(p) = slot.take() {
+                        let _ = fs::remove_file(p);
+                    }
+                };
+                if kind == "all" || kind == "cover" {
+                    clear_one(&mut g.metadata.cover_local_path);
+                }
+                if kind == "all" || kind == "backdrop" || kind == "bg" {
+                    clear_one(&mut g.metadata.backdrop_local_path);
+                }
+                if kind == "all" || kind == "logo" || kind == "clear_logo" {
+                    clear_one(&mut g.metadata.clear_logo_local_path);
+                }
+                g.updated_at_utc = chrono::Utc::now().to_rfc3339();
+                drop(cat);
+                self.save_catalog_if_persistent()?;
+                Ok(json!({ "ok": true, "game_id": game_id, "cleared": kind }))
+            }
+            "library.artwork_fetch_missing" => {
+                self.require_host()?;
+                let limit = params
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(25)
+                    .clamp(1, 100) as usize;
+                let lc = self.cfg.read().clone();
+                let rt = self
+                    .rt
+                    .as_ref()
+                    .ok_or_else(|| "tokio runtime unavailable".to_string())?;
+                let targets: Vec<GameEntry> = self
+                    .catalog
+                    .read()
+                    .games
+                    .values()
+                    .filter(|g| g.metadata.cover_local_path.is_none())
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                let mut updated_count = 0usize;
+                for mut g in targets {
+                    if metadata::enrich_game_blocking(rt, &lc, &mut g).is_ok()
+                        && g.metadata.cover_local_path.is_some()
+                    {
+                        self.catalog.write().games.insert(g.id.clone(), g);
+                        updated_count += 1;
+                    }
+                }
+                if updated_count > 0 {
+                    self.save_catalog_if_persistent()?;
+                }
+                Ok(json!({ "ok": true, "updated_count": updated_count }))
             }
             "library.fleet_heartbeat" => Ok(self.rpc_fleet_heartbeat()),
             "library.spool_status" => match self.spool {
@@ -4303,6 +4431,66 @@ sync_savestates = false
         assert!(usb.join("Run-HRPC-Unpack.bat").is_file());
         assert!(usb.join("HRPC-Unpack-Unix.sh").is_file());
         assert!(usb.join("hrpc-carry-manifest.json").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn metadata_providers_exclude_launchbox_and_default_to_online_databases() {
+        let cfg = LibraryConfig::default();
+        assert_eq!(cfg.metadata.launchbox_local_enabled, false);
+        assert!(cfg.metadata.providers_order.contains(&"igdb".to_string()));
+        assert!(cfg.metadata.providers_order.contains(&"steamgriddb".to_string()));
+        assert!(cfg.metadata.providers_order.contains(&"steam_store".to_string()));
+        assert!(!cfg.metadata.providers_order.iter().any(|p| p.contains("launchbox")));
+        let status = metadata::providers_status_json(&cfg);
+        let ids: Vec<&str> = status["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["id"].as_str())
+            .collect();
+        assert!(!ids.contains(&"launchbox_local"));
+        assert!(ids.contains(&"igdb"));
+        assert!(ids.contains(&"steamgriddb"));
+        assert!(ids.contains(&"steam_store"));
+    }
+
+    #[test]
+    fn artwork_vault_rejects_external_paths_and_migrates_into_vault() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_art_vault_{nanos}"));
+        let vault = root.join("vault");
+        let external = root.join("external_frontend").join("Images");
+        fs::create_dir_all(&external).unwrap();
+        let ext_cover = external.join("my_game.jpg");
+        fs::write(&ext_cover, b"fake-jpeg-bytes").unwrap();
+
+        let m = make_host_module(&vault);
+        m.catalog.write().games.insert(
+            "g-art".into(),
+            GameEntry {
+                id: "g-art".into(),
+                title: "Art Test".into(),
+                metadata: catalog::GameMetadata {
+                    provider: "launchbox_local".into(),
+                    cover_local_path: Some(ext_cover.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        // External path MUST be rejected at runtime!
+        assert!(m.resolve_artwork_file("g-art", "cover").is_err());
+
+        // Migration copies artwork into <vault>/artwork/g-art/ and severs external link!
+        let mig = m.handle_rpc("library.artwork_migrate_vault", json!({})).unwrap();
+        assert_eq!(mig["files_copied"], 1);
+        let resolved = m.resolve_artwork_file("g-art", "cover").unwrap();
+        assert!(resolved.starts_with(fs::canonicalize(vault.join("artwork")).unwrap()));
+        assert_eq!(m.catalog.read().games["g-art"].metadata.provider, "imported");
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -82,11 +82,11 @@ impl Default for MetadataConfig {
     fn default() -> Self {
         Self {
             providers_order: vec![
-                "launchbox_local".into(),
                 "igdb".into(),
                 "steamgriddb".into(),
+                "steam_store".into(),
             ],
-            launchbox_local_enabled: true,
+            launchbox_local_enabled: false,
             igdb_client_id: String::new(),
             igdb_client_secret: String::new(),
             steamgriddb_api_key: String::new(),

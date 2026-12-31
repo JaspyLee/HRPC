@@ -256,8 +256,8 @@
   <section class="glass toolbar">
     <select id="sel-profile" title="Active Save Profile"></select>
     <button class="btn host-only" onclick="createProfilePrompt()">+ Profile</button>
-    <button class="btn primary host-only" onclick="scanLaunchbox()">Scan LaunchBox</button>
-    <button class="btn host-only" onclick="scanRoots()">Scan SSD Roots</button>
+    <button class="btn primary host-only" onclick="scanRoots()">Scan SSD Roots</button>
+    <button class="btn host-only" onclick="fetchMissingArt()">🎨 Fetch Missing Art</button>
     <input class="grow" id="flt-q" placeholder="Search games, studios, sources…" oninput="renderGrid()" />
     <select id="flt-platform" onchange="renderGrid()"><option value="">All Platforms</option></select>
     <select id="flt-runtime" onchange="renderGrid()">
@@ -765,13 +765,23 @@ async function openGame(id) {
         ${g.executable_path ? `<div class="mono" style="margin-top:6px;color:var(--muted)">Exe: ${esc(g.executable_path)}</div>` : ''}
         <div class="row ${READ_ONLY ? 'hidden' : ''}">
           <button class="btn ok" onclick="openHostLobbyModal('${esc(g.id)}')">🎮 Host LAN / Co-Op</button>
-          <button class="btn" onclick="enrichGame('${esc(g.id)}')">Enrich Metadata (LB / IGDB / SGDB)</button>
+          <button class="btn primary" onclick="enrichGame('${esc(g.id)}')">🎨 Fetch Online Art &amp; Metadata</button>
           <select onchange="setSharePolicy('${esc(g.id)}', this.value)" title="LAN Game Drop Share Policy">
             <option value="private_fleet_only" ${(g.share_policy||'private_fleet_only')==='private_fleet_only'?'selected':''}>Private Fleet Only</option>
             <option value="invite_allowed" ${g.share_policy==='invite_allowed'?'selected':''}>📡 LAN Drop Allowed</option>
             <option value="hidden" ${g.share_policy==='hidden'?'selected':''}>Hidden</option>
           </select>
           ${g.parity_fingerprint ? `<span class="pill ok mono">${esc(g.parity_fingerprint)}</span>` : ''}
+        </div>
+        <div class="row ${READ_ONLY ? 'hidden' : ''}" style="margin-top:6px">
+          <select id="art-kind-${esc(g.id)}">
+            <option value="cover">Cover</option>
+            <option value="backdrop">Backdrop</option>
+            <option value="logo">Logo</option>
+          </select>
+          <input id="art-url-${esc(g.id)}" style="flex:1;min-width:160px" placeholder="Custom art image URL (saved into HRPC Vault)" />
+          <button class="btn" onclick="setCustomArt('${esc(g.id)}')">Set Art</button>
+          <button class="btn danger" onclick="clearGameArt('${esc(g.id)}')">Clear Art</button>
         </div>
       </div>
     </div>
@@ -842,11 +852,44 @@ async function openGame(id) {
   document.getElementById('mdl-game').classList.add('open');
 }
 
-async function scanLaunchbox() {
+async function fetchMissingArt() {
   try {
-    toast('Scanning LaunchBox XML catalog…');
-    const r = await rpc('library.scan_launchbox', {});
-    toast(`LaunchBox scan complete: +${r.added} added, ${r.updated} updated`);
+    toast('Fetching missing cover & hero art from online databases (IGDB / SteamGridDB / Steam)…');
+    const r = await rpc('library.artwork_fetch_missing', { limit: 25 });
+    toast(`Updated artwork for ${r.updated_count || 0} game(s) into HRPC Vault`);
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function setCustomArt(id) {
+  const kind = document.getElementById(`art-kind-${id}`)?.value || 'cover';
+  const url = (document.getElementById(`art-url-${id}`)?.value || '').trim();
+  if (!url) return toast('Paste an http(s) image URL', true);
+  try {
+    await rpc('library.artwork_set_url', { game_id: id, kind, url });
+    toast(`Saved ${kind} artwork into HRPC Vault`);
+    await refreshAll();
+    openGame(id);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function clearGameArt(id) {
+  const kind = document.getElementById(`art-kind-${id}`)?.value || 'cover';
+  try {
+    await rpc('library.artwork_clear', { game_id: id, kind });
+    toast(`Cleared ${kind} artwork`);
+    await refreshAll();
+    openGame(id);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function scanLaunchbox() {
+  const src = (document.getElementById('imp-ext-root')?.value || '').trim();
+  if (!src) return toast('Enter an external catalog folder for one-time import', true);
+  try {
+    toast('Running one-time import & copying artwork into HRPC Vault…');
+    const r = await rpc('library.import_external_catalog', { launchbox_root: src });
+    toast(`One-time import complete: +${r.added} added, ${r.updated} updated (art copied to Vault)`);
     await refreshAll();
   } catch (e) { toast(e.message, true); }
 }
@@ -997,16 +1040,6 @@ async function unredirectSave(id) {
 }
 
 async function openSettings() {
-  let platsHtml = '';
-  try {
-    const pr = await rpc('library.platforms_list', {});
-    platsHtml = (pr.platforms || []).map(p => `
-      <label class="pill" style="cursor:pointer">
-        <input type="checkbox" class="cfg-plat" value="${esc(p.name)}" ${p.enabled ? 'checked' : ''} />
-        ${esc(p.name)}
-      </label>`).join('');
-  } catch (_) {}
-
   const roots = (CONFIG.game_roots || []).map(r => r.path).join('\n');
   document.getElementById('mdl-settings-body').innerHTML = `
     <div class="section">
@@ -1018,20 +1051,24 @@ async function openSettings() {
       </select></label></div>
       <div class="row"><input id="cfg-host-peer" style="width:100%" value="${esc(CONFIG.catalog_host_peer || '')}" placeholder="Catalog Host Peer (e.g. primary desktop)" /></div>
       <div class="row"><input id="cfg-backups" style="width:100%" value="${esc((CONFIG.backup_targets || []).join(', '))}" placeholder="Backup Target Peers (comma-separated)" /></div>
-      <div class="row"><input id="cfg-vault" style="width:100%" value="${esc(CONFIG.save_vault_dir || '')}" placeholder="Save Vault Directory" /></div>
-      <div class="row"><input id="cfg-lb" style="width:100%" value="${esc(CONFIG.launchbox_root || '')}" placeholder="LaunchBox Root Directory" /></div>
+      <div class="row"><input id="cfg-vault" style="width:100%" value="${esc(CONFIG.save_vault_dir || '')}" placeholder="Save &amp; Artwork Vault Directory" /></div>
       <div class="row"><textarea id="cfg-roots" rows="3" style="width:100%" placeholder="SSD Game Roots (one per line)">${esc(roots)}</textarea></div>
     </div>
     <div class="section">
-      <h3>LaunchBox Platforms</h3>
-      <div class="row">${platsHtml || '<span style="color:var(--muted)">Set LaunchBox Root and save to list platforms.</span>'}</div>
-    </div>
-    <div class="section">
-      <h3>Metadata Providers (RomM-Aligned Stack)</h3>
+      <h3>Online Metadata &amp; Game Art Databases</h3>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px">All fetched artwork is stored inside your HRPC Vault (<code>artwork/</code>) with zero dependency on external launchers. <b>Steam Storefront</b> works automatically as a zero-key fallback.</div>
       <div class="row"><input id="cfg-igdb-id" style="flex:1" value="${esc(CONFIG.metadata?.igdb_client_id || '')}" placeholder="IGDB Client ID" /></div>
       <div class="row"><input id="cfg-igdb-sec" type="password" style="flex:1" placeholder="IGDB Client Secret (leave blank to keep)" /></div>
       <div class="row"><input id="cfg-sgdb" type="password" style="flex:1" placeholder="SteamGridDB API Key (leave blank to keep)" /></div>
     </div>
+    <details class="section" style="color:var(--muted);font-size:12px">
+      <summary style="cursor:pointer">One-Time External Importer (Optional LaunchBox XML → Copy Art into Vault)</summary>
+      <div style="margin-top:8px">LaunchBox is <b>not</b> wired into HRPC runtime. If you have an existing XML catalog, run a one-time import here to copy games &amp; cover art into your HRPC Vault.</div>
+      <div class="row">
+        <input id="imp-ext-root" style="flex:1" placeholder="Temporary path to external catalog folder" />
+        <button class="btn" onclick="scanLaunchbox()">One-Time Import</button>
+      </div>
+    </details>
     <div class="row" style="margin-top:14px">
       <button class="btn primary" onclick="saveSettings()">Save Configuration</button>
     </div>
@@ -1040,10 +1077,9 @@ async function openSettings() {
 }
 
 async function saveSettings() {
-  const plats = [...document.querySelectorAll('.cfg-plat:checked')].map(el => el.value);
   const roots = document.getElementById('cfg-roots').value.split('\n').map(s => s.trim()).filter(Boolean);
   const backups = document.getElementById('cfg-backups').value.split(',').map(s => s.trim()).filter(Boolean);
-  const meta = { launchbox_local_enabled: true };
+  const meta = { launchbox_local_enabled: false };
   const igdbId = document.getElementById('cfg-igdb-id').value.trim();
   const igdbSec = document.getElementById('cfg-igdb-sec').value.trim();
   const sgdb = document.getElementById('cfg-sgdb').value.trim();
@@ -1057,8 +1093,7 @@ async function saveSettings() {
       catalog_host_peer: document.getElementById('cfg-host-peer').value.trim(),
       backup_targets: backups,
       save_vault_dir: document.getElementById('cfg-vault').value.trim(),
-      launchbox_root: document.getElementById('cfg-lb').value.trim(),
-      launchbox_platforms: plats.length ? plats : ['Windows'],
+      launchbox_root: '',
       game_roots: roots,
       metadata: meta
     });
