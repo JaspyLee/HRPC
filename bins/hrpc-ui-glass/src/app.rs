@@ -562,6 +562,8 @@ impl App for HrpcGlassApp {
                 .map(|s| s.to_string())
                 .collect();
             self.client.set_active_polls(polls);
+            self.client
+                .set_fast_poll(panel.fast_poll_method(&snap).map(|s| s.to_string()));
 
             let mut dirty = false;
             let platform_caps = self.platform.capabilities();

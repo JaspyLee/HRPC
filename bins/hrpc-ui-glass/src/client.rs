@@ -118,6 +118,7 @@ pub struct ClientHandle {
     base_url: String,
     tx: Sender<UiAction>,
     active_polls: Arc<Mutex<Vec<String>>>,
+    fast_poll_method: Arc<Mutex<Option<String>>>,
     poll_interval_ms: Arc<AtomicU64>,
     waker: Arc<Mutex<Option<Waker>>>,
     stop: Arc<AtomicBool>,
@@ -136,6 +137,7 @@ impl ClientHandle {
         let (tx, rx) = unbounded::<UiAction>();
         let (toast_tx, toast_rx) = unbounded::<String>();
         let active_polls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let fast_poll_method = Arc::new(Mutex::new(None::<String>));
         let poll_interval_ms = Arc::new(AtomicU64::new(initial_poll_ms.max(500)));
         let waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
@@ -166,6 +168,44 @@ impl ClientHandle {
                     }
                     let ms = interval_ref.load(Ordering::Relaxed).clamp(500, 10000);
                     let _ = wake_poll_rx.recv_timeout(Duration::from_millis(ms));
+                }
+            })
+            .ok();
+
+        let base_fast = base_url.trim_end_matches('/').to_string();
+        let snap_fast = Arc::clone(&snapshot);
+        let fast_ref = Arc::clone(&fast_poll_method);
+        let waker_fast = Arc::clone(&waker);
+        let stop_fast = Arc::clone(&stop);
+
+        std::thread::Builder::new()
+            .name("hrpc-ui-fast-poll".into())
+            .spawn(move || {
+                let Ok(client) = reqwest::blocking::Client::builder()
+                    .timeout(Duration::from_millis(900))
+                    .build()
+                else {
+                    return;
+                };
+                while !stop_fast.load(Ordering::Relaxed) {
+                    let method_opt = fast_ref.lock().clone();
+                    let Some(method) = method_opt else {
+                        std::thread::sleep(Duration::from_millis(250));
+                        continue;
+                    };
+                    let (online, target) = {
+                        let s = snap_fast.lock();
+                        (s.online, s.target.clone())
+                    };
+                    if online
+                        && let Ok(val) = call_rpc(&client, &base_fast, &target, &method, json!({}))
+                    {
+                        snap_fast.lock().rpc_cache.insert(method, val);
+                        if let Some(w) = waker_fast.lock().as_ref() {
+                            w.wake();
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(95));
                 }
             })
             .ok();
@@ -314,6 +354,7 @@ impl ClientHandle {
             base_url: base_url.trim_end_matches('/').to_string(),
             tx,
             active_polls,
+            fast_poll_method,
             poll_interval_ms,
             waker,
             stop,
@@ -334,6 +375,10 @@ impl ClientHandle {
 
     pub fn set_active_polls(&self, methods: Vec<String>) {
         *self.active_polls.lock() = methods;
+    }
+
+    pub fn set_fast_poll(&self, method: Option<String>) {
+        *self.fast_poll_method.lock() = method;
     }
 
     pub fn refresh_now(&self) {

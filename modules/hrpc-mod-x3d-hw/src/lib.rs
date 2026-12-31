@@ -35,7 +35,7 @@ pub fn register_x3d_modules(_mgr: &ModuleManager, _power: Arc<PowerModule>) -> H
 
 #[cfg(target_os = "windows")]
 pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> HardwareSummary {
-    use config::{AppConfig, AuraMode, MatrixMode, PerformanceMode};
+    use config::{AppConfig, AuraMode, CalibrationPattern, MatrixMode, PerformanceMode};
     use ds_bt_mic::DsBtMicManager;
     use hardware::aura::{AuraControl, RyuoAuraSyncState, AURA_DIRECT_LEDS_PER_CH};
     use hardware::controllers::{self, ControllerRoster};
@@ -43,7 +43,8 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
     use hardware::gpu::GpuControl;
     use hardware::haptics;
     use hardware::matrix::{
-        grid_to_leds, MatrixControl, MatrixRenderer, MATRIX_COLS, MATRIX_ROWS,
+        grid_to_leds, physical_led_norm, rotate_to_upright, MatrixControl, MatrixRenderer,
+        LED_MAP, MATRIX_COLS, MATRIX_ROWS,
     };
     use hardware::mobo::{MoboControl, MoboFan};
     use hardware::power as os_power;
@@ -478,6 +479,72 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
     // ------------------------------------------------------------------
     // 3. SurfacesModule (Exclusive USB HID + UDP :27645 lease)
     // ------------------------------------------------------------------
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    struct SurfaceOpticsProfile {
+        profile_name: String,
+        dot_diameter_norm: f32,
+        diffuser_radius_norm: f32,
+        halo_radius_norm: f32,
+        core_boost: f32,
+        diffuser_strength: f32,
+        halo_strength: f32,
+        bezel_vignette_start: f32,
+        bezel_vignette_strength: f32,
+        gamma: f32,
+        low_cutoff: f32,
+        color_gain: [f32; 3],
+        unlit_cavity_rgb: [u8; 3],
+        glass_reflection: f32,
+        lens_aspect: f32,
+        lens_corner: f32,
+    }
+
+    impl Default for SurfaceOpticsProfile {
+        fn default() -> Self {
+            Self {
+                profile_name: "default_diffuser".into(),
+                dot_diameter_norm: 0.056,
+                diffuser_radius_norm: 0.105,
+                halo_radius_norm: 0.185,
+                core_boost: 1.25,
+                diffuser_strength: 0.42,
+                halo_strength: 0.16,
+                bezel_vignette_start: 0.82,
+                bezel_vignette_strength: 0.32,
+                gamma: 2.15,
+                low_cutoff: 0.03,
+                color_gain: [1.0, 0.97, 1.04],
+                unlit_cavity_rgb: [22, 26, 34],
+                glass_reflection: 0.12,
+                lens_aspect: 1.0,
+                lens_corner: 1.0,
+            }
+        }
+    }
+
+    impl SurfaceOpticsProfile {
+        fn path() -> std::path::PathBuf {
+            hrpc_hal::config_dir().join("surface_optics.json")
+        }
+        fn load() -> Self {
+            if let Ok(raw) = std::fs::read_to_string(Self::path())
+                && let Ok(p) = serde_json::from_str::<Self>(&raw)
+            {
+                return p;
+            }
+            Self::default()
+        }
+        fn save(&self) -> Result<(), String> {
+            let p = Self::path();
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
+            }
+            let body = serde_json::to_string_pretty(self).map_err(|e| format!("json: {e}"))?;
+            std::fs::write(&p, body).map_err(|e| format!("write: {e}"))
+        }
+    }
+
     struct SurfacesLease {
         stop: Arc<AtomicBool>,
         anim_thread: Option<JoinHandle<()>>,
@@ -493,6 +560,8 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
         role: Mutex<SlotRole>,
         lease: Mutex<Option<SurfacesLease>>,
         last_err: Mutex<Option<String>>,
+        preview_grid: Arc<Mutex<[[[u8; 3]; MATRIX_COLS]; MATRIX_ROWS]>>,
+        optics: Arc<Mutex<SurfaceOpticsProfile>>,
     }
 
     impl SurfacesModule {
@@ -535,7 +604,9 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
 
             let anim_thread = std::thread::Builder::new()
                 .name("hrpc-surfaces".into())
-                .spawn(move || {
+                .spawn({
+                    let preview_grid = Arc::clone(&self.preview_grid);
+                    move || {
                     let mut renderer = MatrixRenderer::new();
                     let mut ryuo_sync = RyuoAuraSyncState::new();
                     let start = Instant::now();
@@ -563,6 +634,7 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                         if matrix_active || a_mode == AuraMode::RyuoSync {
                             grid = renderer.render_grid(&m_cfg, &snap);
                         }
+                        *preview_grid.lock() = grid;
 
                         if matrix_ctrl.is_ready() {
                             if matrix_active {
@@ -617,7 +689,7 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
 
                     matrix_ctrl.close_session();
                     aura_ctrl.close_session();
-                })
+                }})
                 .map_err(|e| format!("spawn surfaces: {e}"))?;
 
             *self.lease.lock() = Some(SurfacesLease {
@@ -726,6 +798,51 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                         "available_aura_modes": AuraMode::ALL.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>(),
                     }))
                 }
+                "surfaces.preview" => {
+                    let c = self.hub.cfg.lock().clone();
+                    let grid = *self.preview_grid.lock();
+                    let optics = self.optics.lock().clone();
+                    let mut leds = Vec::with_capacity(255);
+                    for r in 0..MATRIX_ROWS {
+                        for col in 0..MATRIX_COLS {
+                            if LED_MAP[r][col] == 0 {
+                                continue;
+                            }
+                            let (nx, ny) = physical_led_norm(col, r);
+                            let (ux, uy) =
+                                rotate_to_upright(nx, ny, c.matrix.rotation_deg, c.matrix.flip_h);
+                            let rgb = grid[r][col];
+                            leds.push([
+                                ux,
+                                uy,
+                                rgb[0] as f32 / 255.0,
+                                rgb[1] as f32 / 255.0,
+                                rgb[2] as f32 / 255.0,
+                            ]);
+                        }
+                    }
+                    Ok(json!({
+                        "shape": "circle",
+                        "enabled": c.matrix.enabled,
+                        "mode": format!("{:?}", c.matrix.mode),
+                        "rotation_deg": c.matrix.rotation_deg,
+                        "flip_h": c.matrix.flip_h,
+                        "brightness_pct": c.matrix.brightness_pct,
+                        "fps": c.matrix.fps,
+                        "calibration_pattern": format!("{:?}", c.matrix.calibration_pattern),
+                        "available_calibration_patterns": CalibrationPattern::ALL.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>(),
+                        "optics": optics,
+                        "leds": leds,
+                    }))
+                }
+                "surfaces.set_optics" => {
+                    let mut o = self.optics.lock();
+                    if let Ok(next) = serde_json::from_value::<SurfaceOpticsProfile>(params) {
+                        *o = next;
+                        let _ = o.save();
+                    }
+                    Ok(json!({ "ok": true, "optics": o.clone() }))
+                }
                 "surfaces.set_matrix" => {
                     let mut c = self.hub.cfg.lock();
                     if let Some(v) = params.get("enabled").and_then(|x| x.as_bool()) {
@@ -738,6 +855,15 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                             .find(|m| format!("{m:?}").eq_ignore_ascii_case(ms))
                         {
                             c.matrix.mode = m;
+                        }
+                    }
+                    if let Some(ps) = params.get("calibration_pattern").and_then(|x| x.as_str()) {
+                        if let Some(p) = CalibrationPattern::ALL
+                            .iter()
+                            .copied()
+                            .find(|p| format!("{p:?}").eq_ignore_ascii_case(ps))
+                        {
+                            c.matrix.calibration_pattern = p;
                         }
                     }
                     if let Some(v) = params.get("rotation_deg").and_then(|x| x.as_i64()) {
@@ -1301,6 +1427,8 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
             role: Mutex::new(SlotRole::Standby),
             lease: Mutex::new(None),
             last_err: Mutex::new(None),
+            preview_grid: Arc::new(Mutex::new([[[0u8; 3]; MATRIX_COLS]; MATRIX_ROWS])),
+            optics: Arc::new(Mutex::new(SurfaceOpticsProfile::load())),
         }),
         true,
     );

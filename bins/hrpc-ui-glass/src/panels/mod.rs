@@ -31,6 +31,9 @@ pub trait GlassPanel {
     fn poll_methods(&self, _snap: &UiSnapshot) -> Vec<&'static str> {
         Vec::new()
     }
+    fn fast_poll_method(&self, _snap: &UiSnapshot) -> Option<&'static str> {
+        None
+    }
     fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>);
 }
 
