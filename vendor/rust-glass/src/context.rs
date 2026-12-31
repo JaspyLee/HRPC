@@ -234,6 +234,8 @@ pub enum HostCommand {
     Minimize,
     /// Toggle between maximized and normal window state.
     ToggleMaximize,
+    /// Toggle borderless fullscreen mode.
+    SetBorderlessFullscreen(bool),
 }
 
 /// Wakes the window from another thread, for example when a download
@@ -1369,6 +1371,10 @@ impl Context {
     /// Toggles maximized state.
     pub fn toggle_maximize(&mut self) {
         self.host_commands.push(HostCommand::ToggleMaximize);
+    }
+    /// Sets borderless fullscreen state.
+    pub fn set_borderless_fullscreen(&mut self, enabled: bool) {
+        self.host_commands.push(HostCommand::SetBorderlessFullscreen(enabled));
     }
 
     /// Puts `text` on the clipboard.

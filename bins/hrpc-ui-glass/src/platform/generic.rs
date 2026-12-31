@@ -16,6 +16,9 @@ impl PlatformHost {
             supports_os_backdrop: false,
             supports_desktop_lens: false,
             supports_native_file_picker: false,
+            supports_native_borderless_fullscreen: false,
+            supports_taskbar_hide: false,
+            supports_desktop_wallpaper: false,
         }
     }
 
@@ -26,6 +29,18 @@ impl PlatformHost {
     pub fn apply_os_backdrop(&self, _mode: OsBackdropMode, _dark: bool) {}
 
     pub fn set_always_on_top(&self, _topmost: bool) {}
+
+    pub fn set_borderless_fullscreen(&self, _enabled: bool, _topmost: bool) {}
+
+    pub fn set_taskbar_hidden(&self, _hide: bool) {}
+
+    pub fn is_window_minimized(&self) -> bool {
+        false
+    }
+
+    pub fn desktop_wallpaper_path(&self) -> Option<String> {
+        None
+    }
 
     pub fn sync_desktop_lens(&self, _enabled: bool) -> bool {
         false

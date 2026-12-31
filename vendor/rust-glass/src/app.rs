@@ -575,6 +575,15 @@ impl<A: App> Host<A> {
                         l.window.set_maximized(!l.window.is_maximized());
                     }
                 }
+                HostCommand::SetBorderlessFullscreen(on) => {
+                    if let Some(l) = &self.live {
+                        l.window.set_fullscreen(if on {
+                            Some(winit::window::Fullscreen::Borderless(None))
+                        } else {
+                            None
+                        });
+                    }
+                }
             }
         }
     }
@@ -596,6 +605,7 @@ impl<A: App> Host<A> {
                 NamedKey::End => Key::End,
                 NamedKey::PageUp => Key::PageUp,
                 NamedKey::PageDown => Key::PageDown,
+                NamedKey::F11 => Key::F11,
                 _ => return None,
             },
             WKey::Character(s) => Key::Char(s.chars().next()?.to_ascii_lowercase()),

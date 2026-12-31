@@ -19,8 +19,9 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
-    GetDC, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
+    GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, SetStretchBltMode,
+    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HBITMAP,
+    HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS};
 use windows::Win32::UI::Controls::Dialogs::{
@@ -28,11 +29,13 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, GetSystemMetrics, GetWindowRect, SetForegroundWindow,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, HWND_NOTOPMOST,
-    HWND_TOPMOST, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    FindWindowExW, FindWindowW, GetClientRect, GetSystemMetrics, GetWindowRect, IsIconic,
+    IsWindowVisible, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETDESKWALLPAPER,
+    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE,
 };
 
 pub const WINDOW_TITLE: &str = "HRPC Liquid Glass";
@@ -44,6 +47,9 @@ pub struct PlatformHost {
     lens_enabled: AtomicBool,
     lens_wake: Arc<(StdMutex<bool>, Condvar)>,
     stop: Arc<AtomicBool>,
+    saved_window_rect: Mutex<Option<RECT>>,
+    hidden_taskbars: Mutex<Vec<isize>>,
+    fullscreen_active: AtomicBool,
 }
 
 impl PlatformHost {
@@ -55,6 +61,9 @@ impl PlatformHost {
             lens_enabled: AtomicBool::new(false),
             lens_wake: Arc::new((StdMutex::new(false), Condvar::new())),
             stop: Arc::new(AtomicBool::new(false)),
+            saved_window_rect: Mutex::new(None),
+            hidden_taskbars: Mutex::new(Vec::new()),
+            fullscreen_active: AtomicBool::new(false),
         });
         host.start_lens_thread();
         host
@@ -65,6 +74,9 @@ impl PlatformHost {
             supports_os_backdrop: true,
             supports_desktop_lens: true,
             supports_native_file_picker: true,
+            supports_native_borderless_fullscreen: true,
+            supports_taskbar_hide: true,
+            supports_desktop_wallpaper: true,
         }
     }
 
@@ -212,6 +224,186 @@ impl PlatformHost {
         }
     }
 
+    pub fn set_borderless_fullscreen(&self, enabled: bool, topmost: bool) {
+        let Some(hwnd) = self.resolve_hwnd() else {
+            return;
+        };
+        unsafe {
+            if enabled {
+                {
+                    let mut saved = self.saved_window_rect.lock();
+                    if saved.is_none() {
+                        let mut rc = RECT::default();
+                        if GetWindowRect(hwnd, &mut rc).is_ok()
+                            && rc.right > rc.left
+                            && rc.bottom > rc.top
+                        {
+                            *saved = Some(rc);
+                        }
+                    }
+                }
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    let r = mi.rcMonitor;
+                    let z = if topmost { HWND_TOPMOST } else { HWND_TOP };
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(z),
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_FRAMECHANGED | SWP_NOACTIVATE,
+                    );
+                }
+                self.fullscreen_active.store(true, Ordering::Relaxed);
+                self.notify_window_moved();
+            } else {
+                self.fullscreen_active.store(false, Ordering::Relaxed);
+                self.set_taskbar_hidden(false);
+                let target = self.saved_window_rect.lock().take();
+                let (x, y, w, h) = if let Some(rc) = target {
+                    (rc.left, rc.top, (rc.right - rc.left).max(400), (rc.bottom - rc.top).max(320))
+                } else {
+                    let mut work = RECT::default();
+                    let _ = SystemParametersInfoW(
+                        SPI_GETWORKAREA,
+                        0,
+                        Some((&mut work as *mut RECT).cast()),
+                        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                    );
+                    let work_w = (work.right - work.left).max(400);
+                    let work_h = (work.bottom - work.top).max(320);
+                    let w = 1100.min((work_w - 24).max(400));
+                    let h = 740.min((work_h - 24).max(320));
+                    let x = (work.right - w - 12).max(work.left);
+                    let y = (work.bottom - h - 12).max(work.top);
+                    (x, y, w, h)
+                };
+                let z = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(z),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE,
+                );
+                self.notify_window_moved();
+            }
+        }
+    }
+
+    pub fn set_taskbar_hidden(&self, hide: bool) {
+        unsafe {
+            if !hide {
+                let pending: Vec<isize> = self.hidden_taskbars.lock().drain(..).collect();
+                for raw in pending {
+                    if raw != 0 {
+                        let _ = ShowWindow(HWND(raw as *mut c_void), SW_SHOW);
+                    }
+                }
+                return;
+            }
+            let Some(hwnd) = self.resolve_hwnd() else {
+                return;
+            };
+            if IsIconic(hwnd).as_bool() {
+                self.set_taskbar_hidden(false);
+                return;
+            }
+            let our_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut hidden_any = false;
+            let mut hidden = self.hidden_taskbars.lock();
+
+            let primary_cls: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+            if let Ok(tray) = FindWindowW(PCWSTR(primary_cls.as_ptr()), PCWSTR::null())
+                && !tray.0.is_null()
+                && IsWindowVisible(tray).as_bool()
+                && MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST) == our_mon
+            {
+                let raw = tray.0 as isize;
+                let _ = ShowWindow(tray, SW_HIDE);
+                if !hidden.contains(&raw) {
+                    hidden.push(raw);
+                }
+                hidden_any = true;
+            }
+
+            let secondary_cls: Vec<u16> = "Shell_SecondaryTrayWnd\0".encode_utf16().collect();
+            let mut prev = HWND::default();
+            loop {
+                let Ok(tray) = FindWindowExW(
+                    None,
+                    if prev.0.is_null() { None } else { Some(prev) },
+                    PCWSTR(secondary_cls.as_ptr()),
+                    PCWSTR::null(),
+                ) else {
+                    break;
+                };
+                if tray.0.is_null() {
+                    break;
+                }
+                prev = tray;
+                if IsWindowVisible(tray).as_bool()
+                    && MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST) == our_mon
+                {
+                    let raw = tray.0 as isize;
+                    let _ = ShowWindow(tray, SW_HIDE);
+                    if !hidden.contains(&raw) {
+                        hidden.push(raw);
+                    }
+                    hidden_any = true;
+                }
+            }
+            drop(hidden);
+            if hidden_any {
+                self.notify_window_moved();
+            }
+        }
+    }
+
+    pub fn is_window_minimized(&self) -> bool {
+        self.resolve_hwnd()
+            .is_some_and(|h| unsafe { IsIconic(h).as_bool() })
+    }
+
+    pub fn desktop_wallpaper_path(&self) -> Option<String> {
+        let mut buf = vec![0u16; 512];
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETDESKWALLPAPER,
+                buf.len() as u32,
+                Some(buf.as_mut_ptr().cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        };
+        if ok {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let path = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+            if !path.is_empty() && std::path::Path::new(&path).is_file() {
+                return Some(path);
+            }
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let transcoded = std::path::PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Themes")
+                .join("TranscodedWallpaper");
+            if transcoded.is_file() {
+                return Some(transcoded.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+
     pub fn sync_desktop_lens(&self, enabled: bool) -> bool {
         let Some(hwnd) = self.resolve_hwnd() else {
             self.lens_enabled.store(false, Ordering::Relaxed);
@@ -262,6 +454,7 @@ impl PlatformHost {
     }
 
     pub fn shutdown(&self) {
+        self.set_taskbar_hidden(false);
         self.stop.store(true, Ordering::SeqCst);
         self.notify_window_moved();
     }
@@ -315,13 +508,22 @@ impl PlatformHost {
 
                     let moving = last_move.elapsed() < Duration::from_millis(180);
                     let overscan = 96i32;
-                    let cap_x = cx - overscan;
-                    let cap_y = cy - overscan;
-                    let cap_w = cw + overscan * 2;
-                    let cap_h = ch + overscan * 2;
+                    let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+                    let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+                    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1);
+                    let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1);
+                    let cap_x = (cx - overscan).max(vx);
+                    let cap_y = (cy - overscan).max(vy);
+                    let cap_r = (cx + cw + overscan).min(vx + vw);
+                    let cap_b = (cy + ch + overscan).min(vy + vh);
+                    let cap_w = (cap_r - cap_x).max(1);
+                    let cap_h = (cap_b - cap_y).max(1);
 
+                    let fs_active = host.fullscreen_active.load(Ordering::Relaxed);
                     let (max_w, max_h, max_scale) = if moving {
                         (480.0f32, 300.0f32, 0.35f32)
+                    } else if fs_active {
+                        (960.0f32, 600.0f32, 0.5f32)
                     } else {
                         (640.0f32, 400.0f32, 0.5f32)
                     };
@@ -371,6 +573,12 @@ impl PlatformHost {
                 }
             })
             .ok();
+    }
+}
+
+impl Drop for PlatformHost {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 

@@ -220,6 +220,30 @@ impl OsBackdropMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FullscreenBackdropMode {
+    #[default]
+    LiveDesktop,
+    SystemWallpaper,
+    GlassBackdrop,
+}
+
+impl FullscreenBackdropMode {
+    pub const ALL: [FullscreenBackdropMode; 3] = [
+        FullscreenBackdropMode::LiveDesktop,
+        FullscreenBackdropMode::SystemWallpaper,
+        FullscreenBackdropMode::GlassBackdrop,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FullscreenBackdropMode::LiveDesktop => "Live Desktop (See-Through)",
+            FullscreenBackdropMode::SystemWallpaper => "Desktop Wallpaper (Clean Shell)",
+            FullscreenBackdropMode::GlassBackdrop => "Configured Glass Backdrop",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum QualityPreset {
     #[default]
     Auto,
@@ -456,6 +480,9 @@ pub struct UiGlassConfig {
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
     pub always_on_top: bool,
+    pub borderless_fullscreen: bool,
+    pub fullscreen_hide_taskbar: bool,
+    pub fullscreen_backdrop: FullscreenBackdropMode,
 }
 
 impl Default for UiGlassConfig {
@@ -484,6 +511,9 @@ impl Default for UiGlassConfig {
             reduce_transparency: false,
             reduce_motion: false,
             always_on_top: false,
+            borderless_fullscreen: false,
+            fullscreen_hide_taskbar: true,
+            fullscreen_backdrop: FullscreenBackdropMode::LiveDesktop,
         }
     }
 }
@@ -527,6 +557,9 @@ mod tests {
         assert_eq!(back.layout_mode, cfg.layout_mode);
         assert_eq!(back.density_mode, cfg.density_mode);
         assert_eq!(back.accent_preset, cfg.accent_preset);
+        assert_eq!(back.borderless_fullscreen, cfg.borderless_fullscreen);
+        assert_eq!(back.fullscreen_hide_taskbar, cfg.fullscreen_hide_taskbar);
+        assert_eq!(back.fullscreen_backdrop, cfg.fullscreen_backdrop);
     }
 
     #[test]

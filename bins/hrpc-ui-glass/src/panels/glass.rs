@@ -2,7 +2,8 @@ use super::{badge_pill, GlassPanel, PanelContext};
 use crate::backdrop::BACKDROPS;
 use crate::client::UiSnapshot;
 use crate::config::{
-    AccentPreset, DensityMode, DisplayOverride, FormFactorMode, OsBackdropMode, QualityPreset,
+    AccentPreset, DensityMode, DisplayOverride, FormFactorMode, FullscreenBackdropMode,
+    OsBackdropMode, QualityPreset,
 };
 use crate::layout::{render_modular_grid, TileSpec};
 use crate::platform;
@@ -192,6 +193,38 @@ impl GlassSettingsPanel {
         let mut changed = false;
 
         ui.heading("Backdrop & Compositor");
+        changed |= ui
+            .toggle(&mut ctx.cfg.borderless_fullscreen, "Borderless Fullscreen (F11)")
+            .changed();
+        if ctx.platform_caps.supports_taskbar_hide {
+            changed |= ui
+                .toggle(&mut ctx.cfg.fullscreen_hide_taskbar, "Hide Taskbar in Fullscreen")
+                .changed();
+        }
+        let fs_bg_labels: Vec<&str> = FullscreenBackdropMode::ALL
+            .iter()
+            .map(|m| m.label())
+            .collect();
+        let mut fs_bg_idx = FullscreenBackdropMode::ALL
+            .iter()
+            .position(|m| *m == ctx.cfg.fullscreen_backdrop)
+            .unwrap_or(0);
+        ui.horizontal_wrap(|ui| {
+            ui.label("Fullscreen Background");
+            ui.space(8.0);
+            if ComboBox::new(&mut fs_bg_idx, &fs_bg_labels)
+                .width(240.0)
+                .show(ui)
+            {
+                ctx.cfg.fullscreen_backdrop = FullscreenBackdropMode::ALL[fs_bg_idx];
+                changed = true;
+            }
+        });
+        if ctx.cfg.borderless_fullscreen && ctx.cfg.reduce_transparency {
+            ui.caption("Tip: Turn off Reduce Transparency for clear glass refraction over the desktop.");
+        }
+        ui.separator();
+
         let bg_names: Vec<&str> = BACKDROPS.iter().map(|b| b.name).collect();
         ui.horizontal(|ui| {
             ui.label("Procedural Wallpaper");

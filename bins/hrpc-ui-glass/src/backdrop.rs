@@ -251,6 +251,46 @@ pub fn load_custom_backdrop_image(path: &str) -> Result<(u32, u32, Vec<u8>), Str
     Ok((rw, rh, rgba.into_raw()))
 }
 
+pub fn load_desktop_wallpaper_image(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("No wallpaper path specified".into());
+    }
+    let reader = image::ImageReader::open(trimmed)
+        .map_err(|e| format!("Failed to open wallpaper: {e}"))?
+        .with_guessed_format()
+        .map_err(|e| format!("Failed to detect wallpaper format: {e}"))?;
+    let img = reader
+        .decode()
+        .map_err(|e| format!("Failed to decode wallpaper: {e}"))?;
+    let (w, h) = (img.width(), img.height());
+    let resized = if w > 1920 || h > 1200 {
+        img.resize(1920, 1200, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgba = resized.to_rgba8();
+    let (rw, rh) = rgba.dimensions();
+    Ok((rw, rh, rgba.into_raw()))
+}
+
+pub fn cover_uv(img_w: u32, img_h: u32, dst_w: f32, dst_h: f32) -> rust_glass::Rect {
+    if img_w == 0 || img_h == 0 || dst_w <= 0.0 || dst_h <= 0.0 {
+        return rust_glass::rect(0.0, 0.0, 1.0, 1.0);
+    }
+    let img_ar = img_w as f32 / img_h as f32;
+    let dst_ar = dst_w / dst_h;
+    if img_ar > dst_ar {
+        let du = (dst_ar / img_ar).clamp(0.0, 1.0);
+        let u0 = (1.0 - du) * 0.5;
+        rust_glass::rect(u0, 0.0, du, 1.0)
+    } else {
+        let dv = (img_ar / dst_ar).clamp(0.0, 1.0);
+        let v0 = (1.0 - dv) * 0.5;
+        rust_glass::rect(0.0, v0, 1.0, dv)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +301,33 @@ mod tests {
             let buf = preset.render(32, 24);
             assert_eq!(buf.len(), 32 * 24 * 4);
         }
+    }
+
+    #[test]
+    fn cover_uv_preserves_aspect_ratio() {
+        let same = cover_uv(1600, 1000, 2560.0, 1600.0);
+        assert!((same.min.x - 0.0).abs() < 1e-4);
+        assert!((same.width() - 1.0).abs() < 1e-4);
+        assert!((same.min.y - 0.0).abs() < 1e-4);
+        assert!((same.height() - 1.0).abs() < 1e-4);
+
+        // Ultrawide image on 16:10 display crops horizontally.
+        let wide = cover_uv(3440, 1440, 2560.0, 1600.0);
+        let expected_du = (2560.0 / 1600.0) / (3440.0 / 1440.0);
+        assert!((wide.width() - expected_du).abs() < 1e-4);
+        assert!((wide.min.x - (1.0 - expected_du) * 0.5).abs() < 1e-4);
+        assert!((wide.height() - 1.0).abs() < 1e-4);
+
+        // Landscape image on portrait target crops horizontally.
+        let tall = cover_uv(1920, 1080, 1080.0, 1920.0);
+        assert!(tall.width() < 0.4);
+        assert!((tall.min.x + tall.width() * 0.5 - 0.5).abs() < 1e-4);
+        assert!((tall.height() - 1.0).abs() < 1e-4);
+
+        // Tall image on wide target crops vertically.
+        let crop_v = cover_uv(1080, 1920, 1920.0, 1080.0);
+        assert!((crop_v.width() - 1.0).abs() < 1e-4);
+        assert!(crop_v.height() < 0.4);
+        assert!((crop_v.min.y + crop_v.height() * 0.5 - 0.5).abs() < 1e-4);
     }
 }

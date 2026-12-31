@@ -24,6 +24,9 @@ pub struct PlatformCapabilities {
     pub supports_os_backdrop: bool,
     pub supports_desktop_lens: bool,
     pub supports_native_file_picker: bool,
+    pub supports_native_borderless_fullscreen: bool,
+    pub supports_taskbar_hide: bool,
+    pub supports_desktop_wallpaper: bool,
 }
 
 #[derive(Debug, Clone)]

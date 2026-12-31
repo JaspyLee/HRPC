@@ -40,6 +40,10 @@ struct Args {
     no_tray: bool,
     #[arg(long)]
     tab: Option<String>,
+    #[arg(long)]
+    fullscreen: bool,
+    #[arg(long)]
+    windowed: bool,
 }
 
 fn main() {
@@ -61,6 +65,11 @@ fn main() {
     }
     if let Some(ref d) = args.density {
         cfg.density_mode = DensityMode::parse(d);
+    }
+    if args.fullscreen {
+        cfg.borderless_fullscreen = true;
+    } else if args.windowed {
+        cfg.borderless_fullscreen = false;
     }
 
     let initial_form = resolve_effective_form_factor(

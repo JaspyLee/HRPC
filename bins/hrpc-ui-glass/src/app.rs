@@ -1,8 +1,11 @@
-use crate::backdrop::{load_custom_backdrop_image, BACKDROPS};
+use crate::backdrop::{
+    cover_uv, load_custom_backdrop_image, load_desktop_wallpaper_image, BACKDROPS,
+};
 use crate::client::{ClientHandle, UiSnapshot};
 use crate::config::{
     has_handheld_session_env, resolve_display_metrics, resolve_effective_form_factor, DensityMode,
-    DisplayMetrics, EffectiveFormFactor, FormFactor, OsBackdropMode, UiGlassConfig,
+    DisplayMetrics, EffectiveFormFactor, FormFactor, FullscreenBackdropMode, OsBackdropMode,
+    UiGlassConfig,
 };
 use crate::panels::{badge_pill, PanelContext, PanelRegistry};
 use crate::platform::PlatformHost;
@@ -27,10 +30,14 @@ pub struct HrpcGlassApp {
     custom_backdrop_err: String,
     desktop_lens_img: Option<ImageId>,
     desktop_lens_cap_rect: Option<(i32, i32, i32, i32)>,
+    desktop_wallpaper_img: Option<(ImageId, u32, u32)>,
+    desktop_wallpaper_path: String,
     last_client_rect: Option<(i32, i32, i32, i32)>,
     last_capture_excluded: Option<bool>,
     last_os_backdrop: Option<(OsBackdropMode, bool)>,
     last_topmost: Option<bool>,
+    last_borderless_fullscreen: Option<bool>,
+    last_taskbar_hidden: Option<bool>,
     config_dirty_since: Option<Instant>,
     gamescope_env: bool,
 }
@@ -56,10 +63,14 @@ impl HrpcGlassApp {
             custom_backdrop_err: String::new(),
             desktop_lens_img: None,
             desktop_lens_cap_rect: None,
+            desktop_wallpaper_img: None,
+            desktop_wallpaper_path: String::new(),
             last_client_rect: None,
             last_capture_excluded: None,
             last_os_backdrop: None,
             last_topmost: None,
+            last_borderless_fullscreen: None,
+            last_taskbar_hidden: None,
             config_dirty_since: None,
             gamescope_env: has_handheld_session_env(),
         }
@@ -96,6 +107,24 @@ impl HrpcGlassApp {
                 }
             }
         }
+
+        if self.cfg.borderless_fullscreen
+            && self.cfg.fullscreen_backdrop == FullscreenBackdropMode::SystemWallpaper
+            && self.platform.capabilities().supports_desktop_wallpaper
+        {
+            let next_path = self.platform.desktop_wallpaper_path().unwrap_or_default();
+            if self.desktop_wallpaper_img.is_none() || self.desktop_wallpaper_path != next_path {
+                if let Some((old, _, _)) = self.desktop_wallpaper_img.take() {
+                    ctx.remove_image(old);
+                }
+                self.desktop_wallpaper_path = next_path.clone();
+                if !next_path.is_empty()
+                    && let Ok((w, h, rgba)) = load_desktop_wallpaper_image(&next_path)
+                {
+                    self.desktop_wallpaper_img = Some((ctx.add_image(w, h, rgba), w, h));
+                }
+            }
+        }
     }
 
     fn sync_theme(&mut self, ctx: &mut Context, display: &DisplayMetrics) {
@@ -121,10 +150,36 @@ impl HrpcGlassApp {
         self.sync_backdrop(ctx);
 
         let caps = self.platform.capabilities();
+        if self.last_borderless_fullscreen != Some(self.cfg.borderless_fullscreen) {
+            self.last_borderless_fullscreen = Some(self.cfg.borderless_fullscreen);
+            if caps.supports_native_borderless_fullscreen {
+                self.platform
+                    .set_borderless_fullscreen(self.cfg.borderless_fullscreen, self.cfg.always_on_top);
+            } else {
+                ctx.set_borderless_fullscreen(self.cfg.borderless_fullscreen);
+            }
+        }
+
+        let want_hide_taskbar = caps.supports_taskbar_hide
+            && self.cfg.borderless_fullscreen
+            && self.cfg.fullscreen_hide_taskbar
+            && ctx.input.focused
+            && !self.platform.is_window_minimized();
+        if self.last_taskbar_hidden != Some(want_hide_taskbar) {
+            self.last_taskbar_hidden = Some(want_hide_taskbar);
+            self.platform.set_taskbar_hidden(want_hide_taskbar);
+        }
+
+        let fs_live = self.cfg.borderless_fullscreen
+            && self.cfg.fullscreen_backdrop == FullscreenBackdropMode::LiveDesktop;
+        let fs_wallpaper = self.cfg.borderless_fullscreen
+            && self.cfg.fullscreen_backdrop == FullscreenBackdropMode::SystemWallpaper
+            && self.desktop_wallpaper_img.is_some();
         let want_lens = caps.supports_desktop_lens
             && self.cfg.glass_desktop_lens
             && self.cfg.glass_os_backdrop == OsBackdropMode::Clear
-            && self.cfg.glass_backdrop_opacity < 0.98;
+            && !fs_wallpaper
+            && (fs_live || self.cfg.glass_backdrop_opacity < 0.98);
 
         if self.last_capture_excluded != Some(want_lens) {
             let ok = self.platform.sync_desktop_lens(want_lens);
@@ -190,7 +245,24 @@ impl HrpcGlassApp {
         let mut p = ctx.background();
         let mask = p.add_mask(shell, shell_corner, false, Default::default());
         p.with_mask(mask, |p| {
-            if bg_op > 0.005
+            if self.cfg.borderless_fullscreen {
+                match self.cfg.fullscreen_backdrop {
+                    FullscreenBackdropMode::LiveDesktop => {}
+                    FullscreenBackdropMode::SystemWallpaper => {
+                        if let Some((id, iw, ih)) = self.desktop_wallpaper_img {
+                            let uv = cover_uv(iw, ih, shell.width(), shell.height());
+                            p.image(shell, 0.0, id, uv, Color::WHITE);
+                        }
+                    }
+                    FullscreenBackdropMode::GlassBackdrop => {
+                        if bg_op > 0.005
+                            && let Some(id) = active_img
+                        {
+                            p.image(shell, 0.0, id, rect(0.0, 0.0, 1.0, 1.0), Color::white(bg_op));
+                        }
+                    }
+                }
+            } else if bg_op > 0.005
                 && let Some(id) = active_img
             {
                 p.image(shell, 0.0, id, rect(0.0, 0.0, 1.0, 1.0), Color::white(bg_op));
@@ -204,7 +276,7 @@ impl HrpcGlassApp {
                 p.fill(shell, 0.0, veil);
             }
         });
-        if shell_op > 0.01 || bg_op > 0.01 {
+        if !self.cfg.borderless_fullscreen && (shell_op > 0.01 || bg_op > 0.01) {
             let rim_col = if dark {
                 Color::white(0.18)
             } else {
@@ -227,23 +299,25 @@ impl HrpcGlassApp {
 
         let touch = display.is_touch();
         let ctrl_h = if touch { display.control_height.max(40.0) } else { 32.0 };
-        let controls_w = if touch { (ctrl_h + 6.0) * 3.0 + 2.0 } else { 112.0 };
+        let controls_w = if touch { (ctrl_h + 6.0) * 4.0 + 2.0 } else { 148.0 };
         Panel::new("unified_top_bar", bar_rect)
             .corner(Corner::Capsule)
             .padding(if touch { 6.0 } else { 8.0 })
             .adaptive()
             .show(ctx, |ui| {
-                let drag_rect = rect(
-                    bar_rect.min.x + 8.0,
-                    bar_rect.min.y,
-                    (bar_rect.width() - controls_w - 20.0).max(80.0),
-                    bar_rect.height(),
-                );
-                let drag_resp = ui.interact(ui.make_id("window_drag"), drag_rect, Sense::Press);
-                if drag_resp.double_clicked {
-                    ui.ctx.toggle_maximize();
-                } else if drag_resp.pressed {
-                    ui.ctx.drag_window();
+                if !self.cfg.borderless_fullscreen {
+                    let drag_rect = rect(
+                        bar_rect.min.x + 8.0,
+                        bar_rect.min.y,
+                        (bar_rect.width() - controls_w - 20.0).max(80.0),
+                        bar_rect.height(),
+                    );
+                    let drag_resp = ui.interact(ui.make_id("window_drag"), drag_rect, Sense::Press);
+                    if drag_resp.double_clicked {
+                        ui.ctx.toggle_maximize();
+                    } else if drag_resp.pressed {
+                        ui.ctx.drag_window();
+                    }
                 }
 
                 let old_clip = ui.clip;
@@ -344,8 +418,14 @@ impl HrpcGlassApp {
                 );
                 ui.row_in_rect("window_controls", right_rect, |ui| {
                     let theme_icon = if dark { Icon::Moon } else { Icon::Sun };
+                    let (fs_icon, fs_tip) = if self.cfg.borderless_fullscreen {
+                        (Icon::Shrink, "Exit Borderless Fullscreen (F11)")
+                    } else {
+                        (Icon::Expand, "Borderless Fullscreen (F11)")
+                    };
                     let items = [
                         (theme_icon, "Toggle Dark / Light"),
+                        (fs_icon, fs_tip),
                         (Icon::Minus, "Minimize"),
                         (Icon::Close, "Close UI (0 MB Idle)"),
                     ];
@@ -357,8 +437,28 @@ impl HrpcGlassApp {
                                 self.cfg.dark_theme = dark;
                                 self.config_dirty_since = Some(Instant::now());
                             }
-                            1 => ui.ctx.minimize_window(),
-                            2 => close_now = true,
+                            1 => {
+                                self.cfg.borderless_fullscreen = !self.cfg.borderless_fullscreen;
+                                self.config_dirty_since = Some(Instant::now());
+                                ui.ctx.toast(
+                                    Some(if self.cfg.borderless_fullscreen {
+                                        Icon::Expand
+                                    } else {
+                                        Icon::Shrink
+                                    }),
+                                    if self.cfg.borderless_fullscreen {
+                                        "Borderless Fullscreen"
+                                    } else {
+                                        "Windowed Mode"
+                                    },
+                                );
+                            }
+                            2 => {
+                                self.platform.set_taskbar_hidden(false);
+                                self.last_taskbar_hidden = Some(false);
+                                ui.ctx.minimize_window();
+                            }
+                            3 => close_now = true,
                             _ => {}
                         }
                     }
@@ -371,7 +471,7 @@ impl HrpcGlassApp {
     }
 
     fn draw_resize_handles(&self, ctx: &mut Context) {
-        if ctx.input.is_touch {
+        if self.cfg.borderless_fullscreen || ctx.input.is_touch {
             return;
         }
         let s = ctx.screen;
@@ -504,6 +604,24 @@ impl HrpcGlassApp {
             };
             ctx.request_relayout();
         }
+        if ctx.input.take_key(Key::F11)
+            || (ctx.input.modifiers.alt && ctx.input.take_key(Key::Enter))
+        {
+            self.cfg.borderless_fullscreen = !self.cfg.borderless_fullscreen;
+            self.config_dirty_since = Some(Instant::now());
+            ctx.toast(
+                Some(if self.cfg.borderless_fullscreen {
+                    Icon::Expand
+                } else {
+                    Icon::Shrink
+                }),
+                if self.cfg.borderless_fullscreen {
+                    "Borderless Fullscreen"
+                } else {
+                    "Windowed Mode"
+                },
+            );
+        }
         if form.kind == FormFactor::Handheld && ctx.input.take_key(Key::Escape) {
             ctx.host_commands.push(HostCommand::Close);
         }
@@ -519,6 +637,13 @@ impl App for HrpcGlassApp {
 
     fn window_created(&mut self, window: &Window) {
         self.platform.attach_window(window);
+        if self.cfg.borderless_fullscreen
+            && self.platform.capabilities().supports_native_borderless_fullscreen
+        {
+            self.platform
+                .set_borderless_fullscreen(true, self.cfg.always_on_top);
+            self.last_borderless_fullscreen = Some(true);
+        }
     }
 
     fn close_requested(&mut self, _ctx: &mut Context) -> bool {
@@ -565,8 +690,17 @@ impl App for HrpcGlassApp {
 
         self.handle_shortcuts(ctx, visible.len(), form, &display);
 
-        let shell = ctx.screen.shrink(6.0);
-        self.draw_background(ctx, shell, 20.0);
+        let shell = if self.cfg.borderless_fullscreen {
+            ctx.screen
+        } else {
+            ctx.screen.shrink(6.0)
+        };
+        let shell_corner = if self.cfg.borderless_fullscreen {
+            0.0
+        } else {
+            20.0
+        };
+        self.draw_background(ctx, shell, shell_corner);
 
         let touch = display.is_touch();
         let top_bar_h = if touch { 58.0 } else { 46.0 };
