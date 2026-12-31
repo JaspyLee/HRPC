@@ -813,6 +813,15 @@ pub fn register_linux_handheld_modules(
                     }
                     Ok(json!({ "custom_fans_enabled": enabled }))
                 }
+                "tuning.get_fan_curves" => {
+                    let c = self.hub.ally_cfg.lock();
+                    let p = c.profile(&c.active_mode);
+                    Ok(json!({
+                        "cpu": p.cpu_fan,
+                        "gpu": p.gpu_fan,
+                        "custom_fans": p.custom_fans,
+                    }))
+                }
                 "tuning.set_fan_curve" => {
                     let fan_idx = params
                         .get("fan")
@@ -1433,6 +1442,15 @@ pub fn register_linux_handheld_modules(
                     self.hub.ally_cfg.lock().display.target_hz = hz;
                     self.hub.save_cfg();
                     Ok(json!({ "applied": applied, "target_hz": hz }))
+                }
+                "av.set_auto_hz" => {
+                    let enabled = params
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .ok_or_else(|| "missing 'enabled'".to_string())?;
+                    self.hub.ally_cfg.lock().display.auto_60hz_on_battery = enabled;
+                    self.hub.save_cfg();
+                    Ok(json!({ "ok": true, "auto_60hz_on_battery": enabled }))
                 }
                 "av.set_vrr" => {
                     let mode = params

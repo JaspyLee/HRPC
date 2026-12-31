@@ -4,6 +4,7 @@ use hrpc_core::StaticPeerConfig;
 use hrpc_proto::{NodeManifest, PeerInfo, RpcRequest, RpcResponse, DEFAULT_EDGE_PORT};
 use parking_lot::RwLock;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -11,10 +12,32 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub type PeerTable = Arc<RwLock<Vec<PeerInfo>>>;
 
 static SELF_FLEET_ADDR: RwLock<Option<String>> = RwLock::new(None);
+static SELF_FLEET_DNS: RwLock<Option<String>> = RwLock::new(None);
+static SELF_SERVE_ROUTES: RwLock<BTreeMap<u16, String>> = RwLock::new(BTreeMap::new());
 
 /// Returns this node's cached fleet (Tailscale) IP address, if discovered.
 pub fn cached_self_address() -> Option<String> {
     SELF_FLEET_ADDR.read().clone()
+}
+
+/// Returns this node's cached Tailscale MagicDNS hostname (without trailing dot), if discovered.
+pub fn cached_self_dns_name() -> Option<String> {
+    SELF_FLEET_DNS.read().clone()
+}
+
+/// Returns this node's preferred fleet host (MagicDNS name if available, otherwise Tailscale IP).
+pub fn cached_self_host() -> Option<String> {
+    cached_self_dns_name().or_else(cached_self_address)
+}
+
+/// Returns a snapshot of this node's discovered `tailscale serve` HTTPS routes (`local_port -> https://...`).
+pub fn cached_self_serve_routes() -> BTreeMap<u16, String> {
+    SELF_SERVE_ROUTES.read().clone()
+}
+
+/// Returns the trusted Tailscale Serve HTTPS URL for a given local loopback port, if configured.
+pub fn cached_self_serve_url(port: u16) -> Option<String> {
+    SELF_SERVE_ROUTES.read().get(&port).cloned()
 }
 
 /// Parses `Self.TailscaleIPs` from `tailscale status --json`, preferring IPv4.
@@ -31,6 +54,67 @@ pub fn parse_tailscale_self_ip(raw_json: &str) -> Option<String> {
         .find(|s| !s.contains(':'))
         .or_else(|| strs.first())
         .map(|s| (*s).to_string())
+}
+
+/// Parses `Self.DNSName` from `tailscale status --json`, trimming any trailing dot.
+pub fn parse_tailscale_self_dns(raw_json: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(raw_json).ok()?;
+    let raw = val.pointer("/Self/DNSName")?.as_str()?.trim().trim_end_matches('.');
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw.to_string())
+    }
+}
+
+/// Parses `tailscale serve status --json` into `local_port -> https://...` routes.
+pub fn parse_tailscale_serve_routes(raw_json: &str) -> BTreeMap<u16, String> {
+    let mut routes = BTreeMap::new();
+    let Ok(val) = serde_json::from_str::<Value>(raw_json) else {
+        return routes;
+    };
+    let Some(web) = val.get("Web").and_then(|v| v.as_object()) else {
+        return routes;
+    };
+    for (host_port, cfg) in web {
+        let Some(handlers) = cfg.get("Handlers").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let (host, ext_port) = match host_port.rsplit_once(':') {
+            Some((h, p)) => (h.trim().trim_end_matches('.'), p.trim()),
+            None => (host_port.trim().trim_end_matches('.'), "443"),
+        };
+        if host.is_empty() {
+            continue;
+        }
+        let base_https = if ext_port == "443" {
+            format!("https://{host}")
+        } else {
+            format!("https://{host}:{ext_port}")
+        };
+        for (mount, h_val) in handlers {
+            let Some(proxy) = h_val.get("Proxy").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let trimmed = proxy
+                .trim()
+                .trim_start_matches("http://")
+                .trim_start_matches("https://");
+            let addr_part = trimmed.split('/').next().unwrap_or("");
+            if let Some((p_host, p_port_str)) = addr_part.rsplit_once(':')
+                && (p_host == "127.0.0.1" || p_host == "localhost" || p_host == "[::1]")
+                && let Ok(local_port) = p_port_str.parse::<u16>()
+            {
+                let suffix = if mount == "/" || mount.is_empty() {
+                    "/".to_string()
+                } else {
+                    format!("/{}", mount.trim_start_matches('/'))
+                };
+                routes.entry(local_port).or_insert_with(|| format!("{base_https}{suffix}"));
+            }
+        }
+    }
+    routes
 }
 
 /// Runs a single fast `tailscale status --json` probe to seed `cached_self_address()`.
@@ -85,6 +169,12 @@ pub fn parse_tailscale_peers(raw_json: &str) -> Vec<PeerInfo> {
             continue;
         };
 
+        let dns_name = p
+            .get("DNSName")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().trim_end_matches('.').to_string())
+            .filter(|s| !s.is_empty());
+
         out.push(PeerInfo {
             name,
             address: ip.to_string(),
@@ -99,6 +189,8 @@ pub fn parse_tailscale_peers(raw_json: &str) -> Vec<PeerInfo> {
             modules: Vec::new(),
             update: None,
             last_seen_epoch_s: if online { Some(epoch_now()) } else { None },
+            dns_name,
+            serve_routes: BTreeMap::new(),
         });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -132,6 +224,18 @@ fn discover_tailscale_candidates() -> Vec<PeerInfo> {
         if serde_json::from_str::<Value>(&raw).is_ok() {
             if let Some(self_ip) = parse_tailscale_self_ip(&raw) {
                 *SELF_FLEET_ADDR.write() = Some(self_ip);
+            }
+            if let Some(self_dns) = parse_tailscale_self_dns(&raw) {
+                *SELF_FLEET_DNS.write() = Some(self_dns);
+            }
+            let mut serve_cmd = Command::new(bin);
+            serve_cmd.args(["serve", "status", "--json"]);
+            hrpc_hal::hide_console_command(&mut serve_cmd);
+            if let Ok(s_out) = serve_cmd.output()
+                && s_out.status.success()
+                && let Ok(s_raw) = String::from_utf8(s_out.stdout)
+            {
+                *SELF_SERVE_ROUTES.write() = parse_tailscale_serve_routes(&s_raw);
             }
             return parse_tailscale_peers(&raw);
         }
@@ -174,6 +278,8 @@ pub fn merge_static_peers(candidates: &mut Vec<PeerInfo>, static_peers: &[Static
                 modules: Vec::new(),
                 update: None,
                 last_seen_epoch_s: None,
+                dns_name: None,
+                serve_routes: BTreeMap::new(),
             };
             for alias in &sp.aliases {
                 push_unique_alias(&mut peer, alias);
@@ -235,6 +341,16 @@ pub fn spawn_discovery_loop_with_hook(
                         push_unique_alias(peer, &manifest.hostname);
                         peer.node_id = Some(manifest.node_id);
                         peer.os = manifest.os;
+                        if let Some(dns) = manifest.fleet_dns_name {
+                            push_unique_alias(peer, &dns);
+                            if let Some((short, _)) = dns.split_once('.') {
+                                push_unique_alias(peer, short);
+                            }
+                            peer.dns_name = Some(dns);
+                        }
+                        if !manifest.serve_routes.is_empty() {
+                            peer.serve_routes = manifest.serve_routes;
+                        }
                         peer.last_seen_epoch_s = Some(epoch_now());
                         peer.capabilities = manifest
                             .modules
@@ -324,8 +440,17 @@ pub async fn forward_rpc(peers: &PeerTable, target: &str, method: &str, params: 
     };
 
     let url = format!("http://{}:{}/hrpc/v1/call", peer.address, peer.port);
+    let timeout = if method.starts_with("update.")
+        || method.starts_with("ai.")
+        || method.starts_with("lmrunner.")
+        || method.starts_with("oem_updates.")
+    {
+        Duration::from_secs(120)
+    } else {
+        Duration::from_secs(15)
+    };
     let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(timeout)
         .build()
     {
         Ok(c) => c,
@@ -439,6 +564,8 @@ mod tests {
             modules: Vec::new(),
             update: None,
             last_seen_epoch_s: None,
+            dns_name: None,
+            serve_routes: BTreeMap::new(),
         }];
         merge_static_peers(
             &mut peers,
@@ -495,5 +622,39 @@ mod tests {
             Some("fd7a:115c:a1e0::1")
         );
         assert_eq!(parse_tailscale_self_ip("{}"), None);
+    }
+
+    #[test]
+    fn parses_tailscale_self_dns_and_serve_routes() {
+        let status_json = r#"{
+            "Self": { "DNSName": "jaspers-pc.tail56c836.ts.net." }
+        }"#;
+        assert_eq!(
+            parse_tailscale_self_dns(status_json).as_deref(),
+            Some("jaspers-pc.tail56c836.ts.net")
+        );
+        let serve_json = r#"{
+            "Web": {
+                "jaspers-pc.tail56c836.ts.net:443": {
+                    "Handlers": {
+                        "/": { "Proxy": "http://127.0.0.1:8188" }
+                    }
+                },
+                "jaspers-pc.tail56c836.ts.net:8443": {
+                    "Handlers": {
+                        "/": { "Proxy": "http://localhost:8089" }
+                    }
+                }
+            }
+        }"#;
+        let routes = parse_tailscale_serve_routes(serve_json);
+        assert_eq!(
+            routes.get(&8188).map(String::as_str),
+            Some("https://jaspers-pc.tail56c836.ts.net/")
+        );
+        assert_eq!(
+            routes.get(&8089).map(String::as_str),
+            Some("https://jaspers-pc.tail56c836.ts.net:8443/")
+        );
     }
 }

@@ -8,7 +8,10 @@ pub mod comfy;
 pub mod config;
 pub mod images;
 pub mod models;
+pub mod trainer;
+pub mod translate;
 pub mod updates;
+pub mod workflows;
 
 #[cfg(test)]
 pub(crate) mod test_env {
@@ -46,7 +49,7 @@ pub(crate) mod test_env {
     }
 }
 
-use civitai::DownloadMap;
+use civitai::{CancelFlagMap, DownloadMap};
 use config::AiConfig;
 use hrpc_core::HrpcModule;
 use hrpc_proto::{ModuleDescriptor, ModuleState, SlotRole};
@@ -62,6 +65,7 @@ pub struct AiModule {
     role: Mutex<SlotRole>,
     cfg: Mutex<AiConfig>,
     downloads: DownloadMap,
+    cancel_flags: CancelFlagMap,
     model_updates: updates::ModelUpdateCache,
     comfy_update: updates::ComfyUpdateState,
     rt: Handle,
@@ -74,6 +78,7 @@ impl AiModule {
             role: Mutex::new(SlotRole::Standby),
             cfg: Mutex::new(AiConfig::load()),
             downloads: civitai::new_download_map(),
+            cancel_flags: civitai::new_cancel_map(),
             model_updates: updates::new_model_update_cache(),
             comfy_update: updates::new_comfy_update_state(),
             rt,
@@ -128,6 +133,9 @@ impl AiModule {
             .filter(|d| d.status == "downloading" || d.status == "starting")
             .count();
         let insp = comfy::inspect_comfy(&cfg);
+        let fleet_comfy_url = hrpc_mesh::cached_self_serve_url(port).or_else(|| {
+            hrpc_mesh::cached_self_host().map(|host| format!("http://{host}:{port}"))
+        });
 
         json!({
             "configured": insp.configured || !cfg.models_dir.is_empty(),
@@ -135,6 +143,7 @@ impl AiModule {
             "models_dir": cfg.models_dir,
             "images_dir": cfg.images_dir,
             "comfy_url": cfg.comfy_url,
+            "fleet_comfy_url": fleet_comfy_url,
             "comfy_port": port,
             "comfy_running": comfy_running,
             "comfy_stats": stats,
@@ -257,12 +266,14 @@ impl HrpcModule for AiModule {
             "ai.comfy_stop" => Ok(json!({ "message": comfy::stop_comfy(&cfg)? })),
             "ai.comfy_interrupt" => Ok(json!({ "message": comfy::interrupt_comfy(&cfg)? })),
             "ai.comfy_free" => Ok(json!({ "message": comfy::free_comfy_vram(&cfg)? })),
+            "ai.comfy_log_files" => Ok(json!({ "files": comfy::list_comfy_log_files(&cfg) })),
             "ai.comfy_logs" => {
                 let max_lines = params
                     .get("max_lines")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(120) as usize;
-                Ok(comfy::tail_comfy_logs(&cfg, max_lines))
+                let file = params.get("file").and_then(|v| v.as_str());
+                Ok(comfy::tail_comfy_logs(&cfg, max_lines, file))
             }
             "ai.models_folders" => Ok(json!({
                 "folders": models::list_model_folders(&cfg.models_dir),
@@ -402,6 +413,7 @@ impl HrpcModule for AiModule {
                     cfg.civitai_api_key,
                     cfg.models_dir,
                     Arc::clone(&self.downloads),
+                    Arc::clone(&self.cancel_flags),
                     dl,
                 )?;
                 Ok(json!({ "job": job }))
@@ -502,6 +514,29 @@ impl HrpcModule for AiModule {
                 let removed = images::delete_image(&cfg.images_dir, rel)?;
                 Ok(json!({ "ok": true, "removed": removed }))
             }
+            "ai.images_batch_delete" => {
+                let rels: Vec<String> = params
+                    .get("rel_paths")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if rels.is_empty() {
+                    return Err("missing 'rel_paths' array".into());
+                }
+                let dir = if !cfg.images_dir.is_empty() {
+                    cfg.images_dir.clone()
+                } else {
+                    Path::new(&cfg.comfy.root_dir)
+                        .join("output")
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                Ok(images::batch_delete_images(&dir, &rels))
+            }
             "ai.comfy_components" => {
                 let check_remote = params
                     .get("check_remote")
@@ -569,6 +604,14 @@ impl HrpcModule for AiModule {
                 let removed = models::delete_model_bundle(&cfg.models_dir, rel)?;
                 Ok(json!({ "removed": removed }))
             }
+            "ai.models_set_meta" => {
+                let rel = params
+                    .get("rel_path")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing 'rel_path'".to_string())?;
+                let updated = models::update_model_meta(&cfg.models_dir, rel, &params)?;
+                Ok(json!({ "ok": true, "meta": updated }))
+            }
             "ai.models_smart_audit" => {
                 let plan = models::smart_audit(&cfg.models_dir);
                 Ok(json!({ "count": plan.len(), "moves": plan }))
@@ -628,6 +671,7 @@ impl HrpcModule for AiModule {
                     cfg.civitai_api_key,
                     cfg.models_dir,
                     Arc::clone(&self.downloads),
+                    Arc::clone(&self.cancel_flags),
                     dl,
                 )?;
                 Ok(json!({ "job": job }))
@@ -635,6 +679,139 @@ impl HrpcModule for AiModule {
             "ai.downloads" => {
                 let list: Vec<_> = self.downloads.lock().values().cloned().collect();
                 Ok(json!({ "downloads": list }))
+            }
+            "ai.downloads_cancel" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing download 'id'".to_string())?;
+                let cancelled = civitai::cancel_download(&self.downloads, &self.cancel_flags, id)?;
+                Ok(json!({ "ok": true, "cancelled": cancelled }))
+            }
+            "ai.civitai_by_id" => {
+                let id = params
+                    .get("model_id")
+                    .and_then(|v| v.as_u64())
+                    .ok_or_else(|| "missing 'model_id'".to_string())?;
+                let card = self.rt.block_on(civitai::fetch_model_by_id(
+                    &cfg.civitai_api_key,
+                    &cfg.models_dir,
+                    id,
+                ))?;
+                Ok(json!({ "model": card }))
+            }
+            "ai.civitai_by_hash" => {
+                let hash = params
+                    .get("hash")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing 'hash'".to_string())?;
+                let card = self.rt.block_on(civitai::fetch_model_by_hash(
+                    &cfg.civitai_api_key,
+                    &cfg.models_dir,
+                    hash,
+                ))?;
+                Ok(json!({ "model": card }))
+            }
+            "ai.civitai_presets_list" => Ok(json!({ "presets": civitai::list_presets() })),
+            "ai.civitai_presets_save" => {
+                let preset: civitai::CivitaiPreset =
+                    serde_json::from_value(params).map_err(|e| format!("bad preset: {e}"))?;
+                Ok(json!({ "presets": civitai::save_preset(preset)? }))
+            }
+            "ai.civitai_presets_delete" => {
+                let name = params
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing 'name'".to_string())?;
+                Ok(json!({ "presets": civitai::delete_preset(name)? }))
+            }
+            "ai.workflows_list" => Ok(json!({ "workflows": workflows::list_workflows(&cfg) })),
+            "ai.workflows_content" => {
+                let rel = params
+                    .get("rel_path")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing 'rel_path'".to_string())?;
+                workflows::read_workflow_content(&cfg, rel)
+            }
+            "ai.translate" => {
+                let text = params
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing 'text'".to_string())?;
+                let tl = params
+                    .get("target_lang")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("en");
+                let out = translate::translate_text(text, tl)?;
+                Ok(json!({ "ok": true, "translated": out }))
+            }
+            "ai.translate_batch" => {
+                let texts: Vec<String> = params
+                    .get("texts")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                let tl = params
+                    .get("target_lang")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("en");
+                Ok(json!({ "items": translate::translate_batch(&texts, tl) }))
+            }
+            "ai.trainer_status" => Ok(trainer::trainer_status(&cfg)),
+            "ai.trainer_config" => {
+                if params.as_object().is_some_and(|o| !o.is_empty()) {
+                    let mut tc = trainer::load_trainer_config();
+                    if let Some(v) = params.get("sd_scripts_dir").and_then(|x| x.as_str()) {
+                        tc.sd_scripts_dir = v.to_string();
+                    }
+                    if let Some(v) = params.get("musubi_dir").and_then(|x| x.as_str()) {
+                        tc.musubi_dir = v.to_string();
+                    }
+                    if let Some(v) = params.get("ai_toolkit_dir").and_then(|x| x.as_str()) {
+                        tc.ai_toolkit_dir = v.to_string();
+                    }
+                    if let Some(v) = params.get("datasets_dir").and_then(|x| x.as_str()) {
+                        tc.datasets_dir = v.to_string();
+                    }
+                    if let Some(v) = params.get("output_dir").and_then(|x| x.as_str()) {
+                        tc.output_dir = v.to_string();
+                    }
+                    if let Some(v) = params.get("python_path").and_then(|x| x.as_str()) {
+                        tc.python_path = v.to_string();
+                    }
+                    if let Some(v) = params.get("default_backend").and_then(|x| x.as_str()) {
+                        tc.default_backend = v.to_string();
+                    }
+                    trainer::save_trainer_config(&tc)?;
+                }
+                Ok(trainer::trainer_status(&cfg))
+            }
+            "ai.trainer_jobs" => Ok(json!({ "jobs": trainer::load_trainer_jobs() })),
+            "ai.trainer_start" => {
+                let job = trainer::start_trainer_job(&params)?;
+                Ok(json!({ "job": job }))
+            }
+            "ai.trainer_cancel" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing 'id'".to_string())?;
+                Ok(json!({ "job": trainer::cancel_trainer_job(id)? }))
+            }
+            "ai.trainer_delete" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing 'id'".to_string())?;
+                Ok(json!({ "deleted": trainer::delete_trainer_job(id)? }))
+            }
+            "ai.trainer_promote" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing 'id'".to_string())?;
+                let dest = trainer::promote_trainer_output(&cfg, id)?;
+                Ok(json!({ "ok": true, "dest": dest }))
             }
             _ => Err(format!("unknown method '{method}'")),
         }

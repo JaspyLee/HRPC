@@ -6,7 +6,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
@@ -63,9 +65,72 @@ pub struct DownloadJob {
 }
 
 pub type DownloadMap = Arc<Mutex<BTreeMap<String, DownloadJob>>>;
+pub type CancelFlagMap = Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>;
 
 pub fn new_download_map() -> DownloadMap {
     Arc::new(Mutex::new(BTreeMap::new()))
+}
+
+pub fn new_cancel_map() -> CancelFlagMap {
+    Arc::new(Mutex::new(BTreeMap::new()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CivitaiPreset {
+    pub name: String,
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub model_type: String,
+    #[serde(default)]
+    pub base_model: String,
+    #[serde(default)]
+    pub sort: String,
+    #[serde(default)]
+    pub period: String,
+    #[serde(default)]
+    pub nsfw: bool,
+}
+
+fn presets_path() -> std::path::PathBuf {
+    hrpc_hal::config_dir().join("civitai_presets.json")
+}
+
+pub fn list_presets() -> Vec<CivitaiPreset> {
+    fs::read_to_string(presets_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_preset(preset: CivitaiPreset) -> Result<Vec<CivitaiPreset>, String> {
+    let name = preset.name.trim();
+    if name.is_empty() {
+        return Err("preset name cannot be empty".into());
+    }
+    let mut list = list_presets();
+    list.retain(|p| !p.name.eq_ignore_ascii_case(name));
+    list.insert(0, preset);
+    list.truncate(40);
+    let p = presets_path();
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let body = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+    fs::write(p, body).map_err(|e| e.to_string())?;
+    Ok(list)
+}
+
+pub fn delete_preset(name: &str) -> Result<Vec<CivitaiPreset>, String> {
+    let mut list = list_presets();
+    list.retain(|p| !p.name.eq_ignore_ascii_case(name.trim()));
+    let p = presets_path();
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let body = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+    fs::write(p, body).map_err(|e| e.to_string())?;
+    Ok(list)
 }
 
 fn epoch_s() -> u64 {
@@ -312,6 +377,14 @@ pub async fn resolve_model(
     input: &str,
 ) -> Result<CivitaiCard, String> {
     let (model_id, _ver_id) = parse_civitai_input(input)?;
+    fetch_model_by_id(api_key, models_dir, model_id).await
+}
+
+pub async fn fetch_model_by_id(
+    api_key: &str,
+    models_dir: &str,
+    model_id: u64,
+) -> Result<CivitaiCard, String> {
     let client = http_client(api_key)?;
     let url = format!("https://civitai.com/api/v1/models/{model_id}");
     let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
@@ -322,6 +395,29 @@ pub async fn resolve_model(
     let (inst_m, inst_v) = models::installed_civitai_ids(models_dir);
     parse_model_card(&body, &inst_m, &inst_v)
         .ok_or_else(|| "failed to parse CivitAI model response".into())
+}
+
+pub async fn fetch_model_by_hash(
+    api_key: &str,
+    models_dir: &str,
+    hash: &str,
+) -> Result<CivitaiCard, String> {
+    let clean = hash.trim();
+    if clean.is_empty() || !clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("invalid hex hash".into());
+    }
+    let client = http_client(api_key)?;
+    let url = format!("https://civitai.com/api/v1/model-versions/by-hash/{clean}");
+    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("CivitAI hash lookup HTTP {}", resp.status().as_u16()));
+    }
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let model_id = body
+        .get("modelId")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "modelId missing from CivitAI hash response".to_string())?;
+    fetch_model_by_id(api_key, models_dir, model_id).await
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -347,10 +443,25 @@ pub struct DownloadParams {
     pub replace_old_rel: Option<String>,
 }
 
+pub fn cancel_download(downloads: &DownloadMap, cancel_flags: &CancelFlagMap, id: &str) -> Result<bool, String> {
+    if let Some(flag) = cancel_flags.lock().get(id) {
+        flag.store(true, Ordering::SeqCst);
+    }
+    if let Some(job) = downloads.lock().get_mut(id) {
+        if job.status == "starting" || job.status == "downloading" {
+            job.status = "cancelled".into();
+            job.error = Some("cancelled by user".into());
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn spawn_download(
     api_key: String,
     models_dir: String,
     downloads: DownloadMap,
+    cancel_flags: CancelFlagMap,
     params: DownloadParams,
 ) -> Result<DownloadJob, String> {
     if models_dir.is_empty() {
@@ -376,8 +487,11 @@ pub fn spawn_download(
         started_at: epoch_s(),
     };
     downloads.lock().insert(id.clone(), job.clone());
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    cancel_flags.lock().insert(id.clone(), Arc::clone(&cancel_flag));
 
     let downloads_bg = Arc::clone(&downloads);
+    let cancel_bg = Arc::clone(&cancel_flags);
     tokio::spawn(async move {
         let dest_dir = Path::new(&models_dir).join(params.dest_folder.trim_matches(&['/', '\\'][..]));
         if let Err(e) = tokio::fs::create_dir_all(&dest_dir).await {
@@ -439,6 +553,16 @@ pub fn spawn_download(
         let mut stream = resp.bytes_stream();
         let mut received = 0u64;
         while let Some(chunk) = stream.next().await {
+            if cancel_flag.load(Ordering::SeqCst) {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part_path).await;
+                if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                    j.status = "cancelled".into();
+                    j.error = Some("cancelled by user".into());
+                }
+                cancel_bg.lock().remove(&id);
+                return;
+            }
             match chunk {
                 Ok(bytes) => {
                     if let Err(e) = file.write_all(&bytes).await {
@@ -520,6 +644,7 @@ pub fn spawn_download(
                 j.total_bytes = received;
             }
         }
+        cancel_bg.lock().remove(&id);
     });
 
     Ok(job)
@@ -545,5 +670,30 @@ mod tests {
             (33333, None)
         );
         assert!(parse_civitai_input("https://example.com/models/123").is_err());
+    }
+
+    #[test]
+    fn civitai_presets_roundtrip() {
+        let base = std::env::temp_dir().join(format!("hrpc_civ_presets_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let _guard = crate::test_env::ConfigDirGuard::new(&base);
+
+        let saved = save_preset(CivitaiPreset {
+            name: "Illustrious LoRAs".into(),
+            q: "style".into(),
+            model_type: "LORA".into(),
+            base_model: "Illustrious".into(),
+            sort: "Most Downloaded".into(),
+            period: "Month".into(),
+            nsfw: false,
+        })
+        .unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(list_presets().len(), 1);
+        let after = delete_preset("Illustrious LoRAs").unwrap();
+        assert!(after.is_empty());
+        drop(_guard);
+        let _ = fs::remove_dir_all(&base);
     }
 }

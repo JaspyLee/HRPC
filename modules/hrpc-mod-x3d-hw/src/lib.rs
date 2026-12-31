@@ -441,6 +441,7 @@ pub fn register_platform_modules(
             let mut caps = vec!["profiles".into()];
             if self.hub.sys_info.is_amd_cpu && self.hub.ryzen.backend_status().is_ready() {
                 caps.push("amd_smu".into());
+                caps.push("pbo_limits".into());
             }
             if self.hub.gpu.is_connected() {
                 caps.push("gpu_power_limit".into());
@@ -496,6 +497,12 @@ pub fn register_platform_modules(
                         "active_mode": c.active_mode.key(),
                         "active_label": c.active_mode.label(),
                         "profile": p,
+                        "fan_curves": {
+                            "cpu": p.cpu_fan,
+                            "chassis": p.chassis_fan,
+                            "aio": p.aio_pump,
+                        },
+                        "pbo_eco_presets": [65, 88, 120, 162],
                         "backend": bs,
                         "ryzen_backend": bs,
                         "mobo_wmi_connected": self.hub.mobo.is_connected(),
@@ -547,6 +554,149 @@ pub fn register_platform_modules(
                         let _ = c.save();
                     }
                     Ok(json!({ "co_all_core": steps, "message": msg }))
+                }
+                "tuning.set_co_per_core" => {
+                    let core = params
+                        .get("core")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| "missing 'core'".to_string())?
+                        .min(15) as u8;
+                    let steps = params
+                        .get("steps")
+                        .and_then(|v| v.as_i64())
+                        .ok_or_else(|| "missing 'steps'".to_string())?
+                        .clamp(-50, 30) as i32;
+                    let msg = self.hub.ryzen.set_co_per_core(core, steps);
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        let mode = c.active_mode;
+                        let p = c.profile_mut(mode);
+                        if (core as usize) < p.co_per_core.len() {
+                            p.co_per_core[core as usize] = steps;
+                        }
+                        let _ = c.save();
+                    }
+                    Ok(json!({ "ok": true, "core": core, "steps": steps, "message": msg }))
+                }
+                "tuning.set_pbo" => {
+                    let (mut ppt, mut tdc, mut edc, mut boost, mut scalar, mut temp) = {
+                        let c = self.hub.cfg.lock();
+                        let p = c.profile(c.active_mode);
+                        (p.ppt_watts, p.tdc_amps, p.edc_amps, p.pbo_boost_mhz, p.pbo_scalar as u32, p.tjmax_c)
+                    };
+                    if let Some(v) = params.get("ppt_w").and_then(|x| x.as_u64()) {
+                        ppt = (v as u32).clamp(30, 250);
+                    }
+                    if let Some(v) = params.get("tdc_a").and_then(|x| x.as_u64()) {
+                        tdc = (v as u32).clamp(20, 200);
+                    }
+                    if let Some(v) = params.get("edc_a").and_then(|x| x.as_u64()) {
+                        edc = (v as u32).clamp(30, 250);
+                    }
+                    if let Some(v) = params.get("boost_mhz").and_then(|x| x.as_u64()) {
+                        boost = (v as u16).min(200);
+                    }
+                    if let Some(v) = params.get("scalar").and_then(|x| x.as_u64()) {
+                        scalar = (v as u32).clamp(1, 10);
+                    }
+                    if let Some(v) = params.get("temp_limit_c").and_then(|x| x.as_u64()) {
+                        temp = (v as u32).clamp(65, 95);
+                    }
+                    let msg_lim = self.hub.ryzen.set_pbo_limits(ppt, tdc, edc);
+                    let msg_bs = self.hub.ryzen.set_pbo_boost_and_scalar(boost, scalar);
+                    let msg_tmp = self.hub.ryzen.set_temp_limit(temp);
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        let mode = c.active_mode;
+                        let p = c.profile_mut(mode);
+                        p.ppt_watts = ppt;
+                        p.tdc_amps = tdc;
+                        p.edc_amps = edc;
+                        p.pbo_boost_mhz = boost;
+                        p.pbo_scalar = scalar as u8;
+                        p.tjmax_c = temp;
+                        let _ = c.save();
+                    }
+                    Ok(json!({
+                        "ok": true,
+                        "ppt_w": ppt,
+                        "tdc_a": tdc,
+                        "edc_a": edc,
+                        "boost_mhz": boost,
+                        "scalar": scalar,
+                        "temp_limit_c": temp,
+                        "messages": [msg_lim, msg_bs, msg_tmp],
+                    }))
+                }
+                "tuning.reset_oc" => Ok(json!({ "ok": true, "message": self.hub.ryzen.reset_oc() })),
+                "tuning.retry_backends" => {
+                    self.hub.ryzen.retry_backends();
+                    let mobo = self.hub.mobo.probe();
+                    Ok(json!({
+                        "ok": true,
+                        "ryzen_backend": self.hub.ryzen.backend_status().label(),
+                        "mobo_status": mobo.label(),
+                    }))
+                }
+                "tuning.get_fan_curves" => {
+                    let c = self.hub.cfg.lock();
+                    let p = c.profile(c.active_mode);
+                    let wmi_cpu = self.hub.mobo.get_fan_curve(MoboFan::CpuFan);
+                    let wmi_cha = self.hub.mobo.get_fan_curve(MoboFan::ChassisFan);
+                    let wmi_aio = self.hub.mobo.get_fan_curve(MoboFan::AioPump);
+                    Ok(json!({
+                        "cpu": wmi_cpu.unwrap_or_else(|| p.cpu_fan.clone()),
+                        "chassis": wmi_cha.unwrap_or_else(|| p.chassis_fan.clone()),
+                        "aio": wmi_aio.unwrap_or_else(|| p.aio_pump.clone()),
+                    }))
+                }
+                "tuning.set_fan_curve" => {
+                    let fan_key = params.get("fan").and_then(|v| v.as_str()).unwrap_or("cpu");
+                    let fan = match fan_key.to_ascii_lowercase().as_str() {
+                        "chassis" => MoboFan::ChassisFan,
+                        "aio" => MoboFan::AioPump,
+                        _ => MoboFan::CpuFan,
+                    };
+                    let mut curve: config::FanCurve = if let Some(cv) = params.get("curve") {
+                        serde_json::from_value(cv.clone()).map_err(|e| format!("bad curve: {e}"))?
+                    } else {
+                        let temps_v = params
+                            .get("temps")
+                            .and_then(|v| v.as_array())
+                            .ok_or_else(|| "missing 'curve' or 'temps'".to_string())?;
+                        let speeds_v = params
+                            .get("speeds")
+                            .and_then(|v| v.as_array())
+                            .ok_or_else(|| "missing 'speeds'".to_string())?;
+                        let mut temps = [30u8; 8];
+                        let mut speeds = [40u8; 8];
+                        for i in 0..8 {
+                            if let Some(t) = temps_v.get(i).and_then(|x| x.as_u64()) {
+                                temps[i] = t.min(100) as u8;
+                            }
+                            if let Some(s) = speeds_v.get(i).and_then(|x| x.as_u64()) {
+                                speeds[i] = s.min(100) as u8;
+                            }
+                        }
+                        config::FanCurve { temps, speeds }
+                    };
+                    curve.normalize(false);
+                    let apply = params.get("apply").and_then(|v| v.as_bool()).unwrap_or(true);
+                    if apply {
+                        self.hub.mobo.set_fan_curve(fan, &curve)?;
+                    }
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        let mode = c.active_mode;
+                        let p = c.profile_mut(mode);
+                        match fan {
+                            MoboFan::CpuFan => p.cpu_fan = curve.clone(),
+                            MoboFan::ChassisFan => p.chassis_fan = curve.clone(),
+                            MoboFan::AioPump => p.aio_pump = curve.clone(),
+                        }
+                        let _ = c.save();
+                    }
+                    Ok(json!({ "ok": true, "fan": fan_key, "curve": curve }))
                 }
                 "tuning.restore_fans" => {
                     let mode = self.hub.cfg.lock().active_mode;
@@ -1323,6 +1473,20 @@ pub fn register_platform_modules(
                     }
                     Ok(json!({ "results": results }))
                 }
+                "peripherals.disconnect_slot" => {
+                    let slot = params
+                        .get("slot")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| "missing 'slot'".to_string())? as usize;
+                    let roster = controllers::scan_controllers();
+                    let dev = roster
+                        .devices
+                        .iter()
+                        .find(|d| d.slot_index == slot)
+                        .ok_or_else(|| format!("slot {slot} not found"))?;
+                    let res = controllers::disconnect_device(&dev.device_path, dev.kind, &dev.name);
+                    Ok(json!({ "ok": res.is_ok(), "device": dev.name, "result": format!("{res:?}") }))
+                }
                 "peripherals.test_haptics" => {
                     let slot = params.get("slot").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
                     let roster = controllers::scan_controllers();
@@ -1507,7 +1671,7 @@ pub fn register_platform_modules(
             *self.role.lock() = SlotRole::Standby;
             Ok(())
         }
-        fn handle_rpc(&self, method: &str, _params: Value) -> Result<Value, String> {
+        fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
             match method {
                 "av.status" => {
                     let info = display::find_primary_display();
@@ -1524,7 +1688,87 @@ pub fn register_platform_modules(
                         })),
                         "tv_wake_enabled": tv_cfg.enabled,
                         "tv_status": tv_status,
+                        "tv_wake": {
+                            "enabled": tv_cfg.enabled,
+                            "tv_ip": tv_cfg.tv_ip,
+                            "tv_mac": tv_cfg.mac_address,
+                            "hdmi_port": tv_cfg.cec_hdmi_port,
+                            "method": format!("{:?}", tv_cfg.method),
+                            "paired": !tv_cfg.webos_client_key.trim().is_empty(),
+                            "wake_on_screen_wake": tv_cfg.wake_on_screen_wake,
+                            "wake_on_dualsense": tv_cfg.wake_on_dualsense,
+                            "quiet_hours_enabled": tv_cfg.quiet_hours_enabled,
+                            "quiet_start_hour": tv_cfg.quiet_start_hour,
+                            "quiet_end_hour": tv_cfg.quiet_end_hour,
+                            "quiet_allow_dualsense": tv_cfg.quiet_allow_dualsense,
+                        },
                     }))
+                }
+                "av.set_tv_config" => {
+                    let mut c = self.hub.cfg.lock();
+                    if let Some(v) = params.get("enabled").and_then(|x| x.as_bool()) {
+                        c.tv_wake.enabled = v;
+                    }
+                    if let Some(v) = params.get("tv_ip").and_then(|x| x.as_str()) {
+                        c.tv_wake.tv_ip = v.trim().to_string();
+                    }
+                    if let Some(v) = params.get("tv_mac").and_then(|x| x.as_str()) {
+                        c.tv_wake.mac_address = v.trim().to_string();
+                    }
+                    if let Some(v) = params.get("hdmi_port").and_then(|x| x.as_u64()) {
+                        c.tv_wake.cec_hdmi_port = (v as u8).clamp(1, 4);
+                    }
+                    if let Some(v) = params.get("wake_on_screen_wake").and_then(|x| x.as_bool()) {
+                        c.tv_wake.wake_on_screen_wake = v;
+                    }
+                    if let Some(v) = params.get("wake_on_dualsense").and_then(|x| x.as_bool()) {
+                        c.tv_wake.wake_on_dualsense = v;
+                    }
+                    if let Some(v) = params.get("quiet_hours_enabled").and_then(|x| x.as_bool()) {
+                        c.tv_wake.quiet_hours_enabled = v;
+                    }
+                    if let Some(v) = params.get("quiet_allow_dualsense").and_then(|x| x.as_bool()) {
+                        c.tv_wake.quiet_allow_dualsense = v;
+                    }
+                    let _ = c.save();
+                    Ok(json!({ "ok": true }))
+                }
+                "av.pair_tv" => {
+                    let ip = params
+                        .get("tv_ip")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| self.hub.cfg.lock().tv_wake.tv_ip.clone());
+                    if ip.is_empty() {
+                        return Err("set tv_ip first".into());
+                    }
+                    let key = hardware::webos::pair_tv(&ip)?;
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        c.tv_wake.tv_ip = ip;
+                        c.tv_wake.webos_client_key = key;
+                        let _ = c.save();
+                    }
+                    *self.hub.tv_status.lock() = "Paired with LG webOS".into();
+                    Ok(json!({ "ok": true, "paired": true }))
+                }
+                "av.switch_hdmi" => {
+                    let port = params
+                        .get("port")
+                        .and_then(|v| v.as_u64())
+                        .map(|p| (p as u8).clamp(1, 4))
+                        .unwrap_or_else(|| self.hub.cfg.lock().tv_wake.cec_hdmi_port);
+                    let cfg = self.hub.cfg.lock().tv_wake.clone();
+                    let msg = hardware::webos::switch_to_hdmi(
+                        &cfg.tv_ip,
+                        &cfg.webos_client_key,
+                        port,
+                        false,
+                    )?;
+                    *self.hub.tv_status.lock() = msg.clone();
+                    Ok(json!({ "ok": true, "message": msg }))
                 }
                 "av.toggle_hz" => {
                     let info = display::find_primary_display()
@@ -1607,6 +1851,15 @@ pub fn register_platform_modules(
         }
         fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
             match method {
+                "ops.status" => {
+                    let list = services::query_asus_services(true);
+                    let running_cnt = list.iter().filter(|s| s.running).count();
+                    Ok(json!({
+                        "services_running": running_cnt,
+                        "is_admin": self.hub.is_admin,
+                        "log_count": logger::recent_lines().len(),
+                    }))
+                }
                 "ops.services" => {
                     let list = services::query_asus_services(true);
                     let running_cnt = list.iter().filter(|s| s.running).count();

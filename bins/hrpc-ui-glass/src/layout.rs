@@ -296,7 +296,8 @@ pub fn snap_tile_resize(
 
     // Vertical snapping against natural content height and sibling bottoms
     let min_h = content_h.max(84.0);
-    let clamped_h = raw_h.clamp(min_h, 760.0);
+    let max_h = 760.0f32.max(min_h + 240.0);
+    let clamped_h = raw_h.clamp(min_h, max_h);
     let desired_bot = tile_rect.min.y + clamped_h;
     let mut best_y: Option<(f32, f32, bool, String)> = None; // (dist, target_bot, is_auto, label)
 
@@ -325,7 +326,7 @@ pub fn snap_tile_resize(
             if is_auto {
                 (min_h, 0.0, Some(ty), Some(lbl))
             } else {
-                let h = (ty - tile_rect.min.y).clamp(min_h, 760.0);
+                let h = (ty - tile_rect.min.y).clamp(min_h, max_h);
                 (h, h, Some(ty), Some(lbl))
             }
         }
@@ -1014,5 +1015,40 @@ mod tests {
         assert!(p4.iter().all(|t| t.rect.min.y == 0.0));
         assert!((p4[3].rect.max.x - 1000.0).abs() < 0.5);
         assert!((h4 - 120.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn snap_tile_resize_never_panics_when_content_exceeds_760pt() {
+        let tile = rect(0.0, 0.0, 480.0, 820.0);
+        let s = snap_tile_resize(
+            tile,
+            vec2(0.0, 0.0),
+            1000.0,
+            10.0,
+            320.0,
+            920.0,
+            490.0,
+            800.0,
+            &[],
+        );
+        assert!(s.height >= 920.0);
+        assert!(s.width >= 320.0);
+    }
+
+    #[test]
+    fn snap_tile_resize_never_panics_when_avail_narrower_than_min_width() {
+        let tile = rect(0.0, 0.0, 200.0, 200.0);
+        let s = snap_tile_resize(
+            tile,
+            vec2(0.0, 0.0),
+            180.0,
+            10.0,
+            320.0,
+            120.0,
+            250.0,
+            180.0,
+            &[],
+        );
+        assert!(s.width <= 180.5);
     }
 }

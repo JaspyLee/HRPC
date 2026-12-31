@@ -168,6 +168,8 @@ nav button.active{
     <button data-view="sorter">Smart Sorter</button>
     <button data-view="civitai">CivitAI Browser</button>
     <button data-view="comfy">ComfyUI Updater</button>
+    <button data-view="workflows">Workflows</button>
+    <button data-view="trainer">LoRA Trainer</button>
   </nav>
 
   <!-- VIEW 1: LOCAL LIBRARY -->
@@ -230,6 +232,9 @@ nav button.active{
           <option value="size">Size</option>
         </select>
         <label class="row sub" style="gap:5px"><input type="checkbox" id="img-starred" /> Starred Only</label>
+        <label class="row sub" style="gap:5px"><input type="checkbox" id="img-sel-mode" /> Select Mode</label>
+        <button class="btn" id="btn-img-sel-all" style="display:none">Select All</button>
+        <button class="btn danger" id="btn-img-del-sel" style="display:none">Delete Selected (0)</button>
         <button class="btn primary" id="btn-img-go">Refresh</button>
       </div>
       <div class="row" style="justify-content:space-between">
@@ -311,6 +316,13 @@ nav button.active{
           <button class="btn" id="btn-civ-next">Next →</button>
         </div>
       </div>
+      <div class="row" style="border-top:1px solid rgba(255,255,255,.08);padding-top:8px">
+        <select id="civ-presets" style="min-width:170px"><option value="">Saved Presets…</option></select>
+        <button class="btn" id="btn-civ-preset-save">Save Preset</button>
+        <button class="btn danger" id="btn-civ-preset-del">Del Preset</button>
+        <input id="civ-lookup" placeholder="Quick ID or SHA256/AutoV2 hash…" style="flex:1;min-width:180px" />
+        <button class="btn" id="btn-civ-lookup">Lookup ID / Hash</button>
+      </div>
     </div>
     <div class="grid-models" id="civ-grid"></div>
   </section>
@@ -326,6 +338,8 @@ nav button.active{
         <div class="row">
           <label class="row sub" style="gap:5px"><input type="checkbox" id="comfy-stash" /> Stash dirty</label>
           <label class="row sub" style="gap:5px"><input type="checkbox" id="comfy-restart" checked /> Auto-restart</label>
+          <select id="comfy-log-file" style="min-width:150px"><option value="">Latest Log</option></select>
+          <button class="btn" id="btn-comfy-view-log">View Log</button>
           <button class="btn" id="btn-comfy-check">Check Remote Updates</button>
           <button class="btn primary" id="btn-comfy-update-all">Update Whole ComfyUI</button>
         </div>
@@ -340,6 +354,60 @@ nav button.active{
     <div class="glass card">
       <div style="font-weight:650">Custom Nodes</div>
       <div class="comp-list" id="comfy-nodes-list"></div>
+    </div>
+  </section>
+
+  <!-- VIEW 6: WORKFLOWS -->
+  <section class="view" id="view-workflows">
+    <div class="glass card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <div style="font-weight:700;font-size:15px">ComfyUI Workflows</div>
+          <div class="sub" id="wf-summary">Scanning workflows…</div>
+        </div>
+        <button class="btn primary" id="btn-wf-refresh">Refresh Workflows</button>
+      </div>
+      <div class="comp-list" id="wf-list"></div>
+    </div>
+  </section>
+
+  <!-- VIEW 7: LORA TRAINER -->
+  <section class="view" id="view-trainer">
+    <div class="glass card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <div style="font-weight:700;font-size:15px">Zero-Copy LoRA Trainer Supervisor</div>
+          <div class="sub" id="trn-summary">Inspecting trainer backends…</div>
+        </div>
+        <div class="row" id="trn-badges"></div>
+      </div>
+      <div class="row">
+        <input id="trn-sd-dir" placeholder="sd-scripts dir" style="flex:1;min-width:170px" />
+        <input id="trn-musubi-dir" placeholder="musubi dir" style="flex:1;min-width:170px" />
+        <input id="trn-atk-dir" placeholder="ai-toolkit dir" style="flex:1;min-width:170px" />
+        <input id="trn-py" placeholder="python exe" style="width:140px" />
+        <button class="btn" id="btn-trn-save-cfg">Save Paths</button>
+      </div>
+      <div class="row">
+        <input id="trn-name" placeholder="Job name (e.g. my_style_v1)" style="min-width:150px" />
+        <select id="trn-backend">
+          <option value="sd-scripts">sd-scripts</option>
+          <option value="musubi">musubi</option>
+          <option value="ai-toolkit">ai-toolkit</option>
+        </select>
+        <input id="trn-base" placeholder="Base model path" style="flex:1;min-width:180px" />
+        <input id="trn-ds" placeholder="Dataset dir" style="flex:1;min-width:160px" />
+        <input id="trn-epochs" type="number" value="10" style="width:78px" title="Epochs" />
+        <input id="trn-dim" type="number" value="16" style="width:78px" title="Network dim" />
+        <button class="btn primary" id="btn-trn-start">Start Job</button>
+      </div>
+    </div>
+    <div class="glass card">
+      <div class="row" style="justify-content:space-between">
+        <div style="font-weight:650">Training Jobs</div>
+        <button class="btn" id="btn-trn-refresh">Refresh Jobs</button>
+      </div>
+      <div class="comp-list" id="trn-jobs-list"></div>
     </div>
   </section>
 </div>
@@ -460,7 +528,7 @@ async function pollDownloads(){
         const mb = (j.bytes_downloaded / 1048576).toFixed(1);
         const tot = j.total_bytes ? (j.total_bytes / 1048576).toFixed(1) + ' MB' : '?';
         const pct = j.total_bytes ? Math.round((j.bytes_downloaded / j.total_bytes) * 100) : 0;
-        return `<div class="sub">${esc(j.filename)} • ${esc(j.dest_folder)} • ${mb}/${tot} (${pct}%)</div>`;
+        return `<div class="row" style="justify-content:space-between"><span class="sub">${esc(j.filename)} • ${esc(j.dest_folder)} • ${mb}/${tot} (${pct}%)</span><button class="btn danger" style="padding:3px 9px;font-size:11px" onclick="cancelDownload('${esc(j.id)}')">Cancel</button></div>`;
       }).join('');
     }else{
       strip.style.display = 'none';
@@ -660,10 +728,47 @@ async function openModelInspector(it){
       ${it.model_id ? `<button class="btn warn" id="mi-chk">Check CivitAI Update</button>` : ''}
       ${civUrl ? `<a class="btn" target="_blank" rel="noopener" href="${civUrl}">Open on CivitAI ↗</a>` : ''}
     </div>
+    <div class="card" style="padding:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);border-radius:12px">
+      <div class="sub" style="font-weight:650">Sidecar Metadata</div>
+      <div class="row">
+        <input id="mi-name" placeholder="Display Name" value="${esc(it.display_name)}" style="flex:1" />
+        <input id="mi-base" placeholder="Base Model" value="${esc(it.base_model || '')}" style="width:160px" />
+      </div>
+      <input id="mi-tags" placeholder="Tags (comma-separated)" value="${esc((it.tags || []).join(', '))}" />
+      <textarea id="mi-notes" rows="2" placeholder="Notes / trigger words…"></textarea>
+      <div class="row">
+        <button class="btn good" id="mi-save-meta">Save Metadata</button>
+        <button class="btn" id="mi-translate">Translate Notes</button>
+      </div>
+    </div>
     <div class="sub" id="mi-status"></div>
     <div class="grid-models" id="mi-img-preview" style="--card-w:150px"></div>
   `;
   $('mdl-modal').classList.add('open');
+
+  $('mi-save-meta').onclick = async () => {
+    try{
+      const tags = $('mi-tags').value.split(',').map(s=>s.trim()).filter(Boolean);
+      await rpc('ai.models_set_meta', {
+        rel_path: it.rel_path,
+        display_name: $('mi-name').value.trim(),
+        base_model: $('mi-base').value.trim(),
+        tags,
+        notes: $('mi-notes').value
+      });
+      toast('Model metadata saved');
+      loadModels();
+    }catch(e){ toast('Save metadata failed: ' + e.message); }
+  };
+  $('mi-translate').onclick = async () => {
+    const txt = $('mi-notes').value.trim();
+    if(!txt) return toast('Enter notes to translate');
+    try{
+      const r = await rpc('ai.translate', { text: txt, target_lang: 'en' });
+      $('mi-notes').value = r.translated || txt;
+      toast('Translated');
+    }catch(e){ toast('Translate failed: ' + e.message); }
+  };
 
   $('mi-imgs').onclick = () => {
     $('mdl-modal').classList.remove('open');
@@ -782,6 +887,15 @@ async function loadImages(append = false){
         db.className = 'dim-badge';
         db.textContent = `${im.width}×${im.height}`;
         card.appendChild(db);
+      }
+      if($('img-sel-mode').checked){
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'img-batch-chk';
+        cb.dataset.rel = im.rel_path;
+        cb.style.cssText = 'position:absolute;bottom:10px;right:10px;width:18px;height:18px;z-index:4;cursor:pointer';
+        cb.onclick = e => { e.stopPropagation(); updateImgBatchBtn(); };
+        card.appendChild(cb);
       }
 
       const star = document.createElement('button');
@@ -1317,11 +1431,130 @@ function switchView(view){
   if(view === 'local' && $('models-grid').children.length === 0) loadModels();
   if(view === 'images' && $('images-grid').children.length === 0) loadImages(false);
   if(view === 'sorter' && !auditRan) runAudit();
-  if(view === 'civitai' && $('civ-grid').children.length === 0) searchCivitai();
+  if(view === 'civitai'){
+    loadCivitaiPresets();
+    if($('civ-grid').children.length === 0) searchCivitai();
+  }
   if(view === 'comfy'){
     loadComfyComponents(false);
+    loadComfyLogFiles();
     pollComfyUpdate();
   }
+  if(view === 'workflows') loadWorkflows();
+  if(view === 'trainer') loadTrainer();
+}
+
+async function cancelDownload(id){
+  try{
+    await rpc('ai.downloads_cancel', { id });
+    toast('Download cancelled');
+    pollDownloads();
+  }catch(e){ toast('Cancel error: ' + e.message); }
+}
+
+function updateImgBatchBtn(){
+  const n = document.querySelectorAll('.img-batch-chk:checked').length;
+  $('btn-img-del-sel').textContent = `Delete Selected (${n})`;
+  $('btn-img-del-sel').disabled = n === 0;
+}
+
+async function loadCivitaiPresets(){
+  try{
+    const r = await rpc('ai.civitai_presets_list');
+    const list = r.presets || [];
+    window._civPresets = list;
+    $('civ-presets').innerHTML = '<option value="">Saved Presets…</option>' + list.map((p,i)=>`<option value="${i}">${esc(p.name)}</option>`).join('');
+  }catch{}
+}
+
+async function loadComfyLogFiles(){
+  try{
+    const r = await rpc('ai.comfy_log_files');
+    const files = r.files || [];
+    $('comfy-log-file').innerHTML = '<option value="">Latest Log</option>' + files.map(f=>`<option value="${esc(f.name)}">${esc(f.name)} (${Math.round((f.size_bytes||0)/1024)} KB)</option>`).join('');
+  }catch{}
+}
+
+async function loadWorkflows(){
+  const list = $('wf-list');
+  $('wf-summary').textContent = 'Scanning workflows…';
+  try{
+    const r = await rpc('ai.workflows_list');
+    const items = r.workflows || [];
+    $('wf-summary').textContent = `${items.length} workflow(s) found.`;
+    if(!items.length){
+      list.innerHTML = '<div class="sub">No ComfyUI workflows found in user/default/workflows.</div>';
+      return;
+    }
+    list.innerHTML = '';
+    for(const wf of items){
+      const row = document.createElement('div');
+      row.className = 'comp-row';
+      row.innerHTML = `<div><b>${esc(wf.name)}</b><div class="sub">${esc(wf.rel_path)}</div></div>
+        <div class="sub">${wf.node_count} nodes • ${Math.round((wf.size_bytes||0)/1024)} KB</div>
+        <div class="tags">${(wf.referenced_models||[]).slice(0,5).map(m=>`<span class="tag cyan">${esc(m)}</span>`).join('')}</div>`;
+      const btn = document.createElement('button');
+      btn.className = 'btn';
+      btn.textContent = 'Inspect JSON';
+      btn.onclick = async () => {
+        try{
+          const d = await rpc('ai.workflows_content', { rel_path: wf.rel_path });
+          const card = $('mdl-modal-card');
+          card.innerHTML = `<div class="row" style="justify-content:space-between"><b>${esc(wf.name)}</b><button class="btn" onclick="$('mdl-modal').classList.remove('open')">Close</button></div><pre class="log-box" style="max-height:70vh">${esc(JSON.stringify(d.content, null, 2))}</pre>`;
+          $('mdl-modal').classList.add('open');
+        }catch(e){ toast(e.message); }
+      };
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
+  }catch(e){ $('wf-summary').textContent = 'Workflows error: ' + e.message; }
+}
+
+async function loadTrainer(){
+  try{
+    const [st, jr] = await Promise.all([rpc('ai.trainer_status'), rpc('ai.trainer_jobs')]);
+    const cfg = st.config || {};
+    $('trn-sd-dir').value = cfg.sd_scripts_dir || '';
+    $('trn-musubi-dir').value = cfg.musubi_dir || '';
+    $('trn-atk-dir').value = cfg.ai_toolkit_dir || '';
+    $('trn-py').value = cfg.python_path || '';
+    const det = st.detected || {};
+    $('trn-badges').innerHTML = [
+      ['sd-scripts', det.sd_scripts],
+      ['musubi', det.musubi],
+      ['ai-toolkit', det.ai_toolkit]
+    ].map(([k, ok]) => `<span class="tag ${ok?'ok':''}">${k}: ${ok?'Ready':'Unset'}</span>`).join('');
+    $('trn-summary').textContent = `${st.jobs_count || 0} job(s) • ${st.running_count || 0} running`;
+    const list = $('trn-jobs-list');
+    const jobs = jr.jobs || [];
+    if(!jobs.length){
+      list.innerHTML = '<div class="sub">No training jobs yet.</div>';
+      return;
+    }
+    list.innerHTML = '';
+    for(const j of jobs){
+      const row = document.createElement('div');
+      row.className = 'comp-row';
+      row.innerHTML = `<div><b>${esc(j.name)}</b><div class="sub">${esc(j.backend)} • ${esc(j.base_model)}</div></div>
+        <div class="sub">${esc(j.status)} • ${j.epochs} ep • dim ${j.network_dim}</div>
+        <div class="sub">${esc(j.output_file||'')}</div>`;
+      const actions = document.createElement('div');
+      actions.className = 'row';
+      if(j.status === 'running'){
+        const cb = document.createElement('button'); cb.className='btn danger'; cb.textContent='Cancel';
+        cb.onclick = async () => { await rpc('ai.trainer_cancel', { id: j.id }); loadTrainer(); };
+        actions.appendChild(cb);
+      }else{
+        const pb = document.createElement('button'); pb.className='btn good'; pb.textContent='Promote';
+        pb.onclick = async () => { try{ const r = await rpc('ai.trainer_promote', { id: j.id }); toast('Promoted -> ' + r.dest); }catch(e){ toast(e.message); } };
+        const db = document.createElement('button'); db.className='btn danger'; db.textContent='Del';
+        db.onclick = async () => { await rpc('ai.trainer_delete', { id: j.id }); loadTrainer(); };
+        actions.append(pb, db);
+      }
+      row.appendChild(actions);
+      list.appendChild(row);
+    }
+  }catch(e){ $('trn-summary').textContent = 'Trainer error: ' + e.message; }
 }
 
 document.querySelectorAll('#nav button').forEach(btn => {
@@ -1379,10 +1612,113 @@ $('civ-q').onkeydown = e => { if(e.key === 'Enter'){ civPage = 1; searchCivitai(
 $('btn-civ-prev').onclick = () => { if(civPage > 1){ civPage--; searchCivitai(); } };
 $('btn-civ-next').onclick = () => { civPage++; searchCivitai(); };
 
+$('img-sel-mode').onchange = () => {
+  const on = $('img-sel-mode').checked;
+  $('btn-img-sel-all').style.display = on ? 'inline-flex' : 'none';
+  $('btn-img-del-sel').style.display = on ? 'inline-flex' : 'none';
+  loadImages(false);
+};
+$('btn-img-sel-all').onclick = () => { document.querySelectorAll('.img-batch-chk').forEach(c => c.checked = true); updateImgBatchBtn(); };
+$('btn-img-del-sel').onclick = async () => {
+  const rel_paths = Array.from(document.querySelectorAll('.img-batch-chk:checked')).map(c => c.dataset.rel);
+  if(!rel_paths.length || !confirm(`Delete ${rel_paths.length} selected output image(s)?`)) return;
+  try{
+    const r = await rpc('ai.images_batch_delete', { rel_paths });
+    toast(`Deleted ${r.deleted} image(s)`);
+    loadImages(false);
+  }catch(e){ toast('Batch delete failed: ' + e.message); }
+};
+
+$('civ-presets').onchange = () => {
+  const p = (window._civPresets || [])[Number($('civ-presets').value)];
+  if(!p) return;
+  $('civ-q').value = p.q || '';
+  if(p.model_type) $('civ-type').value = p.model_type;
+  if(p.base_model) $('civ-base').value = p.base_model;
+  if(p.sort) $('civ-sort').value = p.sort;
+  if(p.period) $('civ-period').value = p.period;
+  $('civ-nsfw').checked = !!p.nsfw;
+  civPage = 1; searchCivitai();
+};
+$('btn-civ-preset-save').onclick = async () => {
+  const name = prompt('Preset name:');
+  if(!name) return;
+  try{
+    await rpc('ai.civitai_presets_save', {
+      name,
+      q: $('civ-q').value.trim(),
+      model_type: $('civ-type').value,
+      base_model: $('civ-base').value,
+      sort: $('civ-sort').value,
+      period: $('civ-period').value,
+      nsfw: $('civ-nsfw').checked
+    });
+    toast('Preset saved');
+    loadCivitaiPresets();
+  }catch(e){ toast(e.message); }
+};
+$('btn-civ-preset-del').onclick = async () => {
+  const idx = $('civ-presets').value;
+  const p = (window._civPresets || [])[Number(idx)];
+  if(!p) return;
+  await rpc('ai.civitai_presets_delete', { name: p.name });
+  toast('Preset deleted');
+  loadCivitaiPresets();
+};
+$('btn-civ-lookup').onclick = async () => {
+  const val = $('civ-lookup').value.trim();
+  if(!val) return;
+  try{
+    const r = /^\d+$/.test(val)
+      ? await rpc('ai.civitai_by_id', { model_id: Number(val) })
+      : await rpc('ai.civitai_by_hash', { hash: val });
+    if(r.model){
+      $('civ-q').value = String(r.model.id);
+      searchCivitai();
+    }
+  }catch(e){ toast('Lookup failed: ' + e.message); }
+};
+$('btn-comfy-view-log').onclick = async () => {
+  try{
+    const r = await rpc('ai.comfy_logs', { max_lines: 140, file: $('comfy-log-file').value });
+    const el = $('comfy-logs');
+    el.style.display = 'block';
+    el.textContent = (r.lines || []).join('\n') || 'Log file empty.';
+  }catch(e){ toast(e.message); }
+};
+$('btn-wf-refresh').onclick = loadWorkflows;
+$('btn-trn-refresh').onclick = loadTrainer;
+$('btn-trn-save-cfg').onclick = async () => {
+  try{
+    await rpc('ai.trainer_config', {
+      sd_scripts_dir: $('trn-sd-dir').value.trim(),
+      musubi_dir: $('trn-musubi-dir').value.trim(),
+      ai_toolkit_dir: $('trn-atk-dir').value.trim(),
+      python_path: $('trn-py').value.trim()
+    });
+    toast('Trainer paths saved');
+    loadTrainer();
+  }catch(e){ toast(e.message); }
+};
+$('btn-trn-start').onclick = async () => {
+  try{
+    await rpc('ai.trainer_start', {
+      name: $('trn-name').value.trim() || 'lora-job',
+      backend: $('trn-backend').value,
+      base_model: $('trn-base').value.trim(),
+      dataset_dir: $('trn-ds').value.trim(),
+      epochs: Number($('trn-epochs').value) || 10,
+      network_dim: Number($('trn-dim').value) || 16
+    });
+    toast('Training job started');
+    loadTrainer();
+  }catch(e){ toast('Start failed: ' + e.message); }
+};
+
 loadMeta();
 pollDownloads();
 setInterval(pollDownloads, 2500);
-const initial = ['local','images','sorter','civitai','comfy'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'local';
+const initial = ['local','images','sorter','civitai','comfy','workflows','trainer'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'local';
 switchView(initial);
 </script>
 </body>

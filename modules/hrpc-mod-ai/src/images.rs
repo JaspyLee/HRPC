@@ -726,6 +726,29 @@ pub fn delete_image(images_dir: &str, rel_path: &str) -> Result<Vec<String>, Str
     Ok(removed)
 }
 
+pub fn batch_delete_images(images_dir: &str, rel_paths: &[String]) -> Value {
+    let mut deleted = 0usize;
+    let mut failed = 0usize;
+    let mut errors = Vec::new();
+    for rel in rel_paths.iter().take(2000) {
+        match delete_image(images_dir, rel) {
+            Ok(_) => deleted += 1,
+            Err(e) => {
+                failed += 1;
+                if errors.len() < 20 {
+                    errors.push(format!("{rel}: {e}"));
+                }
+            }
+        }
+    }
+    json!({
+        "ok": failed == 0,
+        "deleted": deleted,
+        "failed": failed,
+        "errors": errors,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,6 +837,13 @@ mod tests {
         assert_eq!(hero.model_id, Some(778899));
         assert_eq!(hero.local_rel_path.as_deref(), Some("Lora/Flux/HeroStyle.safetensors"));
         assert!((hero.strength.unwrap() - 0.85).abs() < 0.01);
+
+        let batch = batch_delete_images(
+            &base.join("Images").to_string_lossy(),
+            &["rog-flow/test_gen.png".into(), "../bad.png".into()],
+        );
+        assert_eq!(batch["deleted"], 1);
+        assert_eq!(batch["failed"], 1);
 
         drop(_cfg_guard);
         let _ = fs::remove_dir_all(&base);

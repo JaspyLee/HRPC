@@ -74,6 +74,26 @@ pub struct ControlPanel {
     preset_idx: usize,
     synced_power_cfg: bool,
     show_oem_uptodate: bool,
+    show_pbo_custom: bool,
+    pbo_ppt_w: f32,
+    pbo_tdc_a: f32,
+    pbo_edc_a: f32,
+    pbo_boost_mhz: f32,
+    pbo_temp_c: f32,
+    show_fan_editor: bool,
+    fan_curve_idx: usize,
+    fan_temps: [u8; 8],
+    fan_duties: [u8; 8],
+    fan_synced_key: String,
+    show_ops_logs: bool,
+    turbo_full_const: bool,
+    smu_unlock_tdp: bool,
+    epp_idx: usize,
+    ac_mode_idx: usize,
+    bat_mode_idx: usize,
+    mcu_powersave: bool,
+    boot_sound_tog: bool,
+    panel_od_tog: bool,
 }
 
 impl ControlPanel {
@@ -153,7 +173,7 @@ impl ControlPanel {
                 }
             }
 
-            if ctx.snap.has_capability("amd_smu") {
+            if ctx.snap.has_capability("amd_smu") || ctx.snap.has_capability("pbo_limits") {
                 ui.label(&format!("All-Core Curve Optimizer: {:.0}", self.co_all));
                 if ui
                     .add(
@@ -169,6 +189,85 @@ impl ControlPanel {
                         Some(format!("Curve Optimizer -> {:.0}", self.co_all)),
                         true,
                     );
+                }
+
+                ui.horizontal_wrap(|ui| {
+                    ui.caption("PBO Eco:");
+                    for (ppt, tdc, edc, lbl) in [
+                        (65u32, 60u32, 90u32, "65W Eco"),
+                        (88, 75, 110, "88W"),
+                        (120, 95, 140, "120W"),
+                        (162, 120, 180, "162W Stock"),
+                    ] {
+                        if ui.button(lbl).clicked() {
+                            self.pbo_ppt_w = ppt as f32;
+                            self.pbo_tdc_a = tdc as f32;
+                            self.pbo_edc_a = edc as f32;
+                            ctx.client.call_rpc(
+                                "tuning.set_pbo",
+                                json!({ "ppt_w": ppt, "tdc_a": tdc, "edc_a": edc }),
+                                Some(format!("PBO -> {lbl}")),
+                                true,
+                            );
+                        }
+                    }
+                    if ui.button("Custom PBO").clicked() {
+                        self.show_pbo_custom = !self.show_pbo_custom;
+                    }
+                    if ui.button("Reset OC").clicked() {
+                        ctx.client.call_rpc(
+                            "tuning.reset_oc",
+                            json!({}),
+                            Some("Reset OC requested".into()),
+                            true,
+                        );
+                    }
+                    if ui.button("Re-probe SMU").clicked() {
+                        ctx.client.call_rpc(
+                            "tuning.retry_backends",
+                            json!({}),
+                            Some("Re-probed SMU & WMI".into()),
+                            true,
+                        );
+                    }
+                });
+
+                if self.show_pbo_custom {
+                    if self.pbo_ppt_w < 30.0 {
+                        self.pbo_ppt_w = 120.0;
+                    }
+                    if self.pbo_tdc_a < 20.0 {
+                        self.pbo_tdc_a = 95.0;
+                    }
+                    if self.pbo_edc_a < 30.0 {
+                        self.pbo_edc_a = 140.0;
+                    }
+                    if self.pbo_temp_c < 65.0 {
+                        self.pbo_temp_c = 89.0;
+                    }
+                    ui.caption(&format!(
+                        "PPT {:.0}W  •  TDC {:.0}A  •  EDC {:.0}A  •  Boost +{:.0}MHz  •  TjMax {:.0}°C",
+                        self.pbo_ppt_w, self.pbo_tdc_a, self.pbo_edc_a, self.pbo_boost_mhz, self.pbo_temp_c
+                    ));
+                    ui.add(Slider::new(&mut self.pbo_ppt_w, 30.0..=250.0).step(5.0).width(slider_w));
+                    ui.add(Slider::new(&mut self.pbo_tdc_a, 20.0..=200.0).step(5.0).width(slider_w));
+                    ui.add(Slider::new(&mut self.pbo_edc_a, 30.0..=250.0).step(5.0).width(slider_w));
+                    ui.add(Slider::new(&mut self.pbo_boost_mhz, 0.0..=200.0).step(25.0).width(slider_w));
+                    ui.add(Slider::new(&mut self.pbo_temp_c, 65.0..=95.0).step(1.0).width(slider_w));
+                    if ui.prominent_button("Apply Custom PBO").clicked() {
+                        ctx.client.call_rpc(
+                            "tuning.set_pbo",
+                            json!({
+                                "ppt_w": self.pbo_ppt_w.round() as u32,
+                                "tdc_a": self.pbo_tdc_a.round() as u32,
+                                "edc_a": self.pbo_edc_a.round() as u32,
+                                "boost_mhz": self.pbo_boost_mhz.round() as u32,
+                                "temp_limit_c": self.pbo_temp_c.round() as u32,
+                            }),
+                            Some("Custom PBO applied".into()),
+                            true,
+                        );
+                    }
                 }
             }
 
@@ -318,6 +417,75 @@ impl ControlPanel {
                         true,
                     );
                 }
+
+                // Ally X full SPL/sPPT/fPPT + Turbo/SMU + EPP + Firmware toggles
+                let sppt_w = tuning.and_then(|t| t.get("ppt_sppt_w").and_then(|v| v.as_f64())).unwrap_or(self.tdp_spl_w as f64 + 5.0);
+                let fppt_w = tuning.and_then(|t| t.get("ppt_fppt_w").and_then(|v| v.as_f64())).unwrap_or(self.tdp_spl_w as f64 + 10.0);
+                ui.caption(&format!("sPPT: {sppt_w:.0}W  •  fPPT: {fppt_w:.0}W"));
+                ui.horizontal_wrap(|ui| {
+                    if ui
+                        .toggle(&mut self.turbo_full_const, "Turbo Full TDP")
+                        .changed()
+                        || ui
+                            .toggle(&mut self.smu_unlock_tdp, "SMU TDP Unlock")
+                            .changed()
+                    {
+                        ctx.client.call_rpc(
+                            "tuning.set_turbo_options",
+                            json!({
+                                "turbo_full_constant": self.turbo_full_const,
+                                "smu_unlock_tdp": self.smu_unlock_tdp,
+                            }),
+                            Some("Turbo/SMU options updated".into()),
+                            true,
+                        );
+                    }
+                });
+                if let Some(epp_arr) = tuning
+                    .and_then(|t| t.get("epp_choices").and_then(|v| v.as_array()))
+                    && !epp_arr.is_empty()
+                {
+                    let epps: Vec<&str> = epp_arr.iter().filter_map(|x| x.as_str()).collect();
+                    let cur_epp = tuning.and_then(|t| t.get("epp").and_then(|v| v.as_str())).unwrap_or("");
+                    if let Some(pos) = epps.iter().position(|e| *e == cur_epp) {
+                        self.epp_idx = pos;
+                    }
+                    if self.epp_idx >= epps.len() {
+                        self.epp_idx = 0;
+                    }
+                    ui.horizontal_wrap(|ui| {
+                        ui.caption("EPP:");
+                        if ComboBox::new(&mut self.epp_idx, &epps).width(170.0).show(ui) {
+                            let chosen = epps[self.epp_idx];
+                            ctx.client.call_rpc(
+                                "tuning.set_epp",
+                                json!({ "epp": chosen }),
+                                Some(format!("EPP -> {chosen}")),
+                                true,
+                            );
+                        }
+                    });
+                }
+                if tuning.and_then(|t| t.get("mcu_powersave")).is_some() {
+                    let mut fw_changed = false;
+                    ui.horizontal_wrap(|ui| {
+                        fw_changed |= ui.toggle(&mut self.mcu_powersave, "MCU Powersave").changed();
+                        fw_changed |= ui.toggle(&mut self.boot_sound_tog, "Boot Sound").changed();
+                        fw_changed |= ui.toggle(&mut self.panel_od_tog, "Panel OD").changed();
+                    });
+                    if fw_changed {
+                        ctx.client.call_rpc(
+                            "tuning.set_firmware_options",
+                            json!({
+                                "mcu_powersave": self.mcu_powersave,
+                                "boot_sound": self.boot_sound_tog,
+                                "panel_overdrive": self.panel_od_tog,
+                            }),
+                            Some("Firmware toggles updated".into()),
+                            true,
+                        );
+                    }
+                }
             }
 
             if ctx.snap.has_capability("cpu_boost")
@@ -331,20 +499,45 @@ impl ControlPanel {
                 );
             }
 
-            if ctx.snap.has_capability("auto_power_switch")
-                && ui
+            if ctx.snap.has_capability("auto_power_switch") {
+                if ui
                     .toggle(&mut self.auto_power_switch, "Auto AC / Battery Profile")
                     .changed()
-            {
-                ctx.client.call_rpc(
-                    "tuning.set_auto_power_switch",
-                    json!({ "enabled": self.auto_power_switch }),
-                    Some(format!(
-                        "Auto Power Switch -> {}",
-                        if self.auto_power_switch { "On" } else { "Off" }
-                    )),
-                    true,
-                );
+                {
+                    ctx.client.call_rpc(
+                        "tuning.set_auto_power_switch",
+                        json!({ "enabled": self.auto_power_switch }),
+                        Some(format!(
+                            "Auto Power Switch -> {}",
+                            if self.auto_power_switch { "On" } else { "Off" }
+                        )),
+                        true,
+                    );
+                }
+                if self.auto_power_switch {
+                    let modes = ["silent", "balanced", "performance"];
+                    let mode_lbls = ["Silent", "Balanced", "Turbo"];
+                    ui.horizontal_wrap(|ui| {
+                        ui.caption("AC:");
+                        if ComboBox::new(&mut self.ac_mode_idx, &mode_lbls).width(105.0).show(ui) {
+                            ctx.client.call_rpc(
+                                "tuning.set_auto_power_switch",
+                                json!({ "ac_mode": modes[self.ac_mode_idx] }),
+                                Some(format!("AC profile -> {}", mode_lbls[self.ac_mode_idx])),
+                                true,
+                            );
+                        }
+                        ui.caption("Bat:");
+                        if ComboBox::new(&mut self.bat_mode_idx, &mode_lbls).width(105.0).show(ui) {
+                            ctx.client.call_rpc(
+                                "tuning.set_auto_power_switch",
+                                json!({ "battery_mode": modes[self.bat_mode_idx] }),
+                                Some(format!("Battery profile -> {}", mode_lbls[self.bat_mode_idx])),
+                                true,
+                            );
+                        }
+                    });
+                }
             }
 
             if ctx.snap.has_capability("fan_curves")
@@ -526,6 +719,16 @@ impl ControlPanel {
                 if !smu_info.is_empty() {
                     ui.caption(smu_info);
                 }
+                if let Some(pm) = tuning.and_then(|v| v.get("pm_table")).filter(|v| !v.is_null()) {
+                    let stapm = pm.get("stapm_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let fast = pm.get("fast_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let slow = pm.get("slow_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let sock = pm.get("socket_power_w").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let tctl = pm.get("tctl_temp_c").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    ui.caption(&format!(
+                        "PM Table: Socket {sock:.1}W  •  STAPM {stapm:.0}W / Slow {slow:.0}W / Fast {fast:.0}W  •  Tctl {tctl:.1}°C"
+                    ));
+                }
                 ui.toggle(&mut self.apu_smu_apply, "Apply SMU tuning with profile");
                 ui.label(&format!("CPU Undervolt: {:.0}", self.apu_co_cpu));
                 ui.add(
@@ -568,6 +771,124 @@ impl ControlPanel {
                         );
                     }
                 });
+            }
+
+            if ctx.snap.has_capability("fan_curves") {
+                ui.separator();
+                ui.horizontal_wrap(|ui| {
+                    if ui
+                        .button(if self.show_fan_editor {
+                            "Hide 8-Pt Fan Curve"
+                        } else {
+                            "8-Pt Fan Curve Editor"
+                        })
+                        .clicked()
+                    {
+                        self.show_fan_editor = !self.show_fan_editor;
+                    }
+                });
+                if self.show_fan_editor {
+                    let is_ally = ctx.snap.has_capability("tdp_ppt");
+                    let is_z13 = ctx.snap.has_capability("apu_tdp");
+                    let fan_opts: &[(&str, &str)] = if is_ally || is_z13 {
+                        &[("cpu", "CPU Fan"), ("gpu", "GPU Fan")]
+                    } else {
+                        &[("cpu", "CPU Fan"), ("chassis", "Chassis Fan"), ("aio", "AIO Pump")]
+                    };
+                    if self.fan_curve_idx >= fan_opts.len() {
+                        self.fan_curve_idx = 0;
+                    }
+                    let (fan_key, _) = fan_opts[self.fan_curve_idx];
+                    if self.fan_synced_key != fan_key {
+                        if let Some(cv) = tuning
+                            .and_then(|t| t.pointer(&format!("/fan_curves/{fan_key}")))
+                            .or_else(|| tuning.and_then(|t| t.pointer(&format!("/profile/{fan_key}_fan"))))
+                            && let (Some(ts), Some(ds)) = (
+                                cv.get("temps").and_then(|v| v.as_array()),
+                                cv.get("speeds").or_else(|| cv.get("duties")).and_then(|v| v.as_array()),
+                            )
+                        {
+                            for i in 0..8 {
+                                self.fan_temps[i] = ts.get(i).and_then(|x| x.as_u64()).unwrap_or(30 + i as u64 * 7) as u8;
+                                self.fan_duties[i] = ds.get(i).and_then(|x| x.as_u64()).unwrap_or(20 + i as u64 * 10) as u8;
+                            }
+                        } else {
+                            self.fan_temps = [30, 40, 50, 60, 68, 75, 82, 90];
+                            self.fan_duties = [20, 28, 38, 50, 65, 80, 92, 100];
+                        }
+                        self.fan_synced_key = fan_key.to_string();
+                    }
+                    ui.horizontal_wrap(|ui| {
+                        for (idx, (_, lbl)) in fan_opts.iter().enumerate() {
+                            let btn = if self.fan_curve_idx == idx {
+                                ui.prominent_button(lbl)
+                            } else {
+                                ui.button(lbl)
+                            };
+                            if btn.clicked() {
+                                self.fan_curve_idx = idx;
+                                self.fan_synced_key.clear();
+                            }
+                        }
+                    });
+                    ui.horizontal_wrap(|ui| {
+                        for (lbl, duties) in [
+                            ("Quiet", [15u8, 20, 28, 36, 48, 62, 78, 95]),
+                            ("Balanced", [20u8, 28, 38, 50, 64, 78, 90, 100]),
+                            ("Aggressive", [30u8, 40, 52, 66, 78, 88, 96, 100]),
+                        ] {
+                            if ui.button(lbl).clicked() {
+                                self.fan_duties = duties;
+                            }
+                        }
+                        if ui.button("-5%").clicked() {
+                            for d in &mut self.fan_duties {
+                                *d = d.saturating_sub(5);
+                            }
+                        }
+                        if ui.button("+5%").clicked() {
+                            for d in &mut self.fan_duties {
+                                *d = (*d + 5).min(100);
+                            }
+                        }
+                    });
+                    let pts: String = (0..8)
+                        .map(|i| format!("{}°:{}%", self.fan_temps[i], self.fan_duties[i]))
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    ui.caption(&pts);
+                    ui.horizontal_wrap(|ui| {
+                        if ui.prominent_button("Apply Fan Curve").clicked() {
+                            let payload = if is_ally {
+                                json!({
+                                    "fan": if fan_key == "gpu" { 2 } else { 1 },
+                                    "curve": { "temps": self.fan_temps, "duties": self.fan_duties },
+                                    "enable": true,
+                                })
+                            } else {
+                                json!({
+                                    "fan": fan_key,
+                                    "curve": { "temps": self.fan_temps, "speeds": self.fan_duties },
+                                    "apply": true,
+                                })
+                            };
+                            ctx.client.call_rpc(
+                                "tuning.set_fan_curve",
+                                payload,
+                                Some(format!("Applied {fan_key} 8-pt fan curve")),
+                                true,
+                            );
+                        }
+                        if ui.button("Restore Factory").clicked() {
+                            ctx.client.call_rpc(
+                                "tuning.restore_fans",
+                                json!({}),
+                                Some("Factory fan curves restored".into()),
+                                true,
+                            );
+                        }
+                    });
+                }
             }
 
             if ctx.snap.has_capability("fan_pwm_experimental") {
@@ -807,28 +1128,62 @@ impl ControlPanel {
                 self.vram_idx = 0;
             }
             ui.separator();
+                ui.horizontal_wrap(|ui| {
+                    ui.caption("Unified VRAM:");
+                    ComboBox::new(&mut self.vram_idx, &label_refs)
+                        .width(120.0)
+                        .show(ui);
+                    if ui.button("Apply (Reboot)").clicked()
+                        && let Some(raw_val) = opts
+                            .get(self.vram_idx)
+                            .and_then(|o| o.get(0).and_then(|v| v.as_u64()))
+                    {
+                        ctx.client.call_rpc(
+                            "tuning.set_vram",
+                            json!({ "raw_value": raw_val }),
+                            Some("VRAM allocation queued (reboot required)".into()),
+                            true,
+                        );
+                    }
+                });
+            }
+
+        if let Some(m_bat) = tuning.and_then(|t| t.get("mode_on_battery").and_then(|v| v.as_str())) {
+            let modes = ["silent", "balanced", "turbo"];
+            let lbls = ["Silent", "Balanced", "Turbo"];
+            let mut sep_usbc = tuning
+                .and_then(|t| t.get("separate_usbc_profile").and_then(|v| v.as_bool()))
+                .unwrap_or(false);
+            let m_usbc = tuning.and_then(|t| t.get("mode_on_usbc").and_then(|v| v.as_str())).unwrap_or("balanced");
+            let m_bar = tuning.and_then(|t| t.get("mode_on_barrel").and_then(|v| v.as_str())).unwrap_or("turbo");
+            let mut i_bat = modes.iter().position(|m| m.eq_ignore_ascii_case(m_bat)).unwrap_or(0);
+            let mut i_usbc = modes.iter().position(|m| m.eq_ignore_ascii_case(m_usbc)).unwrap_or(1);
+            let mut i_bar = modes.iter().position(|m| m.eq_ignore_ascii_case(m_bar)).unwrap_or(2);
+            ui.separator();
+            ui.caption("Auto Power-Source Profiles:");
             ui.horizontal_wrap(|ui| {
-                ui.caption("Unified VRAM:");
-                ComboBox::new(&mut self.vram_idx, &label_refs)
-                    .width(120.0)
-                    .show(ui);
-                if ui.button("Apply (Reboot)").clicked()
-                    && let Some(raw_val) = opts
-                        .get(self.vram_idx)
-                        .and_then(|o| o.get(0).and_then(|v| v.as_u64()))
-                {
-                    ctx.client.call_rpc(
-                        "tuning.set_vram",
-                        json!({ "raw_value": raw_val }),
-                        Some("VRAM allocation queued (reboot required)".into()),
-                        true,
-                    );
+                ui.caption("Bat:");
+                if ComboBox::new(&mut i_bat, &lbls).width(95.0).show(ui) {
+                    ctx.client.call_rpc("tuning.set_power_auto_profiles", json!({ "mode_on_battery": modes[i_bat] }), Some("Battery auto profile saved".into()), true);
+                }
+                ui.caption("Barrel:");
+                if ComboBox::new(&mut i_bar, &lbls).width(95.0).show(ui) {
+                    ctx.client.call_rpc("tuning.set_power_auto_profiles", json!({ "mode_on_barrel": modes[i_bar] }), Some("Barrel auto profile saved".into()), true);
+                }
+                if ui.toggle(&mut sep_usbc, "Separate USB-C").changed() {
+                    ctx.client.call_rpc("tuning.set_power_auto_profiles", json!({ "separate_usbc_profile": sep_usbc }), Some("USB-C auto profile toggled".into()), true);
+                }
+                if sep_usbc {
+                    ui.caption("USB-C:");
+                    if ComboBox::new(&mut i_usbc, &lbls).width(95.0).show(ui) {
+                        ctx.client.call_rpc("tuning.set_power_auto_profiles", json!({ "mode_on_usbc": modes[i_usbc] }), Some("USB-C auto profile saved".into()), true);
+                    }
                 }
             });
         }
     }
 
-    fn render_ops_tile(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+    fn render_ops_tile(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         let ops = ctx.snap.rpc("ops.status");
         let svcs = ctx.snap.rpc("ops.services");
         let upd = ctx.snap.rpc("ops.updates");
@@ -910,7 +1265,47 @@ impl ControlPanel {
                     );
                 }
             }
+            if ctx.snap.has_capability("power_suspend") && ui.button("Suspend System").clicked() {
+                ctx.client.call_rpc(
+                    "ops.suspend",
+                    json!({}),
+                    Some("Suspending system…".into()),
+                    false,
+                );
+            }
+            if ctx.snap.has_capability("logs")
+                && ui
+                    .button(if self.show_ops_logs {
+                        "Hide Logs"
+                    } else {
+                        "Live Logs"
+                    })
+                    .clicked()
+            {
+                self.show_ops_logs = !self.show_ops_logs;
+                if self.show_ops_logs {
+                    ctx.client.call_rpc("ops.logs", json!({}), None, false);
+                }
+            }
         });
+        if let Some(baz) = ops.and_then(|v| v.get("bazzite")).filter(|v| !v.is_null()) {
+            let sess = baz.get("session_label").and_then(|x| x.as_str()).unwrap_or("Linux");
+            let ver = baz.get("ostree_version").and_then(|x| x.as_str()).unwrap_or("—");
+            ui.caption(&format!("Session: {sess}  •  Image: {ver}"));
+        }
+        if self.show_ops_logs
+            && let Some(lines) = ctx
+                .snap
+                .rpc("ops.logs")
+                .and_then(|v| v.get("lines").and_then(|x| x.as_array()))
+        {
+            ui.separator();
+            for line in lines.iter().rev().take(12).rev() {
+                if let Some(s) = line.as_str() {
+                    ui.caption(s);
+                }
+            }
+        }
     }
 
     fn render_oem_updates_tile(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
@@ -1255,6 +1650,26 @@ impl GlassPanel for ControlPanel {
                 .get("gpu_clock_mhz")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(1800.0) as f32;
+            self.turbo_full_const = t
+                .get("turbo_full_constant")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            self.smu_unlock_tdp = t
+                .get("smu_unlock_tdp")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            self.mcu_powersave = t
+                .get("mcu_powersave")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            self.boot_sound_tog = t
+                .get("boot_sound")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            self.panel_od_tog = t
+                .get("panel_overdrive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             self.synced_limits = true;
         }
 
@@ -1346,7 +1761,9 @@ impl GlassPanel for ControlPanel {
             && ctx.snap.module_enabled("ops")
             && (ctx.snap.has_capability("keep_awake")
                 || ctx.snap.has_capability("os_services")
-                || ctx.snap.has_capability("driver_updates"))
+                || ctx.snap.has_capability("driver_updates")
+                || ctx.snap.has_capability("power_suspend")
+                || ctx.snap.has_capability("bazzite_system"))
         {
             specs.push(TileSpec {
                 id: "ops",

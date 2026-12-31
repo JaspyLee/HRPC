@@ -144,8 +144,10 @@ pub fn fetch_verified_release_manifest(
     if pubkey_hex.trim().is_empty() {
         return Err("release_public_key_hex is not configured".to_string());
     }
+    let resolved_url = resolve_github_latest_manifest_url(manifest_url, client)
+        .unwrap_or_else(|| manifest_url.to_string());
     let manifest_bytes = client
-        .get(manifest_url)
+        .get(&resolved_url)
         .send()
         .map_err(|e| format!("fetch manifest failed: {e}"))?
         .error_for_status()
@@ -153,7 +155,7 @@ pub fn fetch_verified_release_manifest(
         .bytes()
         .map_err(|e| format!("read manifest body failed: {e}"))?;
 
-    let sig_url = format!("{manifest_url}.sig");
+    let sig_url = format!("{resolved_url}.sig");
     let sig_text = client
         .get(&sig_url)
         .send()
@@ -164,6 +166,32 @@ pub fn fetch_verified_release_manifest(
         .map_err(|e| format!("read signature body failed: {e}"))?;
 
     verify_manifest_signature(&manifest_bytes, &sig_text, pubkey_hex)
+}
+
+fn resolve_github_latest_manifest_url(
+    manifest_url: &str,
+    client: &reqwest::blocking::Client,
+) -> Option<String> {
+    let prefix = "https://github.com/";
+    let marker = "/releases/latest/download/";
+    let rest = manifest_url.strip_prefix(prefix)?;
+    let (repo_path, file_name) = rest.split_once(marker)?;
+    let api_url = format!("https://api.github.com/repos/{repo_path}/releases/latest");
+    let resp = client
+        .get(&api_url)
+        .header("User-Agent", "hrpc-updater/0.1")
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().ok()?;
+    let tag = body.get("tag_name").and_then(|v| v.as_str())?.trim();
+    if tag.is_empty() {
+        return None;
+    }
+    Some(format!("{prefix}{repo_path}/releases/download/{tag}/{file_name}"))
 }
 
 pub fn stage_from_signed_release(

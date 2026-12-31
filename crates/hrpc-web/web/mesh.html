@@ -188,6 +188,7 @@ tr:hover{background:rgba(255,255,255,.04)}
       </select>
       <label class="chk" style="font-size:11.5px"><input type="checkbox" id="auto-poll" checked onchange="toggleAuto()" />Auto 5s</label>
       <a class="btn sm" href="/m">Lite /m</a>
+      <a class="btn sm" href="/m/ai">Mesh AI</a>
       <a class="btn sm" href="/setup">Setup</a>
       <a class="btn sm" href="/">Dashboard</a>
       <button class="btn sm" onclick="exportJson()">Export</button>
@@ -214,6 +215,18 @@ tr:hover{background:rgba(255,255,255,.04)}
     <h3>
       RF Polar Radar &amp; Coverage Scope
       <span class="row">
+        <label class="chk"><input type="checkbox" id="radar-map-on" checked onchange="renderRadar()" />Map Underlay</label>
+        <label class="chk"><input type="checkbox" id="radar-tiles-on" checked onchange="renderRadar()" />Live Tiles</label>
+        <select id="radar-scale" style="width:auto;padding:3px 7px;font-size:11px" onchange="renderRadar()">
+          <option value="linear" selected>Linear (Map)</option>
+          <option value="log">Log</option>
+        </select>
+        <select id="radar-range" style="width:auto;padding:3px 7px;font-size:11px" onchange="renderRadar()">
+          <option value="5">5 km</option>
+          <option value="15">15 km</option>
+          <option value="30" selected>30 km</option>
+          <option value="60">60 km</option>
+        </select>
         <span class="badge ok">0-hop</span>
         <span class="badge violet">1-hop</span>
         <span class="badge warn">2+ hops</span>
@@ -247,6 +260,28 @@ tr:hover{background:rgba(255,255,255,.04)}
         <div id="advisory-area" class="col"></div>
       </div>
     </div>
+  </section>
+
+  <!-- TACTICAL GEO-MAP PANE -->
+  <section class="glass card span-2" id="card-geomap">
+    <h3>
+      Tactical Geo-Map (GPS + RF Best-Guess Positions)
+      <span class="row">
+        <button class="btn sm" onclick="geoZoom(1.35)">+</button>
+        <button class="btn sm" onclick="geoZoom(1/1.35)">−</button>
+        <button class="btn sm" onclick="geoFitNodes()">Fit Nodes</button>
+        <button class="btn sm" onclick="geoCenterHome()">Home</button>
+        <label class="chk"><input type="checkbox" id="geo-tiles-on" checked onchange="renderGeoMap()" />Dark Tiles</label>
+        <label class="chk"><input type="checkbox" id="geo-rf-est" checked onchange="renderGeoMap()" />RF Est. Rings</label>
+        <label class="chk"><input type="checkbox" id="geo-links-on" checked onchange="renderGeoMap()" />Links</label>
+        <span class="badge info" id="geo-meta-lbl">z11</span>
+      </span>
+    </h3>
+    <div style="position:relative;width:100%;height:440px;border-radius:14px;overflow:hidden;border:1px solid rgba(56,189,248,.22);background:#050914">
+      <canvas id="geomap-canvas" style="width:100%;height:100%;display:block;cursor:grab"></canvas>
+      <div id="geomap-tip" style="position:absolute;pointer-events:none;display:none;padding:6px 9px;border-radius:9px;background:rgba(5,9,20,.92);border:1px solid rgba(125,211,252,.45);font-size:11.5px;line-height:1.35;max-width:250px;z-index:10"></div>
+    </div>
+    <div class="sub" style="font-size:11px">Solid glowing pins = confirmed GPS coordinates. Dashed hollow rings (~est) = RF path-loss distance estimate for GPS-less nodes. Drag to pan, scroll to zoom, click any pin to inspect.</div>
   </section>
 
   <div class="grid">
@@ -561,7 +596,7 @@ function saveHomePin() {
   localStorage.setItem('hrpc_mesh_lat', String(lat));
   localStorage.setItem('hrpc_mesh_lon', String(lon));
   toast('Home pin saved locally', 'ok');
-  renderRadar(); renderNodes();
+  renderRadar(); renderGeoMap(); renderNodes();
 }
 function useBrowserGps() {
   if (!navigator.geolocation) return toast('Geolocation unavailable', 'err');
@@ -575,7 +610,7 @@ function autoCentroid() {
   localStorage.removeItem('hrpc_mesh_lat'); localStorage.removeItem('hrpc_mesh_lon');
   state.homeLat = NaN; state.homeLon = NaN;
   $('home-lat').value = ''; $('home-lon').value = '';
-  renderRadar(); renderNodes();
+  renderRadar(); renderGeoMap(); renderNodes();
 }
 
 async function refreshAll() {
@@ -622,6 +657,7 @@ async function refreshAll() {
   renderHeader();
   renderKpis();
   renderRadar();
+  renderGeoMap();
   renderInspector();
   renderEnv();
   renderChat();
@@ -686,23 +722,112 @@ function renderKpis() {
   $('k-util-s').textContent = `Air TX ${st?.air_util_tx_pct != null ? st.air_util_tx_pct.toFixed(2) : '—'}% · cap ${cap}%`;
 }
 
+const PNW_SHORELINES = [
+  [[47.62,-122.36],[47.66,-122.41],[47.76,-122.39],[47.90,-122.30],[47.98,-122.22],[48.10,-122.20]],
+  [[47.60,-122.34],[47.57,-122.41],[47.52,-122.39],[47.34,-122.32],[47.26,-122.44],[47.22,-122.52]],
+  [[47.68,-122.50],[47.61,-122.51],[47.58,-122.56],[47.64,-122.58],[47.68,-122.50]],
+  [[48.14,-122.65],[48.03,-122.60],[47.94,-122.42],[47.90,-122.38],[48.00,-122.50],[48.14,-122.65]],
+  [[48.10,-122.78],[47.85,-122.68],[47.65,-122.64],[47.55,-122.64],[47.42,-122.54],[47.30,-122.60]],
+];
+
+function mercX(lon) { return (lon + 180) / 360; }
+function mercY(lat) {
+  const s = Math.sin(Math.max(-85, Math.min(85, lat)) * Math.PI / 180);
+  return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI);
+}
+function unmercLon(x) { return x * 360 - 180; }
+function unmercLat(y) {
+  const n = Math.PI - 2 * Math.PI * y;
+  return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+}
+function estimateRfKm(n) {
+  if (n.rssi != null) {
+    const loss = Math.max(40, Math.min(130, -n.rssi));
+    return Math.max(0.5, Math.min(28, 0.4 * Math.pow(10, (loss - 72) / 26)));
+  }
+  const h = n.hops_away ?? 1;
+  return h === 0 ? 1.8 : (h === 1 ? 6.5 : 14.0);
+}
+function nodeHashAngle(n) {
+  const s = String(n.id_hex || n.num || '0');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return ((h >>> 0) % 360) * Math.PI / 180;
+}
+
 function renderRadar() {
   const svg = $('radar-svg');
   const cx = 210, cy = 210, Rmax = 175;
-  const rings = [{km:1,r:44},{km:3,r:86},{km:10,r:128},{km:30,r:168}];
+  const mapOn = $('radar-map-on')?.checked ?? true;
+  const tilesOn = $('radar-tiles-on')?.checked ?? true;
+  const rangeKm = Number($('radar-range')?.value || 30);
+  const scaleMode = mapOn ? ($('radar-scale')?.value || 'linear') : 'log';
+  const rings = rangeKm <= 5 ? [1,2,3.5,5] : rangeKm <= 15 ? [2,5,10,15] : rangeKm <= 30 ? [5,10,20,30] : [10,20,40,60];
   const distToR = km => {
-    if (km <= 0.1) return 8;
+    if (km <= 0.05) return 6;
+    if (scaleMode === 'linear') return Math.min(Rmax, (km / rangeKm) * Rmax);
     const lg = Math.log10(km + 0.5);
-    const maxLg = Math.log10(45 + 0.5);
-    return Math.min(Rmax, Math.max(16, (lg / maxLg) * Rmax));
+    const maxLg = Math.log10(rangeKm + 15.5);
+    return Math.min(Rmax, Math.max(14, (lg / maxLg) * Rmax));
   };
-  let out = `<defs><linearGradient id="swp" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="rgba(56,189,248,0)"/><stop offset="100%" stop-color="rgba(56,189,248,.22)"/></linearGradient></defs>`;
+  let out = `<defs><linearGradient id="swp" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="rgba(56,189,248,0)"/><stop offset="100%" stop-color="rgba(56,189,248,.22)"/></linearGradient><clipPath id="radar-clip"><circle cx="${cx}" cy="${cy}" r="${Rmax}"/></clipPath></defs>`;
+
+  const c = getCenter();
+  if (mapOn && c) {
+    out += `<g clip-path="url(#radar-clip)">`;
+    const metersPerPx = (rangeKm * 1000) / Rmax;
+    const zFloat = Math.log2((156543.03392 * Math.cos(c.lat * Math.PI / 180)) / metersPerPx);
+    const z = Math.max(5, Math.min(16, Math.round(zFloat)));
+    const worldPx = 256 * Math.pow(2, z);
+    const cxPx = mercX(c.lon) * worldPx, cyPx = mercY(c.lat) * worldPx;
+    const scalePx = (Rmax * metersPerPx) / (156543.03392 * Math.cos(c.lat * Math.PI / 180) / Math.pow(2, z) * Rmax);
+    const tileSz = 256 / (worldPx / (Rmax * (156543.03392 * Math.cos(c.lat * Math.PI / 180)) / (rangeKm * 1000) * Math.pow(2, z) * 256 / worldPx));
+    const pxPerM = Rmax / (rangeKm * 1000);
+    const mPerWorldPx = 156543.03392 * Math.cos(c.lat * Math.PI / 180);
+    const tileDraw = 256 * (mPerWorldPx / Math.pow(2, z)) * pxPerM;
+    const tx0 = Math.floor(cxPx / 256), ty0 = Math.floor(cyPx / 256);
+    if (tilesOn) {
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -2; dy <= 2; dy++) {
+          const tx = ((tx0 + dx) % Math.pow(2, z) + Math.pow(2, z)) % Math.pow(2, z);
+          const ty = ty0 + dy;
+          if (ty < 0 || ty >= Math.pow(2, z)) continue;
+          const px = cx + (tx * 256 - cxPx) * (tileDraw / 256);
+          const py = cy + (ty * 256 - cyPx) * (tileDraw / 256);
+          out += `<image href="https://basemaps.cartocdn.com/dark_all/${z}/${tx}/${ty}.png" x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${tileDraw.toFixed(1)}" height="${tileDraw.toFixed(1)}" opacity="0.52" onerror="this.style.display='none'"/>`;
+        }
+      }
+    }
+    // Always-available offline vector graticule + PNW shoreline fallback
+    for (let g = -2; g <= 2; g++) {
+      const glat = Math.round(c.lat * 10) / 10 + g * 0.1;
+      const glon = Math.round(c.lon * 10) / 10 + g * 0.1;
+      const gy = cy + (mercY(glat) - mercY(c.lat)) * (40075016 * Math.cos(c.lat * Math.PI / 180) * pxPerM);
+      const gx = cx + (mercX(glon) - mercX(c.lon)) * (40075016 * Math.cos(c.lat * Math.PI / 180) * pxPerM);
+      out += `<line x1="${cx-Rmax}" y1="${gy.toFixed(1)}" x2="${cx+Rmax}" y2="${gy.toFixed(1)}" stroke="rgba(56,189,248,.10)" stroke-width="0.7"/>`;
+      out += `<line x1="${gx.toFixed(1)}" y1="${cy-Rmax}" x2="${gx.toFixed(1)}" y2="${cy+Rmax}" stroke="rgba(56,189,248,.10)" stroke-width="0.7"/>`;
+    }
+    if (c.lat > 46 && c.lat < 49 && c.lon > -124 && c.lon < -121) {
+      const worldM = 40075016 * Math.cos(c.lat * Math.PI / 180);
+      for (const poly of PNW_SHORELINES) {
+        const pts = poly.map(([la, lo]) => {
+          const px = cx + (mercX(lo) - mercX(c.lon)) * worldM * pxPerM;
+          const py = cy + (mercY(la) - mercY(c.lat)) * worldM * pxPerM;
+          return `${px.toFixed(1)},${py.toFixed(1)}`;
+        }).join(' ');
+        out += `<polyline points="${pts}" fill="none" stroke="rgba(56,189,248,.24)" stroke-width="1.2"/>`;
+      }
+    }
+    out += `</g>`;
+  }
+
   // Crosshair
   out += `<line x1="${cx}" y1="${cy-Rmax-10}" x2="${cx}" y2="${cy+Rmax+10}" stroke="rgba(148,163,184,.18)" stroke-dasharray="3 4"/>`;
   out += `<line x1="${cx-Rmax-10}" y1="${cy}" x2="${cx+Rmax+10}" y2="${cy}" stroke="rgba(148,163,184,.18)" stroke-dasharray="3 4"/>`;
-  for (const rg of rings) {
-    out += `<circle cx="${cx}" cy="${cy}" r="${rg.r}" fill="none" stroke="rgba(56,189,248,.16)"/>`;
-    out += `<text x="${cx+4}" y="${cy-rg.r+11}" fill="rgba(148,163,184,.72)" font-size="9.5" font-family="ui-monospace,monospace">${rg.km}km</text>`;
+  for (const km of rings) {
+    const r = distToR(km);
+    out += `<circle cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="none" stroke="rgba(56,189,248,.18)"/>`;
+    out += `<text x="${cx+4}" y="${(cy-r+11).toFixed(1)}" fill="rgba(148,163,184,.78)" font-size="9.5" font-family="ui-monospace,monospace">${km}km</text>`;
   }
   out += `<circle cx="${cx}" cy="${cy}" r="${Rmax+16}" fill="none" stroke="rgba(148,163,184,.10)" stroke-dasharray="2 5"/>`;
   out += `<text x="${cx-4}" y="19" fill="#7dd3fc" font-size="11" font-weight="700">N</text>`;
@@ -710,12 +835,10 @@ function renderRadar() {
   out += `<text x="${cx-4}" y="411" fill="#94a3b8" font-size="11">S</text>`;
   out += `<text x="10" y="${cy+4}" fill="#94a3b8" font-size="11">W</text>`;
   out += `<g class="sweep-arm"><path d="M ${cx} ${cy} L ${cx} ${cy-Rmax} A ${Rmax} ${Rmax} 0 0 1 ${cx+62} ${cy-Rmax+12} Z" fill="url(#swp)"/></g>`;
-  // Center home dot
   out += `<circle cx="${cx}" cy="${cy}" r="5" fill="#38bdf8" stroke="#e0f2fe" stroke-width="1.5"/>`;
 
-  const c = getCenter();
   $('radar-center-lbl').textContent = c
-    ? `Center (${c.src}): ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}`
+    ? `Center (${c.src}): ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)} • ${scaleMode === 'linear' ? `${rangeKm}km Linear` : `${rangeKm}km Log`}`
     : 'Center: no GPS fix yet (pin Home Lat/Lon above)';
 
   const noGps = [];
@@ -750,9 +873,209 @@ function renderRadar() {
   svg.innerHTML = out;
 }
 
+const geo = { lat: NaN, lon: NaN, zoom: 11, dragging: false, lx: 0, ly: 0, moved: false, tiles: new Map(), hits: [] };
+function geoCenterHome() {
+  const c = getCenter();
+  if (c) { geo.lat = c.lat; geo.lon = c.lon; geo.zoom = 11; }
+  renderGeoMap();
+}
+function geoZoom(f) {
+  geo.zoom = Math.max(4, Math.min(16, geo.zoom + Math.log2(f)));
+  renderGeoMap();
+}
+function geoFitNodes() {
+  const c = getCenter();
+  const pts = state.nodes.filter(n => n.position?.lat != null).map(n => n.position);
+  if (c) pts.push({ lat: c.lat, lon: c.lon });
+  if (!pts.length) return;
+  const lats = pts.map(p=>p.lat), lons = pts.map(p=>p.lon);
+  geo.lat = (Math.min(...lats) + Math.max(...lats)) / 2;
+  geo.lon = (Math.min(...lons) + Math.max(...lons)) / 2;
+  const span = Math.max(0.03, Math.max(...lats) - Math.min(...lats), Math.max(...lons) - Math.min(...lons));
+  geo.zoom = Math.max(5, Math.min(14, Math.round(Math.log2(180 / span)) - 1));
+  renderGeoMap();
+}
+function renderGeoMap() {
+  const cv = $('geomap-canvas');
+  if (!cv) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 720, h = cv.clientHeight || 440;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#050914';
+  ctx.fillRect(0, 0, w, h);
+
+  const c = getCenter();
+  if (Number.isNaN(geo.lat) || Number.isNaN(geo.lon)) {
+    geo.lat = c ? c.lat : 47.6205;
+    geo.lon = c ? c.lon : -122.321;
+  }
+  const z = Math.round(geo.zoom);
+  const worldPx = 256 * Math.pow(2, geo.zoom);
+  const cxPx = mercX(geo.lon) * worldPx, cyPx = mercY(geo.lat) * worldPx;
+  const toScreen = (la, lo) => [w / 2 + mercX(lo) * worldPx - cxPx, h / 2 + mercY(la) * worldPx - cyPx];
+
+  $('geo-meta-lbl').textContent = `z${z} · ${geo.lat.toFixed(3)}, ${geo.lon.toFixed(3)}`;
+
+  if ($('geo-tiles-on')?.checked) {
+    const zTile = Math.max(4, Math.min(16, z));
+    const tileWorld = 256 * Math.pow(2, zTile);
+    const scale = worldPx / tileWorld;
+    const tPx = 256 * scale;
+    const tx0 = Math.floor((cxPx / scale - w / 2 / scale) / 256);
+    const tx1 = Math.floor((cxPx / scale + w / 2 / scale) / 256);
+    const ty0 = Math.floor((cyPx / scale - h / 2 / scale) / 256);
+    const ty1 = Math.floor((cyPx / scale + h / 2 / scale) / 256);
+    const maxT = Math.pow(2, zTile);
+    for (let tx = tx0; tx <= tx1; tx++) {
+      for (let ty = ty0; ty <= ty1; ty++) {
+        if (ty < 0 || ty >= maxT) continue;
+        const ntx = ((tx % maxT) + maxT) % maxT;
+        const url = `https://basemaps.cartocdn.com/dark_all/${zTile}/${ntx}/${ty}.png`;
+        let img = geo.tiles.get(url);
+        if (!img) {
+          img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => renderGeoMap();
+          img.src = url;
+          geo.tiles.set(url, img);
+        }
+        if (img.complete && img.naturalWidth > 0) {
+          const sx = w / 2 + tx * tPx - cxPx, sy = h / 2 + ty * tPx - cyPx;
+          ctx.globalAlpha = 0.72;
+          ctx.drawImage(img, sx, sy, tPx + 0.5, tPx + 0.5);
+          ctx.globalAlpha = 1.0;
+        }
+      }
+    }
+  }
+
+  // Offline vector PNW shoreline + graticule
+  ctx.strokeStyle = 'rgba(56,189,248,.12)';
+  ctx.lineWidth = 1;
+  for (let la = Math.floor(geo.lat * 5) / 5 - 1; la <= geo.lat + 1; la += 0.2) {
+    const [, py] = toScreen(la, geo.lon);
+    ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(w, py); ctx.stroke();
+  }
+  for (let lo = Math.floor(geo.lon * 5) / 5 - 1; lo <= geo.lon + 1; lo += 0.2) {
+    const [px] = toScreen(geo.lat, lo);
+    ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, h); ctx.stroke();
+  }
+  if (geo.lat > 46 && geo.lat < 49 && geo.lon > -124 && geo.lon < -121) {
+    ctx.strokeStyle = 'rgba(56,189,248,.24)';
+    ctx.lineWidth = 1.3;
+    for (const poly of PNW_SHORELINES) {
+      ctx.beginPath();
+      poly.forEach(([la, lo], i) => {
+        const [px, py] = toScreen(la, lo);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+    }
+  }
+
+  geo.hits = [];
+  const showLinks = $('geo-links-on')?.checked ?? true;
+  const showRfEst = $('geo-rf-est')?.checked ?? true;
+  const homeXY = c ? toScreen(c.lat, c.lon) : null;
+
+  for (const n of state.nodes) {
+    if (n.num === state.status?.my_node_num) continue;
+    const hasGps = n.position?.lat != null && n.position?.lon != null;
+    if (!hasGps && (!showRfEst || !c)) continue;
+    let px, py, estKm = null;
+    if (hasGps) {
+      [px, py] = toScreen(n.position.lat, n.position.lon);
+    } else {
+      estKm = estimateRfKm(n);
+      const ang = nodeHashAngle(n);
+      const dLat = (estKm / 111.32) * Math.cos(ang);
+      const dLon = (estKm / (111.32 * Math.cos(c.lat * Math.PI / 180))) * Math.sin(ang);
+      [px, py] = toScreen(c.lat + dLat, c.lon + dLon);
+    }
+    const color = n.hops_away === 0 ? '#34d399' : (n.hops_away === 1 ? '#a78bfa' : (n.hops_away >= 2 ? '#fbbf24' : '#94a3b8'));
+    if (showLinks && homeXY && (n.hops_away === 0 || n.hops_away === 1)) {
+      ctx.save();
+      ctx.strokeStyle = n.hops_away === 0 ? 'rgba(52,211,153,.35)' : 'rgba(167,139,250,.22)';
+      ctx.setLineDash(hasGps ? [] : [4, 4]);
+      ctx.lineWidth = n.hops_away === 0 ? 1.4 : 1;
+      ctx.beginPath(); ctx.moveTo(homeXY[0], homeXY[1]); ctx.lineTo(px, py); ctx.stroke();
+      ctx.restore();
+    }
+    const sel = state.selectedNum === n.num;
+    if (hasGps) {
+      ctx.beginPath(); ctx.arc(px, py, sel ? 8 : 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = color; ctx.fill();
+      ctx.strokeStyle = sel ? '#fff' : '#050811'; ctx.lineWidth = sel ? 2 : 1.4; ctx.stroke();
+    } else {
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.arc(px, py, sel ? 7.5 : 5, 0, Math.PI * 2);
+      ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.restore();
+    }
+    ctx.fillStyle = sel ? '#fff' : 'rgba(226,232,240,.85)';
+    ctx.font = '10.5px ui-monospace,monospace';
+    const lbl = (n.short_name || n.id_hex).slice(0, 10) + (hasGps ? '' : '~');
+    ctx.fillText(lbl, px + 8, py + 3.5);
+    geo.hits.push({ n, px, py, hasGps, estKm });
+  }
+
+  if (homeXY) {
+    ctx.beginPath(); ctx.arc(homeXY[0], homeXY[1], 7, 0, Math.PI * 2);
+    ctx.fillStyle = '#38bdf8'; ctx.fill();
+    ctx.strokeStyle = '#e0f2fe'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#bae6fd'; ctx.font = 'bold 11px ui-monospace,monospace';
+    ctx.fillText('HOME', homeXY[0] + 10, homeXY[1] + 4);
+  }
+}
+
+(function bindGeoEvents() {
+  const cv = $('geomap-canvas'), tip = $('geomap-tip');
+  if (!cv) return;
+  cv.addEventListener('mousedown', e => { geo.dragging = true; geo.moved = false; geo.lx = e.clientX; geo.ly = e.clientY; cv.style.cursor = 'grabbing'; });
+  window.addEventListener('mouseup', () => { geo.dragging = false; if (cv) cv.style.cursor = 'grab'; });
+  window.addEventListener('mousemove', e => {
+    if (geo.dragging) {
+      const dx = e.clientX - geo.lx, dy = e.clientY - geo.ly;
+      if (Math.abs(dx) + Math.abs(dy) > 2) geo.moved = true;
+      geo.lx = e.clientX; geo.ly = e.clientY;
+      const worldPx = 256 * Math.pow(2, geo.zoom);
+      geo.lon = unmercLon(mercX(geo.lon) - dx / worldPx);
+      geo.lat = unmercLat(mercY(geo.lat) - dy / worldPx);
+      renderGeoMap();
+      return;
+    }
+    if (e.target !== cv) { tip.style.display = 'none'; return; }
+    const rect = cv.getBoundingClientRect(), mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const hit = geo.hits.find(h => Math.hypot(h.px - mx, h.py - my) <= 11);
+    if (!hit) { tip.style.display = 'none'; return; }
+    const n = hit.n;
+    tip.style.display = 'block';
+    tip.style.left = Math.min(rect.width - 210, mx + 12) + 'px';
+    tip.style.top = Math.max(8, my - 12) + 'px';
+    tip.innerHTML = `<b>${esc(nodeLabel(n))}</b> (${esc(n.id_hex)})<br>${hit.hasGps ? 'GPS Confirmed' : `RF Est. (~${hit.estKm.toFixed(1)} km)`}<br>Hops: ${n.hops_away ?? '?'} · RSSI ${n.rssi ?? '—'} · SNR ${n.snr ?? '—'}`;
+  });
+  cv.addEventListener('click', e => {
+    if (geo.moved) return;
+    const rect = cv.getBoundingClientRect(), mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const hit = geo.hits.find(h => Math.hypot(h.px - mx, h.py - my) <= 12);
+    if (hit) selectNode(hit.n.num);
+  });
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    geo.zoom = Math.max(4, Math.min(16, geo.zoom + (e.deltaY < 0 ? 0.5 : -0.5)));
+    renderGeoMap();
+  }, { passive: false });
+})();
+
 function selectNode(num) {
   state.selectedNum = num;
   renderRadar();
+  renderGeoMap();
   renderInspector();
   renderNodes();
 }

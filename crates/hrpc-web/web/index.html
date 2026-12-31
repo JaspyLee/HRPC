@@ -844,7 +844,7 @@ async function loadAi(){
     $('comfy-badge').textContent = s.comfy_running?'Online':'Stopped';
     $('comfy-badge').className = 'badge '+(s.comfy_running?'active':'stopped');
     const comfyPort = s.comfy_port || 8188;
-    const comfyUrl = `${window.location.protocol}//${window.location.hostname}:${comfyPort}/`;
+    const comfyUrl = s.fleet_comfy_url || `${window.location.protocol}//${window.location.hostname}:${comfyPort}/`;
     const comfyBtn = $('btn-comfy-webui');
     if(comfyBtn) comfyBtn.href = comfyUrl;
     let extra = `WebUI: ${comfyUrl} • Models: ${s.models_dir||'unset'} • Downloads: ${s.active_downloads}`;

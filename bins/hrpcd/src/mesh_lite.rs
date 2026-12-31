@@ -1,6 +1,6 @@
-//! Ultra-lightweight, zero-JS, LoRa-native micro-portal (`/m`, `/m.txt`, `/m/nodes.txt`, `POST /m/send`).
+﻿//! Ultra-lightweight, zero-JS, LoRa-native micro-portal (`/m`, `/m.txt`, `/m/nodes.txt`, `POST /m/send`).
 //!
-//! Pure Rust with zero extra dependencies — compiles and serves even with `--no-default-features --features rpi-minimal`.
+//! Pure Rust with zero extra dependencies â€” compiles and serves even with `--no-default-features --features rpi-minimal`.
 
 use crate::DaemonState;
 use axum::body::Bytes;
@@ -291,7 +291,7 @@ button{background:#16324f}b{color:#38bdf8}.ok{color:#6ee7b7}.er{color:#fda4af}</
     );
 
     h.push_str(&format!(
-        "<div><b>{}</b> {:.1}MB up:{} | <a href=/m>R</a> <a href=/m.txt>txt</a> <a href=/m/nodes.txt>nodes</a> <a href=/mesh>Full</a> <a href=/setup>Setup</a></div>",
+        "<div><b>{}</b> {:.1}MB up:{} | <a href=/m>R</a> <a href=/m/ai>AI</a> <a href=/m.txt>txt</a> <a href=/m/nodes.txt>nodes</a> <a href=/mesh>Full</a> <a href=/setup>Setup</a></div>",
         escape_html(&manifest.hostname),
         rss_mb,
         up
@@ -522,6 +522,593 @@ pub async fn post_lite_send(State(st): State<Arc<DaemonState>>, body: Bytes) -> 
         .into_response()
 }
 
+// =========================================================================
+// Lite /m/ai <-> LMChat Mesh AI Command Window (zero-JS, rpi-minimal safe)
+// =========================================================================
+
+pub const MAX_MESH_AI_BRIEF_BYTES: usize = 195;
+
+#[derive(Debug, Clone)]
+pub struct MeshAiEntry {
+    pub prompt: String,
+    pub brief: String,
+    pub model: String,
+    pub llm_host: String,
+    pub trace: Vec<String>,
+    pub relayed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct FleetLlmTarget {
+    pub host_label: String,
+    pub base_v1_url: String,
+    pub model: String,
+}
+
+pub fn strip_think_tags(raw: &str) -> String {
+    let mut s = raw.to_string();
+    loop {
+        let Some(start) = s.find("<think>") else {
+            break;
+        };
+        if let Some(rel_end) = s[start..].find("</think>") {
+            let end = start + rel_end + "</think>".len();
+            s.replace_range(start..end, "");
+        } else {
+            s.truncate(start);
+            break;
+        }
+    }
+    s.trim().to_string()
+}
+
+pub fn compact_lora_brief(raw: &str) -> String {
+    let cleaned = strip_think_tags(raw);
+    let single_line: String = cleaned
+        .replace(['\r', '\n', '\t'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    trunc_utf8(&single_line, MAX_MESH_AI_BRIEF_BYTES).to_string()
+}
+
+pub fn parse_tool_call(raw: &str) -> Option<(String, String, Value)> {
+    let cleaned = strip_think_tags(raw);
+    let start = cleaned.find('{')?;
+    let end = cleaned.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let val: Value = serde_json::from_str(&cleaned[start..=end]).ok()?;
+    let tool = val.get("tool").or_else(|| val.get("cmd"))?;
+    let target = tool
+        .get("target")
+        .and_then(|v| v.as_str())
+        .unwrap_or("local")
+        .trim()
+        .to_string();
+    let method = tool
+        .get("method")
+        .and_then(|v| v.as_str())?
+        .trim()
+        .to_string();
+    let params = tool.get("params").cloned().unwrap_or_else(|| json!({}));
+    Some((target, method, params))
+}
+
+pub fn is_allowed_ai_rpc(method: &str, params: &Value, allow_actions: bool) -> Result<(), String> {
+    let m = method.trim();
+    const READ_ALLOW: &[&str] = &[
+        "telemetry.snapshot",
+        "power.status",
+        "energy.status",
+        "lora_mesh.status",
+        "lora_mesh.nodes",
+        "lora_mesh.messages",
+        "oem_updates.status",
+        "update.status",
+        "wire.status",
+        "wire.feed",
+        "ai.status",
+        "lmrunner.status",
+        "net_sentinel.status",
+        "wake_broker.status",
+        "ble_beacon.status",
+        "modules.list",
+        "ops.status",
+    ];
+    if READ_ALLOW.contains(&m) {
+        return Ok(());
+    }
+    if !allow_actions {
+        return Err(format!("'{m}' blocked: actions disabled for this query"));
+    }
+    match m {
+        "tuning.set_mode" => {
+            let mode = params.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+            if matches!(
+                mode.to_ascii_lowercase().as_str(),
+                "silent" | "balanced" | "turbo"
+            ) {
+                Ok(())
+            } else {
+                Err("tuning.set_mode only allows silent|balanced|turbo".into())
+            }
+        }
+        "ops.keep_awake" | "ai.comfy_stop" | "ai.comfy_free" | "lmrunner.stop_all_llm"
+        | "wake_broker.wake" | "wire.emit" => Ok(()),
+        _ => Err(format!("'{m}' is denied by Mesh AI safety policy")),
+    }
+}
+
+async fn execute_ai_fleet_command(
+    st: &DaemonState,
+    target: &str,
+    method: &str,
+    params: Value,
+    allow_actions: bool,
+) -> String {
+    let mut safe_params = params;
+    if method == "wire.emit"
+        && let Some(obj) = safe_params.as_object_mut()
+    {
+        obj.insert("priority".into(), json!("notice"));
+    }
+    if let Err(e) = is_allowed_ai_rpc(method, &safe_params, allow_actions) {
+        return json!({ "ok": false, "error": e }).to_string();
+    }
+    let is_local = target.is_empty()
+        || target.eq_ignore_ascii_case("local")
+        || target.eq_ignore_ascii_case(&st.hostname)
+        || target == st.node_id;
+
+    let resp = if is_local {
+        if method == "modules.list" {
+            let mods = st.modules.list_statuses();
+            hrpc_proto::RpcResponse::ok(serde_json::to_value(mods).unwrap_or(Value::Null))
+        } else {
+            let mgr = Arc::clone(&st.modules);
+            let m_owned = method.to_string();
+            tokio::task::spawn_blocking(move || mgr.dispatch_rpc(&m_owned, safe_params))
+                .await
+                .unwrap_or_else(|e| hrpc_proto::RpcResponse::err(format!("join: {e}")))
+        }
+    } else {
+        hrpc_mesh::forward_rpc(&st.peers, target, method, safe_params).await
+    };
+
+    let raw = if resp.ok {
+        serde_json::to_string(&resp.result).unwrap_or_else(|_| "{}".into())
+    } else {
+        json!({ "ok": false, "error": resp.error }).to_string()
+    };
+    trunc_utf8(&raw, 1200).to_string()
+}
+
+pub async fn discover_fleet_llm(st: &DaemonState) -> Option<FleetLlmTarget> {
+    let has_local_openai = st
+        .modules
+        .list_statuses()
+        .iter()
+        .any(|m| m.id == "lmrunner" && m.enabled && m.capabilities.iter().any(|c| c == "openai_compat"));
+    let (host_label, base_v1_url) = if has_local_openai {
+        (
+            st.hostname.clone(),
+            "http://127.0.0.1:7472/proxy/openai/v1".to_string(),
+        )
+    } else {
+        let peers = st.peers.read();
+        let peer = peers
+            .iter()
+            .find(|p| p.online && p.capabilities.iter().any(|c| c == "openai_compat"))?
+            .clone();
+        let port = if peer.port == 0 { 7472 } else { peer.port };
+        (
+            peer.name,
+            format!("http://{}:{port}/proxy/openai/v1", peer.address),
+        )
+    };
+
+    let model = match st
+        .proxy_client
+        .get(format!("{base_v1_url}/models"))
+        .timeout(std::time::Duration::from_secs(4))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| {
+                v.get("data")?
+                    .as_array()?
+                    .first()?
+                    .get("id")?
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "default".into()),
+        _ => "default".into(),
+    };
+
+    Some(FleetLlmTarget {
+        host_label,
+        base_v1_url,
+        model,
+    })
+}
+
+pub async fn run_mesh_ai_agent(
+    st: &DaemonState,
+    user_prompt: &str,
+    allow_actions: bool,
+) -> Result<MeshAiEntry, String> {
+    let llm = discover_fleet_llm(st)
+        .await
+        .ok_or_else(|| "No active OpenAI-compatible LLM runner found on fleet".to_string())?;
+
+    let mut peer_lines = vec![format!("- {} (local, {})", st.hostname, hrpc_hal::os_name())];
+    for p in st.peers.read().iter().filter(|p| p.online) {
+        let mods: Vec<&str> = p
+            .modules
+            .iter()
+            .filter(|m| m.enabled)
+            .map(|m| m.id.as_str())
+            .collect();
+        peer_lines.push(format!("- {} ({}) [{}]", p.name, p.os, mods.join(",")));
+    }
+
+    let sys_prompt = format!(
+        "You are HRPC Mesh AI over an ultra-low-bandwidth LoRa link.\n\
+Online fleet nodes:\n{}\n\
+Allowed read RPCs: telemetry.snapshot, power.status, energy.status, lora_mesh.status, lora_mesh.nodes, oem_updates.status, update.status, wire.status, wire.feed, ai.status, lmrunner.status, modules.list, ops.status.\n\
+{}\n\
+RULES:\n\
+1) To inspect a node or run an allowed command, reply ONLY with JSON: {{\"tool\":{{\"target\":\"<node_name|local>\",\"method\":\"<rpc>\",\"params\":{{}}}}}}\n\
+2) Otherwise reply with a concise telegraphic plain-text brief STRICTLY <= 195 bytes (no markdown, no backticks).",
+        peer_lines.join("\n"),
+        if allow_actions {
+            "Allowed safe actions: tuning.set_mode(silent|balanced|turbo), ops.keep_awake, ai.comfy_stop, ai.comfy_free, lmrunner.stop_all_llm, wake_broker.wake, wire.emit."
+        } else {
+            "Actions are disabled (read-only mode)."
+        }
+    );
+
+    let mut messages = vec![
+        json!({ "role": "system", "content": sys_prompt }),
+        json!({ "role": "user", "content": user_prompt }),
+    ];
+    let mut trace = Vec::new();
+    let chat_url = format!("{}/chat/completions", llm.base_v1_url);
+
+    for _step in 0..4 {
+        let resp = st
+            .proxy_client
+            .post(&chat_url)
+            .timeout(std::time::Duration::from_secs(45))
+            .json(&json!({
+                "model": llm.model,
+                "messages": messages,
+                "max_tokens": 220,
+                "temperature": 0.2,
+                "stream": false
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("LLM request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("LLM HTTP {}", resp.status().as_u16()));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("LLM JSON parse: {e}"))?;
+        let content = body
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        if let Some((target, method, params)) = parse_tool_call(&content) {
+            let out = execute_ai_fleet_command(st, &target, &method, params, allow_actions).await;
+            trace.push(format!("{target}.{method} -> {}", trunc_utf8(&out, 140)));
+            messages.push(json!({ "role": "assistant", "content": content }));
+            messages.push(json!({
+                "role": "user",
+                "content": format!("Tool result ({target}.{method}): {out}\nNow reply with the final <= 195 byte brief (or call another tool if needed).")
+            }));
+            continue;
+        }
+
+        let brief = compact_lora_brief(&content);
+        if brief.is_empty() {
+            return Err("LLM returned empty brief".into());
+        }
+        return Ok(MeshAiEntry {
+            prompt: user_prompt.to_string(),
+            brief,
+            model: llm.model,
+            llm_host: llm.host_label,
+            trace,
+            relayed: false,
+        });
+    }
+
+    Err("LLM exceeded max tool steps without producing final brief".into())
+}
+
+pub async fn dispatch_lora_text(
+    st: &DaemonState,
+    to: Option<&str>,
+    channel: u64,
+    text: &str,
+) -> Result<u64, String> {
+    let mut params = json!({
+        "text": trunc_utf8(text, MAX_MESH_AI_BRIEF_BYTES),
+        "channel": channel.min(7),
+    });
+    if let Some(dest) = to.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all") && *s != "^all") {
+        params["to"] = json!(dest);
+    }
+    let has_local_lora = st
+        .modules
+        .list_statuses()
+        .iter()
+        .any(|m| m.id == "lora_mesh" && m.enabled);
+    let resp = if has_local_lora {
+        let mgr = Arc::clone(&st.modules);
+        tokio::task::spawn_blocking(move || mgr.dispatch_rpc("lora_mesh.send_text", params))
+            .await
+            .map_err(|e| format!("join: {e}"))?
+    } else {
+        let lora_peer = st
+            .peers
+            .read()
+            .iter()
+            .find(|p| p.online && p.modules.iter().any(|m| m.id == "lora_mesh" && m.enabled))
+            .map(|p| p.name.clone())
+            .ok_or_else(|| "No active lora_mesh node online".to_string())?;
+        hrpc_mesh::forward_rpc(&st.peers, &lora_peer, "lora_mesh.send_text", params).await
+    };
+    if resp.ok {
+        Ok(resp.result.get("packet_id").and_then(|v| v.as_u64()).unwrap_or(0))
+    } else {
+        Err(resp.error.unwrap_or_else(|| "LoRa TX blocked/failed".into()))
+    }
+}
+
+fn render_lite_ai_html(
+    manifest: &NodeManifest,
+    llm: Option<&FleetLlmTarget>,
+    lora: Option<&Value>,
+    auto_bridge: bool,
+    history: &[MeshAiEntry],
+    notice: Option<(&str, bool)>,
+) -> String {
+    let mut h = String::with_capacity(3200);
+    h.push_str(
+        "<!doctype html><html lang=en><head><meta charset=utf-8>\
+<meta name=viewport content=\"width=device-width,initial-scale=1\">\
+<title>HRPC /m/ai</title>\
+<style>body{background:#060913;color:#eef2ff;font:12.5px/1.38 monospace;margin:8px;max-width:720px}\
+a{color:#7dd3fc}pre{background:#0d1426;border:1px solid #24304d;padding:6px;overflow-x:auto;margin:4px 0;white-space:pre-wrap}\
+input,button{background:#0d1426;color:#eef2ff;border:1px solid #35476e;padding:5px 7px;font:inherit}\
+button{background:#16324f;cursor:pointer}b{color:#38bdf8}.ok{color:#6ee7b7}.er{color:#fda4af}</style></head><body>",
+    );
+    h.push_str(&format!(
+        "<div><b>{} /m/ai</b> | <a href=/m>Lite /m</a> <a href=/mesh>Full /mesh</a> <a href=/m/ai>Refresh</a></div>",
+        escape_html(&manifest.hostname)
+    ));
+    if let Some((msg, ok)) = notice {
+        let cls = if ok { "ok" } else { "er" };
+        h.push_str(&format!("<div class={cls}>{}</div>", escape_html(msg)));
+    }
+    let llm_line = match llm {
+        Some(t) => format!("LLM: {} @ {}", escape_html(&t.model), escape_html(&t.host_label)),
+        None => "LLM: NONE ONLINE".into(),
+    };
+    let tx_armed = lora
+        .and_then(|v| v.get("tx_enabled").and_then(|x| x.as_bool()))
+        .unwrap_or(false);
+    let lora_line = match lora {
+        Some(l) => format!(
+            "G3: {} ({})",
+            escape_html(l.get("my_node_id").and_then(|v| v.as_str()).unwrap_or("?")),
+            if tx_armed { "TX ARMED" } else { "RX-ONLY" }
+        ),
+        None => "G3: REMOTE/OFF".into(),
+    };
+    h.push_str(&format!("<pre>{llm_line} | {lora_line}</pre>"));
+
+    h.push_str(
+        "<form method=post action=/m/ai/ask style=margin:6px 0>\
+<input name=prompt placeholder=\"Ask fleet LLM (e.g. power on Jaspers_PC & EL300)...\" style=width:68% required> \
+<label><input type=checkbox name=actions value=1>Act</label> \
+<button type=submit>Ask</button></form>",
+    );
+
+    h.push_str(&format!(
+        "<form method=post action=/m/ai/autobridge style=margin:4px 0>\
+<input type=hidden name=enabled value={}> \
+<button type=submit>{}</button> <span style=color:#94a3b8>(@ai/?ai LoRa DM auto-reply; requires TX armed)</span></form>",
+        if auto_bridge { "0" } else { "1" },
+        if auto_bridge { "Disable @ai LoRa Bridge" } else { "Enable @ai LoRa Bridge" }
+    ));
+
+    if history.is_empty() {
+        h.push_str("<pre>No Mesh AI queries yet.</pre>");
+    } else {
+        for (idx, item) in history.iter().enumerate() {
+            h.push_str("<pre>");
+            h.push_str(&format!(
+                "Q: {}\nA ({} B | {} @ {}): {}\n",
+                escape_html(&item.prompt),
+                item.brief.len(),
+                escape_html(&item.model),
+                escape_html(&item.llm_host),
+                escape_html(&item.brief)
+            ));
+            for t in &item.trace {
+                h.push_str(&format!("  [tool] {}\n", escape_html(t)));
+            }
+            h.push_str("</pre>");
+            h.push_str(&format!(
+                "<form method=post action=/m/ai/relay style=margin-bottom:8px>\
+<input type=hidden name=idx value={idx}> \
+<input name=to size=10 placeholder=!id/all> \
+<input name=ch type=number min=0 max=7 value=0 style=width:3em> \
+<button type=submit>Send Brief to Meshy{}</button></form>",
+                if item.relayed { " (Sent)" } else { "" }
+            ));
+        }
+    }
+    h.push_str("</body></html>");
+    h
+}
+
+pub async fn serve_lite_ai_html(State(st): State<Arc<DaemonState>>) -> Response {
+    let manifest = st.manifest();
+    let llm = discover_fleet_llm(&st).await;
+    let lora = call_mod(&st, "lora_mesh.status");
+    let auto_b = st.mesh_ai_auto_bridge.load(std::sync::atomic::Ordering::Relaxed);
+    let hist = st.mesh_ai_history.lock().unwrap().clone();
+    let html = render_lite_ai_html(&manifest, llm.as_ref(), lora.as_ref(), auto_b, &hist, None);
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
+pub async fn post_lite_ai_ask(State(st): State<Arc<DaemonState>>, body: Bytes) -> Response {
+    let form_str = String::from_utf8_lossy(&body);
+    let pairs = decode_form_urlencoded(&form_str);
+    let prompt = pairs
+        .iter()
+        .find(|(k, _)| k == "prompt")
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_default();
+    let allow_actions = pairs.iter().any(|(k, v)| k == "actions" && v == "1");
+
+    let notice = if prompt.is_empty() {
+        ("Prompt cannot be empty".to_string(), false)
+    } else {
+        match run_mesh_ai_agent(&st, &prompt, allow_actions).await {
+            Ok(entry) => {
+                let b = entry.brief.len();
+                let mut hist = st.mesh_ai_history.lock().unwrap();
+                hist.insert(0, entry);
+                hist.truncate(12);
+                (format!("Brief ready ({b}/{MAX_MESH_AI_BRIEF_BYTES} B)"), true)
+            }
+            Err(e) => (e, false),
+        }
+    };
+
+    let manifest = st.manifest();
+    let llm = discover_fleet_llm(&st).await;
+    let lora = call_mod(&st, "lora_mesh.status");
+    let auto_b = st.mesh_ai_auto_bridge.load(std::sync::atomic::Ordering::Relaxed);
+    let hist = st.mesh_ai_history.lock().unwrap().clone();
+    let html = render_lite_ai_html(
+        &manifest,
+        llm.as_ref(),
+        lora.as_ref(),
+        auto_b,
+        &hist,
+        Some((&notice.0, notice.1)),
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
+pub async fn post_lite_ai_relay(State(st): State<Arc<DaemonState>>, body: Bytes) -> Response {
+    let form_str = String::from_utf8_lossy(&body);
+    let pairs = decode_form_urlencoded(&form_str);
+    let get = |k: &str| {
+        pairs
+            .iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    let idx: usize = get("idx").parse().unwrap_or(0);
+    let to = get("to");
+    let ch: u64 = get("ch").parse().unwrap_or(0).min(7);
+
+    let brief_opt = st
+        .mesh_ai_history
+        .lock()
+        .unwrap()
+        .get(idx)
+        .map(|e| e.brief.clone());
+    let notice = match brief_opt {
+        Some(brief) => match dispatch_lora_text(&st, Some(&to), ch, &brief).await {
+            Ok(pid) => {
+                if let Some(item) = st.mesh_ai_history.lock().unwrap().get_mut(idx) {
+                    item.relayed = true;
+                }
+                (format!("Relayed brief to Meshy (pkt #{pid})"), true)
+            }
+            Err(e) => (e, false),
+        },
+        None => ("No brief at that index".to_string(), false),
+    };
+
+    let manifest = st.manifest();
+    let llm = discover_fleet_llm(&st).await;
+    let lora = call_mod(&st, "lora_mesh.status");
+    let auto_b = st.mesh_ai_auto_bridge.load(std::sync::atomic::Ordering::Relaxed);
+    let hist = st.mesh_ai_history.lock().unwrap().clone();
+    let html = render_lite_ai_html(
+        &manifest,
+        llm.as_ref(),
+        lora.as_ref(),
+        auto_b,
+        &hist,
+        Some((&notice.0, notice.1)),
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
+pub async fn post_lite_ai_autobridge(State(st): State<Arc<DaemonState>>, body: Bytes) -> Response {
+    let form_str = String::from_utf8_lossy(&body);
+    let pairs = decode_form_urlencoded(&form_str);
+    let en = pairs.iter().any(|(k, v)| k == "enabled" && v == "1");
+    st.mesh_ai_auto_bridge
+        .store(en, std::sync::atomic::Ordering::Relaxed);
+    let notice = (
+        if en {
+            "@ai LoRa auto-bridge enabled (still requires TX armed)"
+        } else {
+            "@ai LoRa auto-bridge disabled"
+        },
+        true,
+    );
+    let manifest = st.manifest();
+    let llm = discover_fleet_llm(&st).await;
+    let lora = call_mod(&st, "lora_mesh.status");
+    let hist = st.mesh_ai_history.lock().unwrap().clone();
+    let html = render_lite_ai_html(&manifest, llm.as_ref(), lora.as_ref(), en, &hist, Some(notice));
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
 pub async fn post_lite_energy_toggle(State(st): State<Arc<DaemonState>>, body: Bytes) -> Response {
     let form_str = String::from_utf8_lossy(&body);
     let pairs = decode_form_urlencoded(&form_str);
@@ -592,6 +1179,8 @@ mod tests {
             modules: vec![],
             update: None,
             fleet_address: None,
+            fleet_dns_name: None,
+            serve_routes: Default::default(),
         }
     }
 
@@ -629,7 +1218,7 @@ mod tests {
         assert!(txt.contains("WAN:FiberOK"));
 
         // Even with absurdly long node name, UTF-8 boundary truncation stays <= 220 bytes.
-        let long_name = "é".repeat(200);
+        let long_name = "Ã©".repeat(200);
         let clamped = format_beacon_txt(&long_name, 0, Some(&en), Some(&lr), None);
         assert!(clamped.len() <= MAX_BEACON_BYTES);
     }
@@ -673,5 +1262,41 @@ mod tests {
         assert!(!html.contains("N0<x>"));
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.len() < 4096, "html len {} >= 4096", html.len());
+    }
+
+    #[test]
+    fn ai_allowlist_blocks_dangerous_rpcs() {
+        assert!(is_allowed_ai_rpc("power.status", &json!({}), false).is_ok());
+        assert!(is_allowed_ai_rpc("energy.status", &json!({}), false).is_ok());
+        assert!(is_allowed_ai_rpc("tuning.set_mode", &json!({"mode":"silent"}), false).is_err());
+        assert!(is_allowed_ai_rpc("tuning.set_mode", &json!({"mode":"silent"}), true).is_ok());
+        assert!(is_allowed_ai_rpc("tuning.set_mode", &json!({"mode":"turbo"}), true).is_ok());
+        assert!(is_allowed_ai_rpc("tuning.set_mode", &json!({"mode":"overvolt"}), true).is_err());
+        // Hard denylist always rejected even with allow_actions = true
+        assert!(is_allowed_ai_rpc("energy.set_ac_output", &json!({}), true).is_err());
+        assert!(is_allowed_ai_rpc("lora_mesh.set_tx", &json!({}), true).is_err());
+        assert!(is_allowed_ai_rpc("lora_mesh.send_text", &json!({}), true).is_err());
+        assert!(is_allowed_ai_rpc("setup.reboot", &json!({}), true).is_err());
+        assert!(is_allowed_ai_rpc("update.apply", &json!({}), true).is_err());
+    }
+
+    #[test]
+    fn strip_think_tags_and_compact_brief() {
+        let raw = "<think>long reasoning\nstep 2</think>  EL300: 68% 2050Wh DC:21W | PC: 94W  ";
+        let out = compact_lora_brief(raw);
+        assert_eq!(out, "EL300: 68% 2050Wh DC:21W | PC: 94W");
+        assert!(out.len() <= MAX_MESH_AI_BRIEF_BYTES);
+
+        let huge = "A".repeat(400);
+        assert_eq!(compact_lora_brief(&huge).len(), MAX_MESH_AI_BRIEF_BYTES);
+    }
+
+    #[test]
+    fn parse_tool_call_json() {
+        let msg = "<think>need data</think>{\"tool\":{\"target\":\"Jaspers_PC\",\"method\":\"power.status\",\"params\":{}}}";
+        let (target, method, _params) = parse_tool_call(msg).unwrap();
+        assert_eq!(target, "Jaspers_PC");
+        assert_eq!(method, "power.status");
+        assert!(parse_tool_call("EL300 at 68%").is_none());
     }
 }

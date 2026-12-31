@@ -80,6 +80,8 @@ pub(crate) struct DaemonState {
     pub(crate) peers: PeerTable,
     pub(crate) web_enabled: bool,
     pub(crate) started_at: Instant,
+    pub(crate) mesh_ai_history: std::sync::Mutex<Vec<mesh_lite::MeshAiEntry>>,
+    pub(crate) mesh_ai_auto_bridge: std::sync::atomic::AtomicBool,
 }
 
 impl DaemonState {
@@ -104,6 +106,8 @@ impl DaemonState {
             #[cfg(not(feature = "update"))]
             update: None,
             fleet_address: hrpc_mesh::cached_self_address(),
+            fleet_dns_name: hrpc_mesh::cached_self_dns_name(),
+            serve_routes: hrpc_mesh::cached_self_serve_routes(),
         }
     }
 }
@@ -413,7 +417,30 @@ fn resolve_allowlisted_proxy_port(st: &DaemonState, service: &str) -> Option<u16
     }
 }
 
-async fn forward_proxy_to_loopback(st: &DaemonState, port: u16, rest: &str, req: Request) -> Response {
+fn inject_lmchat_proxy_shim(html: &str) -> String {
+    const SHIM: &str = r#"<script>(function(){const P="/proxy/lmchat";function rw(u){if(typeof u!=="string")return u;if(u.startsWith("/")&&!u.startsWith("//")&&!u.startsWith(P+"/")&&u!==P)return P+u;return u;}const origFetch=window.fetch;if(origFetch){window.fetch=function(input,init){if(typeof input==="string"){input=rw(input);}else if(input instanceof Request){const nu=rw(new URL(input.url).pathname+new URL(input.url).search);if(nu!==new URL(input.url).pathname+new URL(input.url).search&&input.url.startsWith(window.location.origin)){input=new Request(nu,input);}}return origFetch.call(this,input,init);};}const OrigES=window.EventSource;if(OrigES){window.EventSource=function(u,cfg){return new OrigES(rw(String(u)),cfg);};window.EventSource.prototype=OrigES.prototype;}const origOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){const args=Array.from(arguments);args[1]=rw(String(u));return origOpen.apply(this,args);};})();</script>"#;
+    let mut out = html
+        .replace("href=\"/", "href=\"/proxy/lmchat/")
+        .replace("src=\"/", "src=\"/proxy/lmchat/")
+        .replace("href=\"/proxy/lmchat/proxy/lmchat/", "href=\"/proxy/lmchat/")
+        .replace("src=\"/proxy/lmchat/proxy/lmchat/", "src=\"/proxy/lmchat/");
+    if let Some(pos) = out.find("<head>") {
+        out.insert_str(pos + 6, SHIM);
+    } else if let Some(pos) = out.find("<HEAD>") {
+        out.insert_str(pos + 6, SHIM);
+    } else {
+        out = format!("{SHIM}{out}");
+    }
+    out
+}
+
+async fn forward_proxy_to_loopback(
+    st: &DaemonState,
+    service: &str,
+    port: u16,
+    rest: &str,
+    req: Request,
+) -> Response {
     let query = req
         .uri()
         .query()
@@ -442,6 +469,11 @@ async fn forward_proxy_to_loopback(st: &DaemonState, port: u16, rest: &str, req:
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let cookie = req
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
 
     let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
         Ok(b) => b,
@@ -459,6 +491,9 @@ async fn forward_proxy_to_loopback(st: &DaemonState, port: u16, rest: &str, req:
     }
     if let Some(auth) = authorization {
         out_req = out_req.header(reqwest::header::AUTHORIZATION, auth);
+    }
+    if let Some(ck) = cookie {
+        out_req = out_req.header(reqwest::header::COOKIE, ck);
     }
     if !body_bytes.is_empty() {
         out_req = out_req.body(body_bytes);
@@ -478,17 +513,45 @@ async fn forward_proxy_to_loopback(st: &DaemonState, port: u16, rest: &str, req:
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.to_string());
-            let bytes = resp.bytes().await.unwrap_or_default();
+            let set_cookies: Vec<String> = resp
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .map(|s| s.to_string())
+                .collect();
+
             let mut builder = Response::builder().status(status);
-            if let Some(ct) = ct {
-                builder = builder.header(header::CONTENT_TYPE, ct);
+            if let Some(ref ct_val) = ct {
+                builder = builder.header(header::CONTENT_TYPE, ct_val.as_str());
             }
-            if let Some(loc) = loc {
-                builder = builder.header(header::LOCATION, loc);
+            if let Some(loc_val) = loc {
+                let prefix = format!("/proxy/{service}");
+                let rewritten = if loc_val.starts_with('/') && !loc_val.starts_with(&prefix) {
+                    format!("{prefix}{loc_val}")
+                } else {
+                    loc_val
+                };
+                builder = builder.header(header::LOCATION, rewritten);
             }
-            builder.body(Body::from(bytes)).unwrap_or_else(|_| {
-                StatusCode::INTERNAL_SERVER_ERROR.into_response()
-            })
+            for sc in set_cookies {
+                builder = builder.header(header::SET_COOKIE, sc);
+            }
+
+            let is_lmchat_html = service.eq_ignore_ascii_case("lmchat")
+                && ct.as_deref().is_some_and(|c| c.contains("text/html"));
+            if is_lmchat_html {
+                let bytes = resp.bytes().await.unwrap_or_default();
+                let html = String::from_utf8_lossy(&bytes);
+                let patched = inject_lmchat_proxy_shim(&html);
+                return builder
+                    .body(Body::from(patched))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+
+            builder
+                .body(Body::from_stream(resp.bytes_stream()))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
@@ -510,7 +573,7 @@ async fn proxy_runner_root(
         )
             .into_response();
     };
-    forward_proxy_to_loopback(&st, port, "", req).await
+    forward_proxy_to_loopback(&st, &service, port, "", req).await
 }
 
 async fn proxy_runner_path(
@@ -525,7 +588,7 @@ async fn proxy_runner_path(
         )
             .into_response();
     };
-    forward_proxy_to_loopback(&st, port, &rest, req).await
+    forward_proxy_to_loopback(&st, &service, port, &rest, req).await
 }
 
 async fn internal_health(State(st): State<Arc<DaemonState>>) -> Json<Value> {
@@ -780,7 +843,7 @@ async fn main() {
     }
 
     let proxy_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(300))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("build runner proxy client");
@@ -806,6 +869,8 @@ async fn main() {
             #[cfg(not(feature = "update"))]
             update: None,
             fleet_address: hrpc_mesh::cached_self_address(),
+            fleet_dns_name: hrpc_mesh::cached_self_dns_name(),
+            serve_routes: hrpc_mesh::cached_self_serve_routes(),
         };
         println!("{}", serde_json::to_string_pretty(&m).unwrap());
         return;
@@ -869,7 +934,90 @@ async fn main() {
         peers,
         web_enabled: cfg.web_enabled,
         started_at: Instant::now(),
+        mesh_ai_history: std::sync::Mutex::new(Vec::new()),
+        mesh_ai_auto_bridge: std::sync::atomic::AtomicBool::new(false),
     });
+
+    // Opt-in inbound @ai / ?ai Meshtastic DM bridge (only active when enabled AND TX armed).
+    {
+        let st_ai = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut last_seen_id: u64 = 0;
+            loop {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                if !st_ai
+                    .mesh_ai_auto_bridge
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    continue;
+                }
+                let status_resp = st_ai.modules.dispatch_rpc("lora_mesh.status", json!({}));
+                let tx_ok = status_resp.ok
+                    && status_resp
+                        .result
+                        .get("tx_enabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    && status_resp
+                        .result
+                        .get("antenna_confirmed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                if !tx_ok {
+                    continue;
+                }
+                let msgs_resp = st_ai.modules.dispatch_rpc("lora_mesh.messages", json!({}));
+                let Some(arr) = msgs_resp
+                    .result
+                    .get("messages")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                else {
+                    continue;
+                };
+                if last_seen_id == 0 {
+                    last_seen_id = arr
+                        .iter()
+                        .filter_map(|m| m.get("id").and_then(|v| v.as_u64()))
+                        .max()
+                        .unwrap_or(1);
+                    continue;
+                }
+                for m in arr {
+                    let mid = m.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if mid <= last_seen_id {
+                        continue;
+                    }
+                    last_seen_id = mid;
+                    if m.get("outgoing").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        continue;
+                    }
+                    let text = m.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let query = text
+                        .strip_prefix("@ai ")
+                        .or_else(|| text.strip_prefix("?ai "))
+                        .map(str::trim);
+                    let Some(q) = query.filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    let from_id = m
+                        .get("from_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    let ch = m.get("channel").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if let Ok(entry) = mesh_lite::run_mesh_ai_agent(&st_ai, q, false).await {
+                        let _ = mesh_lite::dispatch_lora_text(
+                            &st_ai,
+                            from_id.as_deref(),
+                            ch,
+                            &entry.brief,
+                        )
+                        .await;
+                    }
+                }
+            }
+        });
+    }
 
     let app = Router::new()
         .route("/", get(serve_index))
@@ -877,6 +1025,10 @@ async fn main() {
         .route("/mesh", get(serve_mesh))
         .route("/lora", get(serve_mesh))
         .route("/m", get(mesh_lite::serve_lite_html))
+        .route("/m/ai", get(mesh_lite::serve_lite_ai_html))
+        .route("/m/ai/ask", post(mesh_lite::post_lite_ai_ask))
+        .route("/m/ai/relay", post(mesh_lite::post_lite_ai_relay))
+        .route("/m/ai/autobridge", post(mesh_lite::post_lite_ai_autobridge))
         .route("/m.txt", get(mesh_lite::serve_beacon_txt))
         .route("/m/nodes.txt", get(mesh_lite::serve_nodes_txt))
         .route("/m/send", post(mesh_lite::post_lite_send))
@@ -925,4 +1077,20 @@ async fn main() {
         .await
         .expect("bind hrpcd loopback port");
     let _ = axum::serve(listener, app).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inject_lmchat_proxy_shim_rewrites_head_and_paths() {
+        let raw = r#"<html><head><link rel="manifest" href="/manifest.webmanifest"><script src="/app.js"></script></head><body></body></html>"#;
+        let out = inject_lmchat_proxy_shim(raw);
+        assert!(out.contains(r#"href="/proxy/lmchat/manifest.webmanifest""#));
+        assert!(out.contains(r#"src="/proxy/lmchat/app.js""#));
+        assert!(out.contains("window.fetch"));
+        assert!(out.contains("window.EventSource"));
+        assert!(out.contains("XMLHttpRequest.prototype.open"));
+    }
 }

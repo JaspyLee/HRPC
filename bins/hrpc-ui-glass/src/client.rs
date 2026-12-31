@@ -172,8 +172,8 @@ impl UiSnapshot {
             .unwrap_or(&[])
     }
 
-    /// Resolves `(fleet_ip, edge_port)` for either an explicit remote host target,
-    /// the top-bar active peer target, or the local node's advertised `fleet_address`.
+    /// Resolves `(fleet_host_or_ip, edge_port)` for either an explicit remote host target,
+    /// the top-bar active peer target, or the local node's advertised `fleet_dns_name` / `fleet_address`.
     pub fn resolve_fleet_host(&self, host_target: Option<&str>) -> Option<(String, u16)> {
         let lookup = host_target
             .map(str::trim)
@@ -189,6 +189,7 @@ impl UiSnapshot {
             if let Some(peer) = self.peers.iter().find(|p| {
                 p.name.eq_ignore_ascii_case(target)
                     || p.address == target
+                    || p.dns_name.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(target))
                     || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(target))
             }) {
                 let port = if peer.port == 0 {
@@ -196,24 +197,66 @@ impl UiSnapshot {
                 } else {
                     peer.port
                 };
-                return Some((peer.address.clone(), port));
+                let host = peer
+                    .dns_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&peer.address)
+                    .to_string();
+                return Some((host, port));
             }
             return None;
         }
         self.manifest
             .as_ref()
-            .and_then(|m| m.fleet_address.as_deref())
+            .and_then(|m| {
+                m.fleet_dns_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        m.fleet_address
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+            })
+            .map(|h| (h.to_string(), hrpc_proto::DEFAULT_EDGE_PORT))
+    }
+
+    /// Returns a trusted Tailscale Serve HTTPS URL for a local service port on the target host, if configured.
+    pub fn resolve_serve_url(&self, host_target: Option<&str>, port: u16) -> Option<String> {
+        let lookup = host_target
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|ip| (ip.to_string(), hrpc_proto::DEFAULT_EDGE_PORT))
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"))
+            .or_else(|| {
+                if self.is_local() {
+                    None
+                } else {
+                    Some(self.target.trim())
+                }
+            });
+        if let Some(target) = lookup {
+            return self
+                .peers
+                .iter()
+                .find(|p| {
+                    p.name.eq_ignore_ascii_case(target)
+                        || p.address == target
+                        || p.dns_name.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(target))
+                        || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(target))
+                })
+                .and_then(|p| p.serve_routes.get(&port).cloned());
+        }
+        self.manifest
+            .as_ref()
+            .and_then(|m| m.serve_routes.get(&port).cloned())
     }
 
     /// Rewrites loopback URLs (`http://127.0.0.1:PORT/...` or `http://localhost:PORT/...`)
-    /// to use the resolved fleet IP while preserving scheme, port, and path.
+    /// to a trusted Tailscale Serve HTTPS route if available, or MagicDNS / Tailscale IP otherwise.
     pub fn rewrite_loopback_url(&self, raw_url: &str, host_target: Option<&str>) -> String {
-        let Some((addr, _)) = self.resolve_fleet_host(host_target) else {
-            return raw_url.to_string();
-        };
         for (scheme, host) in [
             ("http://", "127.0.0.1"),
             ("http://", "localhost"),
@@ -224,7 +267,27 @@ impl UiSnapshot {
             if let Some(rest) = raw_url.strip_prefix(&prefix)
                 && (rest.is_empty() || rest.starts_with(':') || rest.starts_with('/') || rest.starts_with('?'))
             {
-                let formatted_addr = if addr.contains(':') {
+                if let Some(after_colon) = rest.strip_prefix(':') {
+                    let port_end = after_colon
+                        .find(|c: char| !c.is_ascii_digit())
+                        .unwrap_or(after_colon.len());
+                    if port_end > 0
+                        && let Ok(port) = after_colon[..port_end].parse::<u16>()
+                        && let Some(serve_base) = self.resolve_serve_url(host_target, port)
+                    {
+                        let tail = &after_colon[port_end..];
+                        let base = serve_base.trim_end_matches('/');
+                        return if tail.is_empty() || tail == "/" {
+                            format!("{base}/")
+                        } else {
+                            format!("{base}{tail}")
+                        };
+                    }
+                }
+                let Some((addr, _)) = self.resolve_fleet_host(host_target) else {
+                    return raw_url.to_string();
+                };
+                let formatted_addr = if addr.contains(':') && !addr.starts_with('[') {
                     format!("[{addr}]")
                 } else {
                     addr
@@ -932,11 +995,19 @@ mod tests {
             modules: vec![],
             update: None,
             last_seen_epoch_s: None,
+            dns_name: None,
+            serve_routes: Default::default(),
         }
     }
 
     #[test]
     fn rewrites_loopback_urls_to_remote_peer_and_local_fleet_address() {
+        let mut rog_serve = std::collections::BTreeMap::new();
+        rog_serve.insert(8188, "https://rog-flow.tail56c836.ts.net/".to_string());
+        let mut rog = sample_peer("ROG_Flow", "100.104.85.38");
+        rog.dns_name = Some("rog-flow.tail56c836.ts.net".into());
+        rog.serve_routes = rog_serve;
+
         let snap = UiSnapshot {
             online: true,
             target: "local".into(),
@@ -957,26 +1028,28 @@ mod tests {
                 modules: vec![],
                 update: None,
                 fleet_address: Some("100.89.33.22".into()),
+                fleet_dns_name: Some("jaspers-pc.tail56c836.ts.net".into()),
+                serve_routes: Default::default(),
             }),
-            peers: vec![sample_peer("ROG_Flow", "100.104.85.38")],
+            peers: vec![rog],
             ..Default::default()
         };
 
         assert_eq!(
             snap.rewrite_loopback_url("http://127.0.0.1:8188", Some("ROG_Flow")),
-            "http://100.104.85.38:8188"
+            "https://rog-flow.tail56c836.ts.net/"
         );
         assert_eq!(
             snap.rewrite_loopback_url("http://localhost:8188/", None),
-            "http://100.89.33.22:8188/"
+            "http://jaspers-pc.tail56c836.ts.net:8188/"
         );
         assert_eq!(
             snap.fleet_proxy_url(Some("ROG_Flow"), "lmchat", "/", "http://127.0.0.1:7472"),
-            "http://100.104.85.38:7472/proxy/lmchat/"
+            "http://rog-flow.tail56c836.ts.net:7472/proxy/lmchat/"
         );
         assert_eq!(
             snap.fleet_proxy_url(None, "openai", "/v1", "http://127.0.0.1:7472"),
-            "http://100.89.33.22:7472/proxy/openai/v1"
+            "http://jaspers-pc.tail56c836.ts.net:7472/proxy/openai/v1"
         );
 
         let fallback = UiSnapshot::default();

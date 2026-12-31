@@ -69,7 +69,10 @@ impl AiPanel {
         let raw_comfy_url = st
             .and_then(|v| v.get("comfy_url").and_then(|x| x.as_str()))
             .unwrap_or("http://127.0.0.1:8188");
-        let comfy_fleet_url = ctx.snap.rewrite_loopback_url(raw_comfy_url, host_target);
+        let comfy_fleet_url = st
+            .and_then(|v| v.get("fleet_comfy_url").and_then(|x| x.as_str()))
+            .map(str::to_string)
+            .unwrap_or_else(|| ctx.snap.rewrite_loopback_url(raw_comfy_url, host_target));
 
         ui.horizontal(|ui| {
             ui.heading("ComfyUI Runner");
@@ -219,6 +222,12 @@ impl AiPanel {
             }
             if ui.button("ComfyUI Updater ↗").clicked() {
                 let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, host_target, "comfy"));
+            }
+            if ui.button("Workflows ↗").clicked() {
+                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, host_target, "workflows"));
+            }
+            if ui.button("LoRA Trainer ↗").clicked() {
+                let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, host_target, "trainer"));
             }
             if ui.button("Quick Audit").clicked() {
                 ctx.client.call_rpc_on(

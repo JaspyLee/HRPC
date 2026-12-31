@@ -784,6 +784,8 @@ mod tests {
             modules: mods,
             update: None,
             last_seen_epoch_s: None,
+            dns_name: None,
+            serve_routes: Default::default(),
         }
     }
 
@@ -832,6 +834,8 @@ mod tests {
                 modules: Vec::new(),
                 update: None,
                 fleet_address: None,
+                fleet_dns_name: None,
+                serve_routes: Default::default(),
             }),
             modules: vec![mod_item("telemetry"), mod_item("power")],
             peers: vec![

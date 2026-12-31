@@ -551,11 +551,15 @@ impl LmRunnerModule {
         let tel = self.probe_all();
         let active_openai = self.active_local_openai_url(&tel);
         let fleet_addr = hrpc_mesh::cached_self_address();
-        let fleet_bridge_url = fleet_addr
-            .as_deref()
-            .map(|ip| format!("http://{ip}:7472/proxy/lmchat/"));
-        let fleet_openai_url = match (active_openai.is_some(), fleet_addr.as_deref()) {
-            (true, Some(ip)) => Some(format!("http://{ip}:7472/proxy/openai/v1")),
+        let fleet_dns = hrpc_mesh::cached_self_dns_name();
+        let fleet_host = hrpc_mesh::cached_self_host();
+        let fleet_bridge_url = hrpc_mesh::cached_self_serve_url(cfg.bridge_port).or_else(|| {
+            fleet_host
+                .as_deref()
+                .map(|host| format!("http://{host}:7472/proxy/lmchat/"))
+        });
+        let fleet_openai_url = match (active_openai.is_some(), fleet_host.as_deref()) {
+            (true, Some(host)) => Some(format!("http://{host}:7472/proxy/openai/v1")),
             _ => None,
         };
         let models_count = catalog::scan_gguf_models(&cfg.model_dirs, &cfg.sidecar_dirs).len();
@@ -584,6 +588,7 @@ impl LmRunnerModule {
             "bridge_online": bridge_online,
             "bridge_url": format!("http://127.0.0.1:{}/", cfg.bridge_port),
             "fleet_address": fleet_addr,
+            "fleet_dns_name": fleet_dns,
             "fleet_bridge_url": fleet_bridge_url,
             "fleet_openai_url": fleet_openai_url,
             "control_mutex_held": self.control_mutex.lock().is_some(),
@@ -1146,6 +1151,8 @@ mod tests {
             modules: Vec::new(),
             update: None,
             last_seen_epoch_s: None,
+            dns_name: None,
+            serve_routes: Default::default(),
         }
     }
 

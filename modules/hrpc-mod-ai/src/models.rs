@@ -460,6 +460,53 @@ pub fn delete_model_bundle(models_dir: &str, rel_path: &str) -> Result<Vec<Strin
     Ok(removed)
 }
 
+pub fn update_model_meta(models_dir: &str, rel_path: &str, patch: &Value) -> Result<Value, String> {
+    let root = Path::new(models_dir);
+    let src = resolve_safe_path(root, rel_path)?;
+    let stem = src
+        .file_stem()
+        .ok_or_else(|| "missing stem".to_string())?
+        .to_string_lossy()
+        .to_string();
+    let parent = src
+        .parent()
+        .ok_or_else(|| "missing parent dir".to_string())?;
+    let cm_path = parent.join(format!("{stem}.cm-info.json"));
+    let mut obj = if cm_path.exists() {
+        fs::read_to_string(&cm_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+
+    if let Some(v) = patch.get("display_name").and_then(|x| x.as_str()) {
+        obj.insert("ModelName".into(), Value::String(v.to_string()));
+    }
+    if let Some(v) = patch.get("base_model").and_then(|x| x.as_str()) {
+        obj.insert("BaseModel".into(), Value::String(v.to_string()));
+    }
+    if let Some(v) = patch.get("notes").and_then(|x| x.as_str()) {
+        obj.insert("Notes".into(), Value::String(v.to_string()));
+    }
+    if let Some(v) = patch.get("trigger_words") {
+        obj.insert("TrainedWords".into(), v.clone());
+    }
+    if let Some(v) = patch.get("tags") {
+        obj.insert("Tags".into(), v.clone());
+    }
+    if let Some(v) = patch.get("preferred").and_then(|x| x.as_bool()) {
+        obj.insert("Preferred".into(), Value::Bool(v));
+    }
+
+    let updated = Value::Object(obj);
+    let body = serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())?;
+    fs::write(&cm_path, body).map_err(|e| format!("write sidecar: {e}"))?;
+    Ok(updated)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SmartSortMove {
     pub rel_path: String,

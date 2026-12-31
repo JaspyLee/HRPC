@@ -852,6 +852,53 @@ impl SurfacesPanel {
                     .changed();
             }
 
+            if st.pointer("/aura/sleep_animation").is_some() {
+                let mut sleep_anim = st
+                    .pointer("/aura/sleep_animation")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if ui.toggle(&mut sleep_anim, "Sleep Animation").changed() {
+                    ctx.client.call_rpc(
+                        "surfaces.set_aura",
+                        json!({ "sleep_animation": sleep_anim }),
+                        Some(format!("Sleep Animation -> {sleep_anim}")),
+                        true,
+                    );
+                }
+                ui.horizontal_wrap(|ui| {
+                    ui.caption("Speed:");
+                    for (spd, lbl) in [(0u8, "Low"), (1, "Med"), (2, "High")] {
+                        if ui.button(lbl).clicked() {
+                            ctx.client.call_rpc(
+                                "surfaces.set_aura",
+                                json!({ "speed": spd }),
+                                Some(format!("Aura speed -> {lbl}")),
+                                true,
+                            );
+                        }
+                    }
+                });
+                ui.horizontal_wrap(|ui| {
+                    ui.caption("Color:");
+                    for (name, hex) in [
+                        ("Cyan", "#38BDF8"),
+                        ("Violet", "#A78BFA"),
+                        ("Emerald", "#34D399"),
+                        ("Crimson", "#FB7185"),
+                        ("White", "#FFFFFF"),
+                    ] {
+                        if ui.button(name).clicked() {
+                            ctx.client.call_rpc(
+                                "surfaces.set_aura",
+                                json!({ "color1": hex }),
+                                Some(format!("Joystick color -> {name}")),
+                                true,
+                            );
+                        }
+                    }
+                });
+            }
+
             if ui.prominent_button("Test RGB Apply").clicked() {
                 ctx.client.call_rpc(
                     "surfaces.aura_test",
@@ -971,13 +1018,36 @@ impl SurfacesPanel {
                 }
             });
             ui.horizontal_wrap(|ui| {
-                ui.caption("Color:");
+                ui.caption("Color 1:");
                 for (name, rgb) in presets {
                     if ui.button(*name).clicked() {
                         ctx.client.call_rpc(
                             "surfaces.set_keyboard_rgb",
                             json!({ "color1": rgb }),
-                            Some(format!("Keyboard color -> {name}")),
+                            Some(format!("Keyboard color 1 -> {name}")),
+                            true,
+                        );
+                    }
+                }
+            });
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Color 2 & Speed:");
+                for (name, rgb) in presets {
+                    if ui.button(*name).clicked() {
+                        ctx.client.call_rpc(
+                            "surfaces.set_keyboard_rgb",
+                            json!({ "color2": rgb }),
+                            Some(format!("Keyboard color 2 -> {name}")),
+                            true,
+                        );
+                    }
+                }
+                for spd in ["Slow", "Medium", "Fast"] {
+                    if ui.button(spd).clicked() {
+                        ctx.client.call_rpc(
+                            "surfaces.set_keyboard_rgb",
+                            json!({ "speed": spd }),
+                            Some(format!("RGB speed -> {spd}")),
                             true,
                         );
                     }
@@ -1074,6 +1144,35 @@ impl SurfacesPanel {
                     );
                 }
             });
+            if let Some(ap) = st.get("aura_power") {
+                let mut kb_awake = ap.get("keyboard_awake").and_then(|v| v.as_bool()).unwrap_or(true);
+                let mut kb_sleep = ap.get("keyboard_sleep").and_then(|v| v.as_bool()).unwrap_or(false);
+                let mut rear_awake = ap.get("rear_awake").and_then(|v| v.as_bool()).unwrap_or(true);
+                let mut rear_sleep = ap.get("rear_sleep").and_then(|v| v.as_bool()).unwrap_or(false);
+                let mut changed_ap = false;
+                ui.horizontal_wrap(|ui| {
+                    ui.caption("Aura Power:");
+                    changed_ap |= ui.toggle(&mut kb_awake, "KB Awake").changed();
+                    changed_ap |= ui.toggle(&mut kb_sleep, "KB Sleep").changed();
+                    changed_ap |= ui.toggle(&mut rear_awake, "Rear Awake").changed();
+                    changed_ap |= ui.toggle(&mut rear_sleep, "Rear Sleep").changed();
+                });
+                if changed_ap {
+                    let mut next = ap.clone();
+                    if let Some(obj) = next.as_object_mut() {
+                        obj.insert("keyboard_awake".into(), json!(kb_awake));
+                        obj.insert("keyboard_sleep".into(), json!(kb_sleep));
+                        obj.insert("rear_awake".into(), json!(rear_awake));
+                        obj.insert("rear_sleep".into(), json!(rear_sleep));
+                    }
+                    ctx.client.call_rpc(
+                        "surfaces.set_aura_power",
+                        next,
+                        Some("Aura power zones updated".into()),
+                        true,
+                    );
+                }
+            }
             if ctx.snap.has_capability("side_button") || st.get("side_button_action").is_some() {
                 let cur_act = st
                     .get("side_button_action")

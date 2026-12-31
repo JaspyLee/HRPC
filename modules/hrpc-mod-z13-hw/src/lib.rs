@@ -825,6 +825,15 @@ pub fn register_z13_modules(
                         "smu_info": self.hub.smu().info_summary(),
                     }))
                 }
+                "tuning.get_fan_curves" => {
+                    let c = self.hub.cfg.lock();
+                    let p = c.profile(c.active_mode);
+                    Ok(json!({
+                        "cpu": p.cpu_fan,
+                        "gpu": p.gpu_fan,
+                        "apply_fans": p.apply_fans,
+                    }))
+                }
                 "tuning.set_fan_curve" => {
                     let fan_key = params.get("fan").and_then(|v| v.as_str()).unwrap_or("cpu");
                     let fan = match fan_key.to_ascii_lowercase().as_str() {
@@ -1603,6 +1612,20 @@ pub fn register_z13_modules(
                         results.push(format!("{}: {:?}", d.name, r));
                     }
                     Ok(json!({ "results": results }))
+                }
+                "peripherals.disconnect_slot" => {
+                    let slot = params
+                        .get("slot")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| "missing 'slot'".to_string())? as usize;
+                    let roster = controllers::scan_controllers();
+                    let dev = roster
+                        .devices
+                        .iter()
+                        .find(|d| d.slot_index == slot)
+                        .ok_or_else(|| format!("slot {slot} not found"))?;
+                    let res = controllers::disconnect_device(&dev.device_path, dev.kind, &dev.name);
+                    Ok(json!({ "ok": res.is_ok(), "device": dev.name, "result": format!("{res:?}") }))
                 }
                 "peripherals.test_haptics" => {
                     let slot = params.get("slot").and_then(|v| v.as_u64()).unwrap_or(1) as usize;

@@ -10,6 +10,7 @@ pub use wire::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_EDGE_PORT: u16 = 7472;
@@ -191,6 +192,10 @@ pub struct NodeManifest {
     pub update: Option<NodeUpdateSummary>,
     #[serde(default)]
     pub fleet_address: Option<String>,
+    #[serde(default)]
+    pub fleet_dns_name: Option<String>,
+    #[serde(default)]
+    pub serve_routes: BTreeMap<u16, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -269,6 +274,10 @@ pub struct PeerInfo {
     pub update: Option<NodeUpdateSummary>,
     #[serde(default)]
     pub last_seen_epoch_s: Option<u64>,
+    #[serde(default)]
+    pub dns_name: Option<String>,
+    #[serde(default)]
+    pub serve_routes: BTreeMap<u16, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

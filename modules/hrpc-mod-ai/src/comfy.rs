@@ -543,7 +543,7 @@ pub fn free_comfy_vram(cfg: &AiConfig) -> Result<String, String> {
     Ok(format!("Free VRAM HTTP {}", resp.status().as_u16()))
 }
 
-pub fn tail_comfy_logs(cfg: &AiConfig, max_lines: usize) -> Value {
+fn collect_comfy_log_paths(cfg: &AiConfig) -> Vec<PathBuf> {
     let mut candidates = vec![hrpc_hal::data_dir().join("comfyui_runner.log")];
     let root = if !cfg.comfy.root_dir.is_empty() {
         Some(PathBuf::from(&cfg.comfy.root_dir))
@@ -569,8 +569,49 @@ pub fn tail_comfy_logs(cfg: &AiConfig, max_lines: usize) -> Value {
             candidates.extend(logs);
         }
     }
+    candidates.into_iter().filter(|p| p.exists()).collect()
+}
 
-    let Some(path) = candidates.into_iter().find(|p| p.exists()) else {
+pub fn list_comfy_log_files(cfg: &AiConfig) -> Vec<Value> {
+    collect_comfy_log_paths(cfg)
+        .into_iter()
+        .map(|p| {
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("comfyui.log")
+                .to_string();
+            let meta = fs::metadata(&p).ok();
+            let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified_epoch_s = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            json!({
+                "name": name,
+                "size_bytes": size_bytes,
+                "modified_epoch_s": modified_epoch_s,
+            })
+        })
+        .collect()
+}
+
+pub fn tail_comfy_logs(cfg: &AiConfig, max_lines: usize, file_name: Option<&str>) -> Value {
+    let candidates = collect_comfy_log_paths(cfg);
+    let path = if let Some(req_name) = file_name.map(str::trim).filter(|s| !s.is_empty()) {
+        if req_name.contains('/') || req_name.contains('\\') || req_name.contains("..") {
+            return json!({ "path": null, "lines": [], "error": "invalid log filename" });
+        }
+        candidates
+            .into_iter()
+            .find(|p| p.file_name().and_then(|n| n.to_str()) == Some(req_name))
+    } else {
+        candidates.into_iter().next()
+    };
+
+    let Some(path) = path else {
         return json!({ "path": null, "lines": [] });
     };
 

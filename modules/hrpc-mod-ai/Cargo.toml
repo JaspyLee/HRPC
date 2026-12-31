@@ -8,6 +8,7 @@ license.workspace = true
 hrpc-proto.workspace = true
 hrpc-hal.workspace = true
 hrpc-core.workspace = true
+hrpc-mesh.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 parking_lot.workspace = true

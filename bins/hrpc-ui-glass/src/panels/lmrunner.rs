@@ -449,6 +449,12 @@ impl LmRunnerPanel {
             let est = p.get("est_vram_gb").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let fits = p.get("fits_vram").and_then(|v| v.as_bool()).unwrap_or(true);
             let is_act = key.eq_ignore_ascii_case(active_gufo);
+            ui.separator();
+            ui.horizontal_wrap(|ui| {
+                ui.strong(label);
+                ui.space(6.0);
+                ui.caption(&format!("(~{est:.0} GB)"));
+            });
             ui.horizontal_wrap(|ui| {
                 badge_pill(
                     ui,
@@ -460,7 +466,6 @@ impl LmRunnerPanel {
                     },
                 );
                 ui.space(6.0);
-                ui.label(&format!("{label}  (~{est:.0} GB)"));
                 let btn = if is_act {
                     ui.prominent_button("Active")
                 } else {
@@ -474,6 +479,10 @@ impl LmRunnerPanel {
                         Some(format!("Loading preset {key}…")),
                         true,
                     );
+                }
+                if !key.is_empty() && key != label {
+                    ui.space(6.0);
+                    ui.caption(key);
                 }
             });
         }
@@ -513,11 +522,9 @@ impl LmRunnerPanel {
                     let shards = m.get("shards").and_then(|v| v.as_u64()).unwrap_or(1);
                     let quant = m.get("quant").and_then(|v| v.as_str()).unwrap_or("unknown");
                     let mtp = m.get("has_mtp_sidecar").and_then(|v| v.as_bool()).unwrap_or(false);
-                    ui.horizontal(|ui| {
-                        ui.label(&format!(
-                            "{name}  •  {size:.1} GB  •  {quant}  •  {shards} shard(s){}",
-                            if mtp { " • MTP" } else { "" }
-                        ));
+                    ui.separator();
+                    ui.strong(name);
+                    ui.horizontal_wrap(|ui| {
                         if ui.button("Load Detached").clicked() {
                             ctx.client.call_rpc_on(
                                 target_owned(),
@@ -531,6 +538,14 @@ impl LmRunnerPanel {
                                 true,
                             );
                         }
+                        ui.space(6.0);
+                        badge_pill(ui, quant, Color::hex(0x38BDF8));
+                        if mtp {
+                            ui.space(4.0);
+                            badge_pill(ui, "MTP", Color::hex(0xA78BFA));
+                        }
+                        ui.space(6.0);
+                        ui.caption(&format!("{size:.1} GB  •  {shards} shard(s)"));
                     });
                 }
             }

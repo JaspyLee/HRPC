@@ -1509,6 +1509,8 @@ mod tests {
                 modules: vec![],
                 update: None,
                 fleet_address: None,
+                fleet_dns_name: None,
+                serve_routes: Default::default(),
             }),
             modules: vec![hrpc_proto::ModuleStatus {
                 id: "oem_updates".into(),
@@ -1547,6 +1549,8 @@ mod tests {
                 }],
                 update: None,
                 last_seen_epoch_s: None,
+                dns_name: None,
+                serve_routes: Default::default(),
             }],
             ..Default::default()
         };
@@ -1636,6 +1640,8 @@ mod tests {
                     ..Default::default()
                 }),
                 fleet_address: None,
+                fleet_dns_name: None,
+                serve_routes: Default::default(),
             }),
             peers: vec![
                 hrpc_proto::PeerInfo {
@@ -1657,6 +1663,8 @@ mod tests {
                         ..Default::default()
                     }),
                     last_seen_epoch_s: None,
+                    dns_name: None,
+                    serve_routes: Default::default(),
                 },
                 hrpc_proto::PeerInfo {
                     name: "self-echo".into(),
@@ -1672,6 +1680,8 @@ mod tests {
                     modules: vec![],
                     update: Some(hrpc_proto::NodeUpdateSummary::default()),
                     last_seen_epoch_s: None,
+                    dns_name: None,
+                    serve_routes: Default::default(),
                 },
             ],
             ..Default::default()

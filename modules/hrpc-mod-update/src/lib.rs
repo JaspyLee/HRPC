@@ -884,6 +884,8 @@ mod tests {
                 ..Default::default()
             }),
             last_seen_epoch_s: None,
+            dns_name: None,
+            serve_routes: Default::default(),
         }
     }
 

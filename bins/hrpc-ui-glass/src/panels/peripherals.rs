@@ -5,7 +5,12 @@ use rust_glass::prelude::*;
 use serde_json::json;
 
 #[derive(Default)]
-pub struct PeripheralsPanel;
+pub struct PeripheralsPanel {
+    show_tv_cfg: bool,
+    tv_ip_buf: String,
+    tv_mac_buf: String,
+    tv_synced: bool,
+}
 
 impl PeripheralsPanel {
     fn render_controllers(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
@@ -35,8 +40,51 @@ impl PeripheralsPanel {
                     let tr = d.get("transport").and_then(|x| x.as_str()).unwrap_or("");
                     let vid = d.get("vid").and_then(|x| x.as_str()).unwrap_or("");
                     let pid = d.get("pid").and_then(|x| x.as_str()).unwrap_or("");
-                    ui.label(&format!("Slot {slot}: {name} [{kind}] ({tr}) {vid}:{pid}"));
+                    let mac = d.get("mac").and_then(|x| x.as_str()).unwrap_or("");
+                    ui.horizontal_wrap(|ui| {
+                        ui.label(&format!("Slot {slot}: {name} [{kind}] ({tr}) {vid}:{pid}"));
+                        if ctx.snap.has_capability("haptics") && ui.button("Rumble").clicked() {
+                            ctx.client.call_rpc(
+                                "peripherals.test_haptics",
+                                json!({ "slot": slot }),
+                                Some(format!("Rumble -> {name}")),
+                                false,
+                            );
+                        }
+                        if ui.button("Disconnect").clicked() {
+                            if !mac.is_empty() {
+                                ctx.client.call_rpc(
+                                    "peripherals.disconnect_bt",
+                                    json!({ "mac": mac }),
+                                    Some(format!("Disconnecting {name}")),
+                                    true,
+                                );
+                            } else {
+                                ctx.client.call_rpc(
+                                    "peripherals.disconnect_slot",
+                                    json!({ "slot": slot }),
+                                    Some(format!("Disconnecting {name}")),
+                                    true,
+                                );
+                            }
+                        }
+                    });
                 }
+            }
+        }
+        if ctx.snap.has_capability("audio_devices")
+            && let Some(sinks) = p.and_then(|v| v.pointer("/audio/sinks").and_then(|x| x.as_array()))
+            && !sinks.is_empty()
+        {
+            ui.separator();
+            ui.caption("Audio Outputs:");
+            for s in sinks.iter().take(4) {
+                let sname = s.get("name").and_then(|x| x.as_str()).unwrap_or("Audio");
+                let is_def = s.get("default").and_then(|x| x.as_bool()).unwrap_or(false);
+                ui.caption(&format!(
+                    "{} {sname}",
+                    if is_def { "• [Default]" } else { "•" }
+                ));
             }
         }
 
@@ -103,10 +151,48 @@ impl PeripheralsPanel {
                     true,
                 );
             }
+            if ui.button("Audio Devices").clicked() {
+                ctx.client.call_rpc(
+                    "ds_bt_mic.devices",
+                    json!({}),
+                    Some("Refreshed WASAPI devices".into()),
+                    false,
+                );
+            }
+            if ui.button("Register HidHide").clicked() {
+                ctx.client.call_rpc(
+                    "ds_bt_mic.register_hidhide",
+                    json!({}),
+                    Some("HidHide registration requested".into()),
+                    false,
+                );
+            }
         });
+        if let Some(devs) = ctx
+            .snap
+            .rpc("ds_bt_mic.devices")
+            .and_then(|v| v.get("devices").and_then(|x| x.as_array()))
+            && !devs.is_empty()
+        {
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Route To:");
+                for d in devs.iter().take(4) {
+                    let id = d.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                    let name = d.get("name").and_then(|x| x.as_str()).unwrap_or("Device");
+                    if ui.button(name).clicked() && !id.is_empty() {
+                        ctx.client.call_rpc(
+                            "ds_bt_mic.configure",
+                            json!({ "output_device_id": id }),
+                            Some(format!("Output -> {name}")),
+                            true,
+                        );
+                    }
+                }
+            });
+        }
     }
 
-    fn render_av(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+    fn render_av(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         let av = ctx.snap.rpc("av.status");
         ui.heading("Display & External AV");
         if let Some(d) = av.and_then(|v| v.get("display"))
@@ -146,6 +232,28 @@ impl PeripheralsPanel {
                     true,
                 );
             }
+            if ctx.snap.has_capability("dock_desktop_watcher") {
+                let mut cold = dock.get("switch_on_cold_boot").and_then(|v| v.as_bool()).unwrap_or(false);
+                let mut undock = dock.get("return_to_gamemode_on_undock").and_then(|v| v.as_bool()).unwrap_or(false);
+                ui.horizontal_wrap(|ui| {
+                    if ui.toggle(&mut cold, "Cold-Boot Desktop").changed() {
+                        ctx.client.call_rpc("av.set_dock_config", json!({ "switch_on_cold_boot": cold }), Some("Updated cold-boot dock".into()), true);
+                    }
+                    if ui.toggle(&mut undock, "Undock -> GameMode").changed() {
+                        ctx.client.call_rpc("av.set_dock_config", json!({ "return_to_gamemode_on_undock": undock }), Some("Updated undock GameMode".into()), true);
+                    }
+                });
+            }
+        }
+        if let Some(mut auto60) = av.and_then(|v| v.pointer("/display/auto_60hz_on_battery").and_then(|x| x.as_bool()))
+            && ui.toggle(&mut auto60, "Auto 60 Hz on Battery").changed()
+        {
+            ctx.client.call_rpc(
+                "av.set_auto_hz",
+                json!({ "enabled": auto60 }),
+                Some(format!("Auto 60Hz -> {auto60}")),
+                true,
+            );
         }
         if ctx.snap.has_capability("display_vrr") {
             let cur_vrr = av
@@ -272,15 +380,25 @@ impl PeripheralsPanel {
                         true,
                     );
                 }
-            } else if ctx.snap.has_capability("tv_wake")
-                && ui.button("Wake Display / TV").clicked()
-            {
-                ctx.client.call_rpc(
-                    "av.wake_tv",
-                    json!({}),
-                    Some("Wake signal sent".into()),
-                    true,
-                );
+            } else if ctx.snap.has_capability("tv_wake") {
+                if ui.button("Wake Display / TV").clicked() {
+                    ctx.client.call_rpc(
+                        "av.wake_tv",
+                        json!({}),
+                        Some("Wake signal sent".into()),
+                        true,
+                    );
+                }
+                if ui
+                    .button(if self.show_tv_cfg {
+                        "Hide TV Setup"
+                    } else {
+                        "LG WebOS Setup"
+                    })
+                    .clicked()
+                {
+                    self.show_tv_cfg = !self.show_tv_cfg;
+                }
             }
             if ctx.snap.has_capability("session_switch") {
                 if ui.button("Desktop Mode").clicked() {
@@ -301,6 +419,68 @@ impl PeripheralsPanel {
                 }
             }
         });
+
+        if self.show_tv_cfg && ctx.snap.has_capability("tv_wake") {
+            let tv = av.and_then(|v| v.get("tv_wake"));
+            if !self.tv_synced
+                && let Some(tv_obj) = tv
+            {
+                self.tv_ip_buf = tv_obj.get("tv_ip").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                self.tv_mac_buf = tv_obj.get("tv_mac").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                self.tv_synced = true;
+            }
+            let paired = tv.and_then(|v| v.get("paired").and_then(|x| x.as_bool())).unwrap_or(false);
+            let mut tv_en = tv.and_then(|v| v.get("enabled").and_then(|x| x.as_bool())).unwrap_or(false);
+            let mut quiet = tv.and_then(|v| v.get("quiet_hours_enabled").and_then(|x| x.as_bool())).unwrap_or(false);
+            ui.separator();
+            ui.horizontal_wrap(|ui| {
+                ui.caption("LG WebOS TV:");
+                badge_pill(
+                    ui,
+                    if paired { "PAIRED" } else { "UNPAIRED" },
+                    if paired { Color::hex(0x34D399) } else { Color::hex(0xFBBF24) },
+                );
+                if ui.toggle(&mut tv_en, "TV Auto-Wake").changed() {
+                    ctx.client.call_rpc("av.set_tv_config", json!({ "enabled": tv_en }), Some("TV Auto-Wake updated".into()), true);
+                }
+                if ui.toggle(&mut quiet, "Quiet Hours").changed() {
+                    ctx.client.call_rpc("av.set_tv_config", json!({ "quiet_hours_enabled": quiet }), Some("Quiet hours updated".into()), true);
+                }
+            });
+            ui.horizontal_wrap(|ui| {
+                ui.add(TextEdit::new(&mut self.tv_ip_buf).hint("TV IP").width(120.0));
+                ui.add(TextEdit::new(&mut self.tv_mac_buf).hint("TV MAC").width(135.0));
+                if ui.button("Save TV").clicked() {
+                    ctx.client.call_rpc(
+                        "av.set_tv_config",
+                        json!({ "tv_ip": self.tv_ip_buf.trim(), "tv_mac": self.tv_mac_buf.trim() }),
+                        Some("TV config saved".into()),
+                        true,
+                    );
+                }
+                if ui.prominent_button("Pair TV").clicked() {
+                    ctx.client.call_rpc(
+                        "av.pair_tv",
+                        json!({ "tv_ip": self.tv_ip_buf.trim() }),
+                        Some("Accept prompt on LG TV screen…".into()),
+                        true,
+                    );
+                }
+            });
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Switch Input:");
+                for port in 1..=4u8 {
+                    if ui.button(&format!("HDMI {port}")).clicked() {
+                        ctx.client.call_rpc(
+                            "av.switch_hdmi",
+                            json!({ "port": port }),
+                            Some(format!("Switching TV -> HDMI {port}")),
+                            false,
+                        );
+                    }
+                }
+            });
+        }
     }
 }
 

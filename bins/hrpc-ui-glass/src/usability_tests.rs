@@ -150,6 +150,8 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
         modules: modules.clone(),
         update: None,
         fleet_address: None,
+        fleet_dns_name: None,
+        serve_routes: Default::default(),
     };
 
     let edge = EdgeStatus {
@@ -206,6 +208,8 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
             modules: Vec::new(),
             update: None,
             last_seen_epoch_s: None,
+            dns_name: None,
+            serve_routes: Default::default(),
         },
         PeerInfo {
             name: "rog-flow".into(),
@@ -227,6 +231,8 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
             )],
             update: None,
             last_seen_epoch_s: None,
+            dns_name: None,
+            serve_routes: Default::default(),
         },
         PeerInfo {
             name: "jaspers-mac-mini".into(),
@@ -242,6 +248,8 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
             modules: Vec::new(),
             update: None,
             last_seen_epoch_s: None,
+            dns_name: None,
+            serve_routes: Default::default(),
         },
     ];
 

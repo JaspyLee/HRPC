@@ -251,6 +251,8 @@ mod tests {
             ],
             update: None,
             last_seen_epoch_s: None,
+            dns_name: None,
+            serve_routes: Default::default(),
         };
         let snap = UiSnapshot {
             online: true,

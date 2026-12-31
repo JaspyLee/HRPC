@@ -65,6 +65,7 @@ struct EdgeState {
     slot_a: Mutex<ManagedSlot>,
     slot_b: Mutex<ManagedSlot>,
     client: reqwest::Client,
+    stream_client: reqwest::Client,
     started_at: Instant,
     op_lock: tokio::sync::Mutex<()>,
 }
@@ -545,6 +546,7 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
         .map(|pq| pq.as_str())
         .unwrap_or("/");
     let target_url = format!("http://127.0.0.1:{port}{path_and_query}");
+    let is_proxy = path_and_query.starts_with("/proxy/");
     let method = req.method().clone();
     let content_type = req
         .headers()
@@ -566,6 +568,11 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
         .get("x-hrpc-setup-token")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let cookie = req
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
 
     let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
         Ok(b) => b,
@@ -574,7 +581,8 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
         }
     };
 
-    let mut out_req = state.client.request(method, &target_url);
+    let http_client = if is_proxy { &state.stream_client } else { &state.client };
+    let mut out_req = http_client.request(method, &target_url);
     if let Some(ct) = content_type {
         out_req = out_req.header(reqwest::header::CONTENT_TYPE, ct);
     }
@@ -586,6 +594,9 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
     }
     if let Some(tok) = setup_token {
         out_req = out_req.header("x-hrpc-setup-token", tok);
+    }
+    if let Some(ck) = cookie {
+        out_req = out_req.header(reqwest::header::COOKIE, ck);
     }
     if !body_bytes.is_empty() {
         out_req = out_req.body(body_bytes);
@@ -605,7 +616,13 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.to_string());
-            let bytes = resp.bytes().await.unwrap_or_default();
+            let set_cookies: Vec<String> = resp
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .map(|s| s.to_string())
+                .collect();
             let mut builder = Response::builder().status(status);
             if let Some(ct) = ct {
                 builder = builder.header(header::CONTENT_TYPE, ct);
@@ -613,7 +630,10 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
             if let Some(loc) = loc {
                 builder = builder.header(header::LOCATION, loc);
             }
-            builder.body(Body::from(bytes)).unwrap_or_else(|_| {
+            for sc in set_cookies {
+                builder = builder.header(header::SET_COOKIE, sc);
+            }
+            builder.body(Body::from_stream(resp.bytes_stream())).unwrap_or_else(|_| {
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
             })
         }
@@ -688,6 +708,10 @@ async fn main() {
         .timeout(Duration::from_secs(30))
         .build()
         .expect("build edge reqwest client");
+    let stream_client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .expect("build edge streaming client");
 
     let state = Arc::new(EdgeState {
         cfg: cfg.clone(),
@@ -712,6 +736,7 @@ async fn main() {
             last_version: None,
         }),
         client,
+        stream_client,
         started_at: Instant::now(),
         op_lock: tokio::sync::Mutex::new(()),
     });
