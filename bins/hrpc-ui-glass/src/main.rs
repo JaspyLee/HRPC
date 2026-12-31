@@ -12,6 +12,8 @@ mod icon;
 mod layout;
 mod panels;
 mod platform;
+#[cfg(test)]
+mod usability_tests;
 
 use app::HrpcGlassApp;
 use clap::Parser;

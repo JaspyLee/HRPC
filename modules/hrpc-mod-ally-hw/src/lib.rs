@@ -281,8 +281,16 @@ pub fn register_linux_handheld_modules(
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "AMD AMDGPU".to_string());
+            let power_source_label = if s.battery.usb_pd_online {
+                "PD"
+            } else if s.battery.ac_online {
+                "AC"
+            } else {
+                "BAT"
+            };
             json!({
                 "active_mode": active_mode,
+                "power_source_label": power_source_label,
                 "cpu": {
                     "temp_c": s.cpu_temp_c,
                     "ppt_w": s.apu_ppt_w,
@@ -313,6 +321,7 @@ pub fn register_linux_handheld_modules(
                     "present": s.battery.present,
                     "status": s.battery.status,
                     "capacity_pct": s.battery.capacity_pct,
+                    "percent": s.battery.capacity_pct,
                     "power_w": s.battery.power_w,
                     "voltage_v": s.battery.voltage_v,
                     "energy_wh": s.battery.energy_wh,

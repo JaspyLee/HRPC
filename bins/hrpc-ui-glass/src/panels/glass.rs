@@ -61,17 +61,18 @@ impl GlassSettingsPanel {
             .iter()
             .position(|d| *d == ctx.cfg.density_mode)
             .unwrap_or(0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             ui.label("Pane Density");
             ui.space(6.0);
-            if ComboBox::new(&mut den_idx, &den_labels).width(220.0).show(ui) {
+            let cb_w = ui.available_width().min(220.0).max(120.0);
+            if ComboBox::new(&mut den_idx, &den_labels).width(cb_w).show(ui) {
                 ctx.cfg.density_mode = DensityMode::ALL[den_idx];
                 changed = true;
             }
         });
 
         let has_override = ctx.cfg.display_overrides.contains_key(&ctx.display.display_key);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             if ui.button("Auto Scale").clicked() {
                 ctx.cfg.ui_scale = 0.0;
                 changed = true;
@@ -107,10 +108,11 @@ impl GlassSettingsPanel {
             .iter()
             .position(|m| *m == ctx.cfg.layout_mode)
             .unwrap_or(0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             ui.label("Form Factor");
             ui.space(8.0);
-            if ComboBox::new(&mut ff_idx, &ff_labels).width(210.0).show(ui) {
+            let cb_w = ui.available_width().min(210.0).max(120.0);
+            if ComboBox::new(&mut ff_idx, &ff_labels).width(cb_w).show(ui) {
                 ctx.cfg.layout_mode = FormFactorMode::ALL[ff_idx];
                 changed = true;
             }
@@ -121,10 +123,11 @@ impl GlassSettingsPanel {
             .iter()
             .position(|a| *a == ctx.cfg.accent_preset)
             .unwrap_or(0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             ui.label("Accent Color");
             ui.space(8.0);
-            if ComboBox::new(&mut acc_idx, &acc_labels).width(210.0).show(ui) {
+            let cb_w = ui.available_width().min(210.0).max(120.0);
+            if ComboBox::new(&mut acc_idx, &acc_labels).width(cb_w).show(ui) {
                 ctx.cfg.accent_preset = AccentPreset::ALL[acc_idx];
                 changed = true;
             }
@@ -177,10 +180,11 @@ impl GlassSettingsPanel {
             .iter()
             .position(|q| *q == ctx.cfg.glass_quality)
             .unwrap_or(0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             ui.label("GPU Quality");
             ui.space(8.0);
-            if ComboBox::new(&mut q_idx, &q_labels).width(210.0).show(ui) {
+            let cb_w = ui.available_width().min(210.0).max(120.0);
+            if ComboBox::new(&mut q_idx, &q_labels).width(cb_w).show(ui) {
                 ctx.cfg.glass_quality = QualityPreset::ALL[q_idx];
                 changed = true;
             }
@@ -212,25 +216,38 @@ impl GlassSettingsPanel {
         ui.horizontal_wrap(|ui| {
             ui.label("Fullscreen Background");
             ui.space(8.0);
+            let cb_w = ui.available_width().min(240.0).max(120.0);
             if ComboBox::new(&mut fs_bg_idx, &fs_bg_labels)
-                .width(240.0)
+                .width(cb_w)
                 .show(ui)
             {
                 ctx.cfg.fullscreen_backdrop = FullscreenBackdropMode::ALL[fs_bg_idx];
                 changed = true;
             }
         });
+        match ctx.cfg.fullscreen_backdrop {
+            FullscreenBackdropMode::SystemWallpaper
+                if !ctx.platform_caps.supports_desktop_wallpaper =>
+            {
+                ui.caption("No compatible OS wallpaper detected; using Liquid Glass backdrop.");
+            }
+            FullscreenBackdropMode::LiveDesktop if !ctx.platform_caps.supports_desktop_lens => {
+                ui.caption("Live desktop capture unavailable on this compositor; using Liquid Glass backdrop.");
+            }
+            _ => {}
+        }
         if ctx.cfg.borderless_fullscreen && ctx.cfg.reduce_transparency {
             ui.caption("Tip: Turn off Reduce Transparency for clear glass refraction over the desktop.");
         }
         ui.separator();
 
         let bg_names: Vec<&str> = BACKDROPS.iter().map(|b| b.name).collect();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             ui.label("Procedural Wallpaper");
             ui.space(8.0);
+            let cb_w = ui.available_width().min(210.0).max(120.0);
             if ComboBox::new(&mut ctx.cfg.backdrop_idx, &bg_names)
-                .width(210.0)
+                .width(cb_w)
                 .show(ui)
             {
                 ctx.cfg.custom_backdrop_path.clear();
@@ -239,7 +256,7 @@ impl GlassSettingsPanel {
         });
 
         let tw = ctx.display.input_width(ui.available_width(), 0.55);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             let before = ctx.cfg.custom_backdrop_path.clone();
             ui.add(
                 TextEdit::new(&mut ctx.cfg.custom_backdrop_path)
@@ -268,10 +285,11 @@ impl GlassSettingsPanel {
                 .iter()
                 .position(|m| *m == ctx.cfg.glass_os_backdrop)
                 .unwrap_or(0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 ui.label("OS Compositor");
                 ui.space(8.0);
-                if ComboBox::new(&mut os_idx, &os_labels).width(210.0).show(ui) {
+                let cb_w = ui.available_width().min(210.0).max(120.0);
+                if ComboBox::new(&mut os_idx, &os_labels).width(cb_w).show(ui) {
                     ctx.cfg.glass_os_backdrop = OsBackdropMode::ALL[os_idx];
                     changed = true;
                 }

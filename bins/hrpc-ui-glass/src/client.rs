@@ -434,6 +434,24 @@ impl ClientHandle {
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::SeqCst);
     }
+
+    #[cfg(test)]
+    pub fn mock(initial: UiSnapshot) -> (Self, Receiver<UiAction>) {
+        let (tx, rx) = unbounded::<UiAction>();
+        let (_toast_tx, toast_rx) = unbounded::<String>();
+        let handle = Self {
+            snapshot: Arc::new(Mutex::new(initial)),
+            toasts: toast_rx,
+            base_url: "http://127.0.0.1:0".to_string(),
+            tx,
+            active_polls: Arc::new(Mutex::new(Vec::new())),
+            fast_poll_method: Arc::new(Mutex::new(None)),
+            poll_interval_ms: Arc::new(AtomicU64::new(5000)),
+            waker: Arc::new(Mutex::new(None)),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        (handle, rx)
+    }
 }
 
 fn call_rpc(

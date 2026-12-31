@@ -32,12 +32,15 @@ impl FleetPanel {
             for s in &e.slots {
                 let mb = s.rss_bytes as f64 / 1_048_576.0;
                 let hash = s.binary_hash.as_deref().unwrap_or("—");
+                let pid_lbl = s
+                    .pid
+                    .map(|p| format!("PID {p}"))
+                    .unwrap_or_else(|| "stopped".into());
                 ui.label(&format!(
-                    "Slot {} ({})  •  :{}  •  PID {:?}  •  Healthy: {}  •  {mb:.1} MB  •  {hash}",
+                    "Slot {} ({})  •  :{}  •  {pid_lbl}  •  Healthy: {}  •  {mb:.1} MB  •  {hash}",
                     s.slot.as_str().to_uppercase(),
                     s.role.as_str(),
                     s.port,
-                    s.pid,
                     s.healthy
                 ));
             }

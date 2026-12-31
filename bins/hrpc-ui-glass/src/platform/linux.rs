@@ -4,6 +4,7 @@ use rust_glass::winit::window::Window;
 use rust_glass::Waker;
 use std::fs::{File, OpenOptions};
 use std::os::unix::io::AsRawFd;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 
@@ -16,14 +17,92 @@ fn command_exists(bin: &str) -> bool {
     std::env::split_paths(&path).any(|dir| dir.join(bin).is_file())
 }
 
+fn is_decodable_wallpaper(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "bmp" | "gif"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn normalize_wallpaper_uri(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('\'').trim_matches('"');
+    let unprefixed = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    let decoded = unprefixed.replace("%20", " ");
+    let path = PathBuf::from(&decoded);
+    if is_decodable_wallpaper(&path) {
+        return Some(decoded);
+    }
+    if path.is_dir() {
+        let images_dir = path.join("contents").join("images");
+        if let Ok(entries) = std::fs::read_dir(images_dir) {
+            for entry in entries.flatten() {
+                let candidate = entry.path();
+                if is_decodable_wallpaper(&candidate) {
+                    return Some(candidate.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn detect_desktop_wallpaper_path() -> Option<String> {
+    // 1. KDE Plasma (Bazzite Deck / Kinoite Desktop Mode)
+    let kde_cfg = hrpc_hal::config_dir()
+        .parent()
+        .map(|p| p.join("plasma-org.kde.plasma.desktop-appletsrc"))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/plasma-org.kde.plasma.desktop-appletsrc")));
+    if let Some(cfg_path) = kde_cfg
+        && let Ok(text) = std::fs::read_to_string(cfg_path)
+    {
+        for line in text.lines() {
+            if let Some(val) = line.trim().strip_prefix("Image=")
+                && let Some(valid) = normalize_wallpaper_uri(val)
+            {
+                return Some(valid);
+            }
+        }
+    }
+
+    // 2. GNOME / gsettings
+    if command_exists("gsettings") {
+        for key in ["picture-uri-dark", "picture-uri"] {
+            if let Ok(out) = Command::new("gsettings")
+                .args(["get", "org.gnome.desktop.background", key])
+                .output()
+                && out.status.success()
+            {
+                let s = String::from_utf8_lossy(&out.stdout);
+                if let Some(valid) = normalize_wallpaper_uri(&s) {
+                    return Some(valid);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub struct PlatformHost {
     has_file_picker: bool,
+    wallpaper_path: Option<String>,
 }
 
 impl PlatformHost {
     pub fn new() -> Arc<Self> {
         let has_file_picker = command_exists("kdialog") || command_exists("zenity");
-        Arc::new(Self { has_file_picker })
+        let wallpaper_path = detect_desktop_wallpaper_path();
+        Arc::new(Self {
+            has_file_picker,
+            wallpaper_path,
+        })
     }
 
     pub fn capabilities(&self) -> PlatformCapabilities {
@@ -33,7 +112,7 @@ impl PlatformHost {
             supports_native_file_picker: self.has_file_picker,
             supports_native_borderless_fullscreen: false,
             supports_taskbar_hide: false,
-            supports_desktop_wallpaper: false,
+            supports_desktop_wallpaper: self.wallpaper_path.is_some(),
         }
     }
 
@@ -54,7 +133,7 @@ impl PlatformHost {
     }
 
     pub fn desktop_wallpaper_path(&self) -> Option<String> {
-        None
+        self.wallpaper_path.clone()
     }
 
     pub fn sync_desktop_lens(&self, _enabled: bool) -> bool {

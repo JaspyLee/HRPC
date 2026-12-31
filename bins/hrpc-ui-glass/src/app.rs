@@ -241,16 +241,38 @@ impl HrpcGlassApp {
             self.backdrop_img
         };
 
+        let fallback_op = bg_op.max(0.88);
         let mut p = ctx.background();
         let mask = p.add_mask(shell, shell_corner, false, Default::default());
         p.with_mask(mask, |p| {
             if self.cfg.borderless_fullscreen {
                 match self.cfg.fullscreen_backdrop {
-                    FullscreenBackdropMode::LiveDesktop => {}
+                    FullscreenBackdropMode::LiveDesktop => {
+                        if !self.platform.capabilities().supports_desktop_lens
+                            && self.desktop_lens_img.is_none()
+                            && let Some(id) = active_img
+                        {
+                            p.image(
+                                shell,
+                                0.0,
+                                id,
+                                rect(0.0, 0.0, 1.0, 1.0),
+                                Color::white(fallback_op),
+                            );
+                        }
+                    }
                     FullscreenBackdropMode::SystemWallpaper => {
                         if let Some((id, iw, ih)) = self.desktop_wallpaper_img {
                             let uv = cover_uv(iw, ih, shell.width(), shell.height());
                             p.image(shell, 0.0, id, uv, Color::WHITE);
+                        } else if let Some(id) = active_img {
+                            p.image(
+                                shell,
+                                0.0,
+                                id,
+                                rect(0.0, 0.0, 1.0, 1.0),
+                                Color::white(fallback_op),
+                            );
                         }
                     }
                     FullscreenBackdropMode::GlassBackdrop => {
@@ -355,11 +377,31 @@ impl HrpcGlassApp {
                         if let Some(gt) = tel.pointer("/gpu/temp_c").and_then(|v| v.as_f64()) {
                             ui.caption(&format!("• GPU {gt:.0}°C"));
                         }
-                        if let Some(bp) = tel.pointer("/battery/percent").and_then(|v| v.as_u64()) {
+                        if let Some(bp) = tel
+                            .pointer("/battery/percent")
+                            .or_else(|| tel.pointer("/battery/capacity_pct"))
+                            .and_then(|v| v.as_u64())
+                        {
                             let src = tel
                                 .get("power_source_label")
                                 .and_then(|v| v.as_str())
-                                .unwrap_or("DC");
+                                .unwrap_or_else(|| {
+                                    if tel
+                                        .pointer("/battery/usb_pd_online")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false)
+                                    {
+                                        "PD"
+                                    } else if tel
+                                        .pointer("/battery/ac_online")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false)
+                                    {
+                                        "AC"
+                                    } else {
+                                        "BAT"
+                                    }
+                                });
                             ui.separator();
                             ui.styled_text(
                                 &format!("Bat {bp}% • {src}"),
@@ -397,7 +439,7 @@ impl HrpcGlassApp {
                             display.ui_scale * 100.0,
                             display.density.label()
                         );
-                        if ui.add(Button::new(&scale_lbl).clear()).clicked() {
+                        if ui.add(Button::new(&scale_lbl).plain()).clicked() {
                             self.cfg.density_mode = match display.density {
                                 crate::config::EffectiveDensity::Compact => DensityMode::Balanced,
                                 crate::config::EffectiveDensity::Balanced => DensityMode::Spacious,
@@ -754,13 +796,44 @@ impl App for HrpcGlassApp {
             ctx.request_relayout();
         }
 
-        self.draw_resize_handles(ctx);
+        if !self.cfg.borderless_fullscreen {
+            self.draw_resize_handles(ctx);
+        }
 
         if let Some(since) = self.config_dirty_since
             && since.elapsed().as_millis() >= 350
         {
             let _ = self.cfg.save();
             self.config_dirty_since = None;
+        }
+    }
+}
+
+#[cfg(test)]
+impl HrpcGlassApp {
+    pub fn borderless_fullscreen(&self) -> bool {
+        self.cfg.borderless_fullscreen
+    }
+
+    pub fn tab_idx(&self) -> usize {
+        self.tab_idx
+    }
+
+    pub fn visible_tab_ids(&self, snap: &UiSnapshot) -> Vec<&'static str> {
+        self.registry
+            .visible_indices(snap)
+            .into_iter()
+            .filter_map(|i| self.registry.get(i).map(|p| p.id()))
+            .collect()
+    }
+
+    pub fn set_tab_by_id(&mut self, id: &str, snap: &UiSnapshot) -> bool {
+        let visible = self.registry.visible_indices(snap);
+        if let Some(pos) = self.registry.index_by_id(&visible, id) {
+            self.tab_idx = pos;
+            true
+        } else {
+            false
         }
     }
 }

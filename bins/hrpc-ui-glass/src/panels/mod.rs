@@ -74,6 +74,11 @@ impl PanelRegistry {
             .collect()
     }
 
+    #[cfg(test)]
+    pub fn get(&self, idx: usize) -> Option<&dyn GlassPanel> {
+        self.panels.get(idx).map(|b| &**b)
+    }
+
     pub fn get_mut(&mut self, idx: usize) -> Option<&mut dyn GlassPanel> {
         match self.panels.get_mut(idx) {
             Some(b) => Some(&mut **b),

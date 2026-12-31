@@ -408,10 +408,11 @@ impl ControlPanel {
                     if self.sched_idx >= refs.len() {
                         self.sched_idx = 0;
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrap(|ui| {
                         ui.label("CPU Scheduler");
                         ui.space(8.0);
-                        if ComboBox::new(&mut self.sched_idx, &refs).width(180.0).show(ui) {
+                        let cb_w = ui.available_width().min(180.0).max(120.0);
+                        if ComboBox::new(&mut self.sched_idx, &refs).width(cb_w).show(ui) {
                             let chosen = refs[self.sched_idx];
                             ctx.client.call_rpc(
                                 "tuning.set_cpu_scheduler",
@@ -431,7 +432,7 @@ impl ControlPanel {
                     format!("Battery Charge Ceiling: {:.0}%", self.charge_limit_pct)
                 };
                 ui.label(&lim_label);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     if ui
                         .add(
                             Slider::new(&mut self.charge_limit_pct, 40.0..=100.0)
@@ -466,12 +467,12 @@ impl ControlPanel {
                     .and_then(|v| v.get("max_watts").and_then(|x| x.as_f64()))
                     .unwrap_or(93.0) as f32;
                 ui.separator();
-                ui.label(&format!(
-                    "APU Power Limits — SPL {:.0}W  •  sPPT {:.0}W  •  fPPT {:.0}W",
-                    self.spl_w, self.sppt_w, self.fppt_w
-                ));
+                ui.label("APU Power Limits");
+                ui.caption(&format!("SPL (Sustained): {:.0}W", self.spl_w));
                 ui.add(Slider::new(&mut self.spl_w, min_w..=max_w).step(1.0).width(slider_w));
+                ui.caption(&format!("sPPT (Slow Boost): {:.0}W", self.sppt_w));
                 ui.add(Slider::new(&mut self.sppt_w, min_w..=max_w).step(1.0).width(slider_w));
+                ui.caption(&format!("fPPT (Fast Boost): {:.0}W", self.fppt_w));
                 ui.add(Slider::new(&mut self.fppt_w, min_w..=max_w).step(1.0).width(slider_w));
                 if ui.prominent_button("Apply TDP Limits").clicked() {
                     ctx.client.call_rpc(
@@ -981,14 +982,17 @@ impl GlassPanel for ControlPanel {
             self.charge_limit_pct = if raw_lim <= 0.0 { 100.0 } else { raw_lim.clamp(40.0, 100.0) };
             self.spl_w = t
                 .pointer("/profile/spl_watts")
+                .or_else(|| t.pointer("/profile/spl_w"))
                 .and_then(|v| v.as_f64())
                 .unwrap_or(50.0) as f32;
             self.sppt_w = t
                 .pointer("/profile/sppt_watts")
+                .or_else(|| t.pointer("/profile/sppt_w"))
                 .and_then(|v| v.as_f64())
                 .unwrap_or(62.0) as f32;
             self.fppt_w = t
                 .pointer("/profile/fppt_watts")
+                .or_else(|| t.pointer("/profile/fppt_w"))
                 .and_then(|v| v.as_f64())
                 .unwrap_or(84.0) as f32;
             self.apu_smu_apply = t
