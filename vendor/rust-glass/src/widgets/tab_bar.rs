@@ -29,12 +29,19 @@ impl<'a> TabBar<'a> {
     /// when the selection changed.
     pub fn show_at(self, ctx: &mut Context, id: Id, center: Vec2) -> bool {
         let n = self.tabs.len().max(1);
-        // Neighbouring selections overlap a little, as the pill is wider than
-        // the distance between tabs.
-        let pitch = 77.0;
-        let pill = vec2(86.0, 54.0);
-        let pad = 4.0;
-        let blob = vec2(112.0, 77.0);
+        let touch = ctx.theme.is_touch_layout();
+        let pad = if touch { 5.0 } else { 4.0 };
+        let base_pitch = if touch { 84.0 } else { 77.0 };
+        let pill_h = if touch { 60.0 } else { 54.0 };
+        let max_bar_w = (ctx.screen.width() - 24.0).max(320.0);
+        let natural_w = base_pitch * (n - 1) as f32 + (base_pitch + 9.0) + pad * 2.0;
+        let pitch = if natural_w > max_bar_w {
+            ((max_bar_w - pad * 2.0 - 9.0) / n as f32).max(52.0)
+        } else {
+            base_pitch
+        };
+        let pill = vec2(pitch + 9.0, pill_h);
+        let blob = vec2(pill.x + 26.0, pill.y + 22.0);
         let size = vec2(pitch * (n - 1) as f32, 0.0) + pill + Vec2::splat(pad * 2.0);
         let bar = Rect::from_center_size(center, size).snap(ctx.pixels_per_point);
         let center = bar.center();
@@ -51,9 +58,10 @@ impl<'a> TabBar<'a> {
         let mut d = load_thumb(ctx, id);
         let dragged = drag_target(ctx, id, &r, ox, d.pos.value, at(0), at(n - 1), 10.0);
         let nearest = |x: f32| (((x - at(0)) / pitch).round().max(0.0) as usize).min(n - 1);
+        let slop = if ctx.input.is_touch || touch { 12.0 } else { 4.0 };
         if r.released {
-            let p = r.pointer.map_or(d.pos.value, |p| p.x - ox);
-            let moved = (p + ox - ctx.input.press_origin.x).abs() > 4.0;
+            let p = r.pointer.unwrap_or(ctx.input.press_origin).x - ox;
+            let moved = (p + ox - ctx.input.press_origin.x).abs() > slop;
             *self.selected = if moved { nearest(d.pos.value) } else { nearest(p) };
         }
         if r.focused {
@@ -140,7 +148,8 @@ impl<'a> TabBar<'a> {
         warp.light_bend = f.bend;
         let inside = body.expand(-3.5);
         let milk = Color::WHITE.lerp(Color::gray(0.30), a.darkness).alpha(0.85 * veil * lift);
-        let small = TextStyle::new(10.5).weight(Weight::Semibold);
+        let icon_sz = if touch { 24.0 } else { 23.0 };
+        let small = TextStyle::new(if touch { 11.5 } else { 10.5 }).weight(Weight::Semibold);
         let labels: Vec<_> = self.tabs.iter().map(|t| ctx.text.layout(t.1, &small)).collect();
 
         let mut p = ctx.painter(layer, Rect::EVERYTHING);
@@ -153,7 +162,7 @@ impl<'a> TabBar<'a> {
         let draw = |p: &mut crate::paint::Painter, c: Color, k: f32| {
             for (i, label) in labels.iter().enumerate() {
                 let m = vec2(to_x(at(i)), center.y);
-                p.icon(m + vec2(0.0, -7.5) * k, 23.0 * k, self.tabs[i].0, c);
+                p.icon(m + vec2(0.0, -7.5) * k, icon_sz * k, self.tabs[i].0, c);
                 let lr = Rect::from_center_size(m + vec2(0.0, 14.5) * k, label.size);
                 p.text_centered(lr, label, c, k);
             }

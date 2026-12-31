@@ -909,7 +909,7 @@ impl SurfacesPanel {
                         },
                     );
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     ui.caption("Backlight Level:");
                     for lvl in 0..=3u8 {
                         let lbl = format!("{lvl}");
@@ -928,7 +928,7 @@ impl SurfacesPanel {
                         }
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     ui.caption("Effect:");
                     for m in ["Static", "Breathe", "ColorCycle", "Rainbow"] {
                         let btn = if aura_mode.eq_ignore_ascii_case(m) {
@@ -946,7 +946,7 @@ impl SurfacesPanel {
                         }
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     ui.caption("Color:");
                     for (name, rgb) in presets {
                         if ui.button(*name).clicked() {
@@ -977,7 +977,7 @@ impl SurfacesPanel {
                         },
                     );
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     ui.caption("Effect:");
                     for m in ["Static", "Breathe", "ColorCycle", "Rainbow"] {
                         let btn = if rear_mode.eq_ignore_ascii_case(m) {
@@ -995,7 +995,7 @@ impl SurfacesPanel {
                         }
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     ui.caption("Color:");
                     for (name, rgb) in presets {
                         if ui.button(*name).clicked() {
@@ -1009,7 +1009,7 @@ impl SurfacesPanel {
                     }
                 });
                 ui.separator();
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     if ui
                         .button(if fn_lock { "Fn-Lock: ON" } else { "Fn-Lock: OFF" })
                         .clicked()
@@ -1059,7 +1059,7 @@ impl SurfacesPanel {
                         .unwrap_or("toggle_window");
                     ui.separator();
                     ui.caption("Hardware Action Button:");
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrap(|ui| {
                         for (key, lbl) in [
                             ("toggle_window", "Toggle UI"),
                             ("cycle_performance", "Cycle Mode"),

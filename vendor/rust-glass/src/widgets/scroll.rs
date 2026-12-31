@@ -44,6 +44,11 @@ struct State {
     axes: [Axis; 2],
     bar: Spring,
     last_move: f64,
+    touch_pan: bool,
+    pan_armed: bool,
+    pan_origin: Vec2,
+    pan_last: Vec2,
+    vel: [f32; 2],
 }
 
 impl Default for ScrollArea {
@@ -180,20 +185,93 @@ impl ScrollArea {
         let on = [self.x, self.y];
         let size = [w, h];
         let max = [0, 1].map(|a| (s.axes[a].content - size[a]).max(0.0));
-        let wheel = ui.ctx.scroll_area_axes(id, view.intersect(ui.clip), ui.layer, self.x, self.y);
+        let view_vis = view.intersect(ui.clip);
+        let wheel = ui.ctx.scroll_area_axes(id, view_vis, ui.layer, self.x, self.y);
         let wheel = [wheel.x, wheel.y];
         let limit = if ui.ctx.theme.reduce_motion { 0.5 } else { 46.0 };
+
+        // Native finger-drag scrolling with axis discrimination & inertia.
+        let touch_mode = ui.ctx.input.is_touch || ui.ctx.theme.is_touch_layout();
+        if touch_mode && !ui.ctx.input.cancelled {
+            if ui.ctx.input.pressed
+                && let Some(p) = ui.ctx.input.pointer
+                && view_vis.contains(p)
+            {
+                s.vel = [0.0, 0.0];
+                s.pan_armed = true;
+                s.touch_pan = false;
+                s.pan_origin = p;
+                s.pan_last = p;
+            }
+            if s.pan_armed
+                && ui.ctx.input.down
+                && let Some(p) = ui.ctx.input.pointer
+            {
+                let total = p - s.pan_origin;
+                let step = p - s.pan_last;
+                if !s.touch_pan {
+                    let want_y =
+                        self.y && max[1] > 1.0 && total.y.abs() > 10.0 && total.y.abs() > total.x.abs() * 1.35;
+                    let want_x = self.x
+                        && !self.y
+                        && max[0] > 1.0
+                        && total.x.abs() > 10.0
+                        && total.x.abs() > total.y.abs() * 1.35;
+                    if want_y || want_x {
+                        s.touch_pan = true;
+                        ui.ctx.cancel_active();
+                    }
+                }
+                if s.touch_pan {
+                    let step_a = [step.x, step.y];
+                    let denom = dt.max(0.004);
+                    for a in 0..2 {
+                        if on[a] && max[a] > 1.0 {
+                            s.axes[a].target -= step_a[a];
+                            s.axes[a].offset.set(s.axes[a].target);
+                            let inst_v = step_a[a] / denom;
+                            s.vel[a] = s.vel[a] * 0.5 + inst_v * 0.5;
+                        }
+                    }
+                    s.last_move = ui.ctx.time;
+                    ui.ctx.request_repaint();
+                }
+                s.pan_last = p;
+            }
+            if !ui.ctx.input.down {
+                s.pan_armed = false;
+                s.touch_pan = false;
+            }
+        } else if ui.ctx.input.cancelled || !ui.ctx.input.down {
+            s.pan_armed = false;
+            s.touch_pan = false;
+        }
+
         let mut shown = [0.0; 2];
         for a in 0..2 {
             let ax = &mut s.axes[a];
             if !on[a] {
                 *ax = Axis::default();
+                s.vel[a] = 0.0;
                 continue;
             }
             if wheel[a] != 0.0 {
                 ax.target -= wheel[a];
+                s.vel[a] = 0.0;
                 s.last_move = ui.ctx.time;
                 ui.ctx.add_scroll_energy(wheel[a] * 0.004);
+            }
+            // Apply exponential inertia fling after finger release.
+            if !s.touch_pan && s.vel[a].abs() > 12.0 {
+                ax.target -= s.vel[a] * dt;
+                s.vel[a] *= (-dt * 4.8).exp();
+                if ax.target <= 0.0 || ax.target >= max[a] {
+                    s.vel[a] = 0.0;
+                }
+                s.last_move = ui.ctx.time;
+                ui.ctx.request_repaint();
+            } else if !s.touch_pan {
+                s.vel[a] = 0.0;
             }
             // Past the ends the target is pulled back, so it gives and returns.
             let over = ax.target - ax.target.clamp(0.0, max[a]);
@@ -303,7 +381,7 @@ impl ScrollArea {
             let over = (off[a] - off[a].clamp(0.0, max[a])).abs();
             let len = (len - over * 0.6).max(12.0);
             let start = t0 + (track - len) * (off[a] / max[a]).clamp(0.0, 1.0);
-            let reach = 10.0 + self.bar_inset;
+            let reach = (if ui.ctx.theme.is_touch_layout() { 22.0 } else { 10.0 }) + self.bar_inset;
             let hit = if a == 1 {
                 Rect { min: vec2(view.max.x - reach, start), max: vec2(view.max.x, start + len) }
             } else {
@@ -425,5 +503,61 @@ mod tests {
         assert!(masks.len() > 1);
         assert_eq!(masks[0].parent, 0);
         assert!(masks[1..].iter().all(|m| m.parent == 1));
+    }
+
+    #[test]
+    fn finger_drag_scrolls_and_cancels_child_button_click() {
+        use crate::input::Event;
+        let mut ctx = Context::new();
+        ctx.theme.touch_target = 46.0;
+        let mut clicked = false;
+        let mut run_frame = |t: f64, ev: &[Event]| {
+            ctx.begin_frame(vec2(400.0, 200.0), 1.0, t, ev);
+            region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+                ScrollArea::new().height(200.0).show(ui, |ui| {
+                    if ui.button("Tap").clicked() {
+                        clicked = true;
+                    }
+                    for _ in 0..20 {
+                        ui.button("Item");
+                    }
+                });
+            });
+            ctx.end_frame();
+        };
+        // Prime layout & content height.
+        for i in 0..3 {
+            run_frame(i as f64 / 60.0, &[]);
+        }
+        run_frame(0.10, &[Event::TouchDown(vec2(40.0, 20.0))]);
+        run_frame(0.14, &[Event::TouchMove(vec2(40.0, 60.0))]);
+        run_frame(0.18, &[Event::TouchUp(vec2(40.0, 100.0))]);
+        run_frame(0.20, &[]);
+        drop(run_frame);
+        assert!(!clicked, "finger drag pan must cancel button tap");
+
+        // Scroll upward (drag finger up) moves target > 0.
+        let mut ctx2 = Context::new();
+        ctx2.theme.touch_target = 46.0;
+        let mut off = 0.0f32;
+        let mut step = |t: f64, ev: &[Event]| {
+            ctx2.begin_frame(vec2(400.0, 200.0), 1.0, t, ev);
+            region(&mut ctx2, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+                ScrollArea::new().height(200.0).show(ui, |ui| {
+                    for _ in 0..20 {
+                        ui.button("Item");
+                    }
+                });
+                off = scroll_offset(ui, "scroll").y;
+            });
+            ctx2.end_frame();
+        };
+        for i in 0..3 {
+            step(i as f64 / 60.0, &[]);
+        }
+        step(0.10, &[Event::TouchDown(vec2(100.0, 160.0))]);
+        step(0.12, &[Event::TouchMove(vec2(100.0, 110.0))]);
+        step(0.14, &[Event::TouchUp(vec2(100.0, 90.0))]);
+        assert!(off > 40.0, "expected vertical finger drag to scroll, got {off}");
     }
 }

@@ -897,10 +897,13 @@ impl Context {
             && matches!(sense, Sense::Click | Sense::Press)
             && (self.input.key(Key::Enter) || self.input.key(Key::Space)))
             || (sense != Sense::Hover && self.access_requested(id, &Action::Click));
+        let slop = if self.input.is_touch || self.theme.is_touch_layout() { 18.0 } else { 6.0 };
+        let in_release_bounds =
+            hovered || self.input.pointer.is_some_and(|p| visible.expand(slop).contains(p));
         let pointer_click = match sense {
             Sense::Hover => false,
             Sense::Press => held && self.input.pressed,
-            Sense::Click | Sense::Drag => held && self.input.released && hovered,
+            Sense::Click | Sense::Drag => held && self.input.released && in_release_bounds,
         };
         // The app reacts to a click after this frame has laid out what it
         // showed before, so the next frame has to follow without waiting for
@@ -999,6 +1002,11 @@ impl Context {
     /// Makes `id` the target of the current press or drag.
     pub fn grab(&mut self, id: Id) {
         self.active = Some(id);
+    }
+    /// Cancels the active press/hover (used when a touch pan takes over scrolling).
+    pub(crate) fn cancel_active(&mut self) {
+        self.active = None;
+        self.hovered = None;
     }
     /// Returns `true` while any widget is being pressed or dragged.
     pub fn any_active(&self) -> bool {

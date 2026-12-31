@@ -42,7 +42,7 @@ impl ModulesPanel {
                     Color::hex(0xFB7185),
                 );
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 let next_lbl = if m.enabled { "Disable" } else { "Enable" };
                 let resp = if m.enabled {
                     ui.button(next_lbl)

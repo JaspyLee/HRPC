@@ -109,6 +109,7 @@ impl HrpcGlassApp {
         ctx.theme.reduce_motion = self.cfg.reduce_motion;
         ctx.theme.increase_contrast = self.cfg.increase_contrast;
         ctx.theme.control_height = display.control_height;
+        ctx.theme.touch_target = display.touch_target;
         ctx.theme.spacing = display.spacing;
         ctx.theme.body_size = display.body_size;
         ctx.theme.caption_size = display.caption_size;
@@ -224,16 +225,18 @@ impl HrpcGlassApp {
         let mut dark = self.cfg.dark_theme;
         let mut close_now = false;
 
+        let touch = display.is_touch();
+        let ctrl_h = if touch { display.control_height.max(40.0) } else { 32.0 };
+        let controls_w = if touch { (ctrl_h + 6.0) * 3.0 + 2.0 } else { 112.0 };
         Panel::new("unified_top_bar", bar_rect)
             .corner(Corner::Capsule)
-            .padding(8.0)
+            .padding(if touch { 6.0 } else { 8.0 })
             .adaptive()
             .show(ctx, |ui| {
-                let controls_w = 108.0;
                 let drag_rect = rect(
                     bar_rect.min.x + 8.0,
                     bar_rect.min.y,
-                    (bar_rect.width() - controls_w - 16.0).max(80.0),
+                    (bar_rect.width() - controls_w - 20.0).max(80.0),
                     bar_rect.height(),
                 );
                 let drag_resp = ui.interact(ui.make_id("window_drag"), drag_rect, Sense::Press);
@@ -243,6 +246,13 @@ impl HrpcGlassApp {
                     ui.ctx.drag_window();
                 }
 
+                let old_clip = ui.clip;
+                ui.clip = ui.clip.intersect(rect(
+                    bar_rect.min.x + 8.0,
+                    bar_rect.min.y,
+                    (bar_rect.width() - controls_w - 22.0).max(80.0),
+                    bar_rect.height(),
+                ));
                 ui.horizontal(|ui| {
                     ui.space(6.0);
                     ui.styled_text(
@@ -324,12 +334,13 @@ impl HrpcGlassApp {
                         }
                     }
                 });
+                ui.clip = old_clip;
 
                 let right_rect = rect(
                     bar_rect.max.x - controls_w - 8.0,
-                    bar_rect.min.y + (bar_rect.height() - 32.0) * 0.5,
+                    bar_rect.min.y + (bar_rect.height() - ctrl_h) * 0.5,
                     controls_w,
-                    32.0,
+                    ctrl_h,
                 );
                 ui.row_in_rect("window_controls", right_rect, |ui| {
                     let theme_icon = if dark { Icon::Moon } else { Icon::Sun };
@@ -338,11 +349,8 @@ impl HrpcGlassApp {
                         (Icon::Minus, "Minimize"),
                         (Icon::Close, "Close UI (0 MB Idle)"),
                     ];
-                    if let Some(idx) = ButtonGroup::new(&items)
-                        .compact()
-                        .accent_last(Color::hex(0xEB263C))
-                        .show(ui)
-                    {
+                    let grp = ButtonGroup::new(&items).compact().accent_last(Color::hex(0xEB263C));
+                    if let Some(idx) = grp.show(ui) {
                         match idx {
                             0 => {
                                 dark = !dark;
@@ -363,9 +371,12 @@ impl HrpcGlassApp {
     }
 
     fn draw_resize_handles(&self, ctx: &mut Context) {
+        if ctx.input.is_touch {
+            return;
+        }
         let s = ctx.screen;
-        let e = 6.0;
-        let c = 14.0;
+        let e = 5.0;
+        let c = 8.0;
         let layer = ctx.layer(Id::new("resize_handles"), Order::Tooltip);
 
         let zones = [
@@ -557,7 +568,8 @@ impl App for HrpcGlassApp {
         let shell = ctx.screen.shrink(6.0);
         self.draw_background(ctx, shell, 20.0);
 
-        let top_bar_h = 46.0;
+        let touch = display.is_touch();
+        let top_bar_h = if touch { 58.0 } else { 46.0 };
         let top_bar = rect(shell.min.x + 12.0, shell.min.y + 10.0, shell.width() - 24.0, top_bar_h);
         self.draw_unified_top_bar(ctx, top_bar, &snap, &display);
 
@@ -591,7 +603,7 @@ impl App for HrpcGlassApp {
             region(ctx, ("page", panel.id()), page_rect, |ui| {
                 ScrollArea::new()
                     .id(panel.id())
-                    .insets(12.0, 92.0)
+                    .insets(12.0, if touch { 112.0 } else { 92.0 })
                     .fade(16.0, 24.0)
                     .show(ui, |ui| {
                         panel.render(ui, &mut pctx);
@@ -603,7 +615,7 @@ impl App for HrpcGlassApp {
         }
 
         let tab_items = self.registry.tab_items(&visible);
-        let tab_center = vec2(shell.center().x, shell.max.y - 44.0);
+        let tab_center = vec2(shell.center().x, shell.max.y - if touch { 48.0 } else { 44.0 });
         if TabBar::new(&mut self.tab_idx, &tab_items).show_at(ctx, Id::new("hrpc_tabs"), tab_center)
         {
             ctx.request_relayout();

@@ -41,6 +41,8 @@ pub struct Theme {
 
     /// Height of buttons and fields, in points.
     pub control_height: f32,
+    /// Minimum touch target dimension, in points (`>= 44.0` enables touch layout behavior).
+    pub touch_target: f32,
     /// Default gap between widgets, in points.
     pub spacing: f32,
     /// Font size of body text.
@@ -74,6 +76,7 @@ impl Default for Theme {
             blob: Material::BLOB,
             blob_labels: Material::BLOB_LABELS,
             control_height: 36.0,
+            touch_target: 36.0,
             spacing: 10.0,
             body_size: 14.0,
             caption_size: 12.0,
@@ -166,6 +169,11 @@ impl Theme {
         self.blob_labels.dispersion = 0.16 + 0.28 * a;
         self.blob_labels.corner_dispersion = 1.0;
         self.blob_labels.liquidity = (0.25 + 0.75 * a).min(1.0);
+    }
+
+    /// Returns `true` when touch-sized hit targets and gestures should be active.
+    pub fn is_touch_layout(&self) -> bool {
+        self.touch_target >= 44.0
     }
 
     /// How far the tint setting is past the default, from 0 to 1.

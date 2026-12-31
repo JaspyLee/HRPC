@@ -110,6 +110,7 @@ pub struct DisplayMetrics {
     pub caption_size: f32,
     pub title_size: f32,
     pub control_height: f32,
+    pub touch_target: f32,
     pub spacing: f32,
 }
 
@@ -117,6 +118,10 @@ impl DisplayMetrics {
     #[allow(dead_code)]
     pub fn is_dense(&self) -> bool {
         self.density == EffectiveDensity::Compact
+    }
+
+    pub fn is_touch(&self) -> bool {
+        self.touch_target >= 44.0
     }
 
     pub fn columns(&self, form: FormFactor, avail_w: f32, min_col_w: f32, max_cols: usize) -> usize {
@@ -133,7 +138,7 @@ impl DisplayMetrics {
     }
 
     pub fn slider_width(&self, avail_w: f32) -> f32 {
-        (avail_w - 12.0).clamp(140.0, 360.0)
+        (avail_w - 8.0).clamp(160.0, 480.0)
     }
 
     pub fn input_width(&self, avail_w: f32, frac: f32) -> f32 {
@@ -374,10 +379,11 @@ pub fn resolve_display_metrics(
         req_scale.clamp(0.75, 1.60)
     };
 
-    let (body_size, caption_size, title_size, control_height, spacing) = match density {
-        EffectiveDensity::Compact => (15.5, 13.5, 20.0, 31.0, 7.5),
-        EffectiveDensity::Balanced => (15.0, 13.0, 22.0, 38.0, 10.0),
-        EffectiveDensity::Spacious => (14.0, 12.0, 24.0, 44.0, 12.0),
+    let (body_size, caption_size, title_size, control_height, spacing, touch_target) = match density
+    {
+        EffectiveDensity::Compact => (15.5, 13.5, 20.0, 32.0, 8.0, 36.0),
+        EffectiveDensity::Balanced => (15.5, 13.5, 22.0, 44.0, 11.0, 46.0),
+        EffectiveDensity::Spacious => (16.0, 14.0, 24.0, 48.0, 13.0, 50.0),
     };
 
     DisplayMetrics {
@@ -390,6 +396,7 @@ pub fn resolve_display_metrics(
         caption_size,
         title_size,
         control_height,
+        touch_target,
         spacing,
     }
 }
@@ -584,13 +591,17 @@ mod tests {
         let ov = resolve_display_metrics(&cfg, FormFactor::Desktop, 2.0, (3840, 2160));
         assert!((ov.ui_scale - 1.25).abs() < 0.001);
         assert_eq!(ov.density, EffectiveDensity::Balanced);
+        assert_eq!(ov.control_height, 44.0);
+        assert!(ov.is_touch());
 
-        // Handheld / SteamOS remains spacious & 1-column
+        // Handheld / SteamOS remains spacious & 1-column with 48pt touch controls
         let hh = resolve_display_metrics(&UiGlassConfig::default(), FormFactor::Handheld, 1.0, (1920, 1080));
         assert_eq!(hh.density, EffectiveDensity::Spacious);
         assert!((hh.ui_scale - 1.0).abs() < 0.001);
-        assert_eq!(hh.body_size, 14.0);
-        assert_eq!(hh.control_height, 44.0);
+        assert_eq!(hh.body_size, 16.0);
+        assert_eq!(hh.control_height, 48.0);
+        assert_eq!(hh.touch_target, 50.0);
+        assert!(hh.is_touch());
         assert_eq!(hh.columns(FormFactor::Handheld, 1200.0, 330.0, 3), 1);
     }
 }

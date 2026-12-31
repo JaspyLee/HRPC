@@ -100,7 +100,7 @@ pub fn popup(ctx: &mut Context, id: Id, anchor: Rect, width: f32, f: impl FnOnce
         ui.clip = clip;
         ui.opacity = show;
         ui.surface = a.surface();
-        ui.spacing = 2.0;
+        ui.spacing = if ui.ctx.theme.is_touch_layout() { 4.0 } else { 2.0 };
         f(&mut ui);
         used = vec2(width, ui.used().height() + 16.0);
     }

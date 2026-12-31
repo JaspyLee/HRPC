@@ -66,12 +66,13 @@ impl<'a> Slider<'a> {
 
 impl Widget for Slider<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let k = self.scale;
+        let touch = ui.ctx.theme.is_touch_layout();
+        let k = self.scale * if touch { 1.18 } else { 1.0 };
         let rest = vec2(37.0, 24.0) * k;
         let lifted = vec2(50.4, 34.6) * k;
         let track_h = 7.2 * k;
         let w = self.width.unwrap_or_else(|| ui.available_width().clamp(80.0, 420.0));
-        let h = (rest.y + 8.0 * k).max(ui.ctx.theme.control_height.min(32.0));
+        let h = (rest.y + 8.0 * k).max(ui.ctx.theme.control_height);
         let mut r = ui.allocate_response(vec2(w, h), Sense::Drag);
         ui.ctx.focusable(r.id);
         let (lo, hi) = (*self.range.start(), *self.range.end());
@@ -94,7 +95,7 @@ impl Widget for Slider<'_> {
         {
             if r.pressed {
                 let at = d.pos.value + ox;
-                grab = Grab(if (p.x - at).abs() < lifted.x * 0.6 { p.x - at } else { 0.0 });
+                grab = Grab(if (p.x - at).abs() < lifted.x * 0.85 { p.x - at } else { 0.0 });
             }
             let x = p.x - ox - grab.0;
             over = rubber_band(x - x.clamp(x0, x1), 10.0 * k);

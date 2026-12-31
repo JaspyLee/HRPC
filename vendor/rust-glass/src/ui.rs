@@ -30,6 +30,11 @@ enum Dir {
     Horizontal {
         row: f32,
     },
+    /// Flowing horizontal row that wraps onto new lines when exceeding `max_rect.max.x`.
+    Wrap {
+        line_y: f32,
+        line_h: f32,
+    },
 }
 
 /// Anything that can be added with [`Ui::add`].
@@ -155,15 +160,15 @@ impl<'a> Ui<'a> {
     }
     /// Returns `true` in a row.
     pub fn is_horizontal(&self) -> bool {
-        matches!(self.dir, Dir::Horizontal { .. })
+        matches!(self.dir, Dir::Horizontal { .. } | Dir::Wrap { .. })
     }
 
     /// Takes space for a widget of `size` and returns where it goes.
     pub fn allocate(&mut self, size: Vec2) -> Rect {
         let gap = if self.first { 0.0 } else { self.spacing };
-        self.first = false;
-        let r = match self.dir {
+        let r = match &mut self.dir {
             Dir::Vertical => {
+                self.first = false;
                 self.cursor.y += gap;
                 let free = (self.max_rect.width() - size.x).max(0.0);
                 let x = match self.align {
@@ -176,10 +181,30 @@ impl<'a> Ui<'a> {
                 r
             }
             Dir::Horizontal { row } => {
+                self.first = false;
                 self.cursor.x += gap;
-                let y = self.max_rect.min.y + ((row - size.y) * 0.5).max(0.0);
+                let y = self.max_rect.min.y + ((*row - size.y) * 0.5).max(0.0);
                 let r = Rect::from_min_size(vec2(self.cursor.x, y), size);
                 self.cursor.x += size.x;
+                r
+            }
+            Dir::Wrap { line_y, line_h } => {
+                let row_floor = self.ctx.theme.control_height.max(24.0);
+                if !self.first && self.cursor.x + gap + size.x > self.max_rect.max.x + 0.5 {
+                    *line_y += (*line_h).max(row_floor) + self.spacing;
+                    *line_h = 0.0;
+                    self.cursor.x = self.max_rect.min.x;
+                    self.cursor.y = *line_y;
+                    self.first = true;
+                }
+                let x_gap = if self.first { 0.0 } else { self.spacing };
+                let x = self.cursor.x + x_gap;
+                let eff_h = (*line_h).max(row_floor).max(size.y);
+                let y = *line_y + ((eff_h - size.y) * 0.5).max(0.0);
+                let r = Rect::from_min_size(vec2(x, y), size);
+                *line_h = eff_h;
+                self.cursor.x = x + size.x;
+                self.first = false;
                 r
             }
         };
@@ -196,6 +221,7 @@ impl<'a> Ui<'a> {
         match self.dir {
             Dir::Vertical => vec2(self.max_rect.min.x, self.cursor.y + gap),
             Dir::Horizontal { .. } => vec2(self.cursor.x + gap, self.max_rect.min.y),
+            Dir::Wrap { line_y, .. } => vec2(self.cursor.x + gap, line_y),
         }
     }
 
@@ -241,7 +267,9 @@ impl<'a> Ui<'a> {
         self.content.max = self.content.max.max(self.max_rect.min + size);
         match self.dir {
             Dir::Vertical => self.cursor.y = self.cursor.y.max(self.content.max.y),
-            Dir::Horizontal { .. } => self.cursor.x = self.cursor.x.max(self.content.max.x),
+            Dir::Horizontal { .. } | Dir::Wrap { .. } => {
+                self.cursor.x = self.cursor.x.max(self.content.max.x)
+            }
         }
     }
 
@@ -249,7 +277,7 @@ impl<'a> Ui<'a> {
     pub fn space(&mut self, amount: f32) {
         match self.dir {
             Dir::Vertical => self.cursor.y += amount,
-            Dir::Horizontal { .. } => self.cursor.x += amount,
+            Dir::Horizontal { .. } | Dir::Wrap { .. } => self.cursor.x += amount,
         }
         self.content.max = self.content.max.max(vec2(
             if self.is_horizontal() { self.cursor.x } else { self.content.max.x },
@@ -341,6 +369,26 @@ impl<'a> Ui<'a> {
         self.row(Align::End, f)
     }
 
+    /// Lays out the widgets added in `f` side by side, wrapping onto additional
+    /// lines when items would overflow the available width.
+    pub fn horizontal_wrap<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
+        let id = self.next_id();
+        let avail = self.available_width();
+        let gap = if self.first { 0.0 } else { self.spacing };
+        let start = match self.dir {
+            Dir::Horizontal { .. } | Dir::Wrap { .. } => self.cursor + vec2(gap, 0.0),
+            Dir::Vertical => self.cursor + vec2(0.0, gap),
+        };
+        let max = Rect { min: start, max: vec2(self.max_rect.max.x.max(start.x), self.max_rect.max.y) };
+        let mut ui = self.sub(id, max, Dir::Wrap { line_y: start.y, line_h: 0.0 });
+        ui.align = Align::Start;
+        let out = f(&mut ui);
+        let used = ui.content.size();
+        self.remember(id, used);
+        self.allocate(vec2(avail.min(used.x.max(avail)), used.y));
+        out
+    }
+
     fn row<R>(&mut self, align: Align, f: impl FnOnce(&mut Ui) -> R) -> R {
         let id = self.next_id();
         let prev = self.size_of(id);
@@ -356,6 +404,7 @@ impl<'a> Ui<'a> {
         // Nested in another row: center this one too.
         let y = match self.dir {
             Dir::Horizontal { row: outer } => self.max_rect.min.y + ((outer - row) * 0.5).max(0.0),
+            Dir::Wrap { line_y, .. } => line_y,
             Dir::Vertical => start.y,
         };
         let max = Rect { min: vec2(x, y), max: vec2(self.max_rect.max.x.max(x), self.max_rect.max.y) };
@@ -365,7 +414,7 @@ impl<'a> Ui<'a> {
         let used = ui.content.size();
         self.remember(id, used);
         let taken = match (align, self.dir) {
-            (Align::Start, _) | (_, Dir::Horizontal { .. }) => used,
+            (Align::Start, _) | (_, Dir::Horizontal { .. }) | (_, Dir::Wrap { .. }) => used,
             _ => vec2(avail, used.y),
         };
         self.allocate(taken);
@@ -381,6 +430,7 @@ impl<'a> Ui<'a> {
             Dir::Horizontal { row } => {
                 vec2(self.cursor.x + gap, self.max_rect.min.y + ((row - prev.y) * 0.5).max(0.0))
             }
+            Dir::Wrap { line_y, .. } => vec2(self.cursor.x + gap, line_y),
             Dir::Vertical => self.cursor + vec2(0.0, gap),
         };
         let max = Rect { min: start, max: vec2(start.x + width, self.max_rect.max.y) };
@@ -402,7 +452,7 @@ impl<'a> Ui<'a> {
         let width = avail.min(max_width).max(0.0);
         let gap = if self.first { 0.0 } else { self.spacing };
         let start = match self.dir {
-            Dir::Horizontal { .. } => vec2(self.cursor.x + gap, self.max_rect.min.y),
+            Dir::Horizontal { .. } | Dir::Wrap { .. } => vec2(self.cursor.x + gap, self.max_rect.min.y),
             Dir::Vertical => self.cursor + vec2((avail - width) * 0.5, gap),
         };
         let max = Rect { min: start, max: vec2(start.x + width, self.max_rect.max.y) };
@@ -431,6 +481,7 @@ impl<'a> Ui<'a> {
             Dir::Horizontal { row } => {
                 vec2(self.cursor.x + gap, self.max_rect.min.y + ((row - prev.y) * 0.5).max(0.0))
             }
+            Dir::Wrap { line_y, .. } => vec2(self.cursor.x + gap, line_y),
             Dir::Vertical => self.cursor + vec2(0.0, gap),
         };
         let max = Rect { min: start, max: self.max_rect.max.max(start) };
@@ -693,6 +744,11 @@ impl<'a> Ui<'a> {
                 let r = self.allocate(vec2(1.0, h));
                 self.painter().fill(r, 0.0, c);
             }
+            Dir::Wrap { line_h, .. } => {
+                let h = line_h.max(20.0) * 0.6;
+                let r = self.allocate(vec2(1.0, h));
+                self.painter().fill(r, 0.0, c);
+            }
         }
     }
 
@@ -703,5 +759,36 @@ impl<'a> Ui<'a> {
             let c = self.ctx.theme.accent;
             self.painter().stroke(rect.expand(3.5), corner, 2.5, c.alpha(0.85));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::{Context, Order};
+    use crate::geometry::rect;
+
+    #[test]
+    fn horizontal_wrap_breaks_overflowing_buttons_onto_multiple_rows() {
+        let mut ctx = Context::new();
+        ctx.theme.control_height = 44.0;
+        ctx.theme.touch_target = 46.0;
+        ctx.begin_frame(vec2(400.0, 400.0), 1.0, 0.0, &[]);
+        let layer = ctx.layer(Id::new("l"), Order::Content);
+        let mut ui = Ui::new(&mut ctx, layer, Id::new("u"), rect(10.0, 10.0, 300.0, 300.0));
+        let mut rects = Vec::new();
+        ui.horizontal_wrap(|ui| {
+            for _ in 0..5 {
+                rects.push(ui.button("Action Btn").rect);
+            }
+        });
+        ctx.end_frame();
+        assert_eq!(rects.len(), 5);
+        assert!(rects.iter().all(|r| r.max.x <= 311.0), "rects overflowed: {rects:?}");
+        let distinct_rows = rects
+            .iter()
+            .map(|r| r.min.y.round() as i32)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(distinct_rows.len() >= 2, "expected wrapping onto >=2 rows, got {distinct_rows:?}");
     }
 }

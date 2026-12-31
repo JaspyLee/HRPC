@@ -59,7 +59,7 @@ impl<'a> Segmented<'a> {
 impl Widget for Segmented<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let k = self.scale;
-        let h = 34.0 * k;
+        let h = (34.0 * k).max(ui.ctx.theme.control_height);
         let font = 12.8 * k;
         let n = self.labels.len().max(1);
         let quiet = TextStyle::new(font).weight(Weight::Medium);
@@ -107,9 +107,10 @@ impl Widget for Segmented<'_> {
                 })
                 .unwrap_or(0)
         };
+        let slop = if ui.ctx.input.is_touch || ui.ctx.theme.is_touch_layout() { 10.0 } else { 4.0 };
         if r.released {
             let p = r.pointer.map_or(d.pos.value + ox, |p| p.x);
-            let moved = (p - ui.ctx.input.press_origin.x).abs() > 4.0;
+            let moved = (p - ui.ctx.input.press_origin.x).abs() > slop;
             *self.selected = if moved {
                 nearest(d.pos.value)
             } else {

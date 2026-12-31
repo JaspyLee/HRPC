@@ -80,7 +80,7 @@ impl LmRunnerPanel {
             ui.secondary(&format!("Active URL: {active_url}"));
             ui.caption(&format!("Server Binary (zero-copy): {bin}"));
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 ui.caption("Runner:");
                 for (key, lbl) in [
                     ("gufo", "Gufo"),
@@ -112,7 +112,7 @@ impl LmRunnerPanel {
                 }
             });
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 if ui.button("Open LM Chat ↗").clicked() {
                     let _ = hrpc_hal::open_url_in_browser(&bridge_url);
                 }
@@ -134,7 +134,7 @@ impl LmRunnerPanel {
                 }
             });
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 ui.caption("VRAM Profile:");
                 for gb in [64u64, 96u64] {
                     let lbl = format!("{gb} GB");
@@ -274,7 +274,7 @@ impl LmRunnerPanel {
             ui.secondary(&format!("Trainer Peer: {trainer}  •  Eco LLM Fallback: {eco}"));
             ui.caption(&format!("Local LoRA Datasets: {ds_count}"));
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 if ui
                     .button(if self.off_grid_mode {
                         "Switch to Grid Mode"

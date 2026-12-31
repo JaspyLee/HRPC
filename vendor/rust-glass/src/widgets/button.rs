@@ -147,9 +147,11 @@ impl<'a> Button<'a> {
 
     fn metrics(&self, ctx: &Context) -> (f32, f32, f32, f32) {
         let h = ctx.theme.control_height;
+        let reg_font = ctx.theme.body_size.clamp(13.5, 16.0);
+        let reg_pad = if ctx.theme.is_touch_layout() { 18.0 } else { 15.0 };
         match self.size {
             ButtonSize::Small => (h * 0.8, 12.0, 14.0, 11.0),
-            ButtonSize::Regular => (h, 14.0, 17.0, 15.0),
+            ButtonSize::Regular => (h, reg_font, 17.0, reg_pad),
             ButtonSize::Large => (h * 1.36, 16.0, 21.0, 22.0),
         }
     }
@@ -163,7 +165,12 @@ impl Widget for Button<'_> {
         let tw = text.as_ref().map_or(0.0, |t| t.size.x);
         let gap = if self.icon.is_some() && text.is_some() { 7.0 } else { 0.0 };
         let iw = if self.icon.is_some() { icon_size } else { 0.0 };
-        let w = if text.is_none() { h } else { (tw + gap + iw + pad * 2.0).max(self.min_width) };
+        let floor_w = if ui.ctx.theme.is_touch_layout() { h } else { h.min(34.0) };
+        let w = if text.is_none() {
+            h
+        } else {
+            (tw + gap + iw + pad * 2.0).max(self.min_width).max(floor_w)
+        };
         let w = self.width.unwrap_or(w);
         let rect = ui.allocate(vec2(w, h));
         let id = match self.id {
@@ -281,13 +288,24 @@ impl<'a> ButtonGroup<'a> {
 
     /// Returns the clicked index.
     pub fn show(self, ui: &mut Ui) -> Option<usize> {
+        let touch = ui.ctx.theme.is_touch_layout();
         let h = if self.compact {
-            (ui.ctx.theme.control_height - 4.0).max(28.0)
+            if touch {
+                ui.ctx.theme.control_height.max(40.0)
+            } else {
+                (ui.ctx.theme.control_height - 4.0).max(28.0)
+            }
         } else {
             ui.ctx.theme.control_height + 4.0
         };
-        let cell = h + 4.0;
-        let icon_size = if self.compact { 15.0 } else { 18.0 };
+        let cell = if touch { h + 6.0 } else { h + 4.0 };
+        let icon_size = if touch {
+            if self.compact { 18.0 } else { 20.0 }
+        } else if self.compact {
+            15.0
+        } else {
+            18.0
+        };
         let n = self.items.len() as f32;
         let rect = ui.allocate(vec2(cell * n, h));
         let id = ui.next_id();

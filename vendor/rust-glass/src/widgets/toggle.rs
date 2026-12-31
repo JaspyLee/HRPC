@@ -44,7 +44,8 @@ impl<'a> Toggle<'a> {
 
 impl Widget for Toggle<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let k = self.scale;
+        let touch = ui.ctx.theme.is_touch_layout();
+        let k = self.scale * if touch { 1.14 } else { 1.0 };
         let size = vec2(60.0, 27.0) * k;
         let rest = vec2(36.0, 23.0) * k;
         let lifted = vec2(52.0, 35.0) * k;
@@ -53,7 +54,8 @@ impl Widget for Toggle<'_> {
         let fill_row = text.is_some() && !ui.is_horizontal();
         let tw = text.as_ref().map_or(0.0, |t| t.size.x + 12.0);
         let total = if fill_row { ui.available_width() } else { size.x + tw };
-        let rect = ui.allocate(vec2(total, size.y + 4.0));
+        let h = (size.y + 8.0 * k).max(ui.ctx.theme.control_height);
+        let rect = ui.allocate(vec2(total, h));
         let id = ui.next_id();
         let track = Rect::from_min_size(vec2(rect.max.x - size.x, rect.center().y - size.y * 0.5), size)
             .snap(ui.ctx.pixels_per_point);
@@ -70,8 +72,9 @@ impl Widget for Toggle<'_> {
         let before = *self.on;
         let dragged = drag_target(ui.ctx, id, &r, ox, d.pos.value, x0, x1, 5.0 * k);
         let mid = (x0 + x1) * 0.5;
+        let slop = if ui.ctx.input.is_touch || touch { 10.0 } else { 4.0 };
         if r.released {
-            let moved = r.pointer.is_some_and(|p| (p.x - ui.ctx.input.press_origin.x).abs() > 4.0);
+            let moved = r.pointer.is_some_and(|p| (p.x - ui.ctx.input.press_origin.x).abs() > slop);
             *self.on = if moved { d.pos.value > mid } else { !before };
         }
         if (r.focused && (ui.ctx.input.take_key(Key::Space) || ui.ctx.input.take_key(Key::Enter)))
@@ -85,7 +88,7 @@ impl Widget for Toggle<'_> {
         r.changed = before != *self.on;
         let home = if *self.on { x1 } else { x0 };
         // Without a drag a press only lifts the thumb where it is.
-        let moved = r.pointer.is_some_and(|p| (p.x - ui.ctx.input.press_origin.x).abs() > 3.0);
+        let moved = r.pointer.is_some_and(|p| (p.x - ui.ctx.input.press_origin.x).abs() > slop);
         let target = dragged.filter(|_| moved).unwrap_or(home);
         if r.changed && d.lift.value < 0.3 {
             d.lift.value = 0.31;
