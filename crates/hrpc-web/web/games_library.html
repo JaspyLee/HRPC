@@ -217,6 +217,21 @@
     align-items: center; justify-content: center; flex-shrink: 0;
   }
   .roster-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .cat-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    padding: 9px 14px; margin-bottom: 14px;
+  }
+  .cat-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 12px; border-radius: 999px; font: inherit; font-size: 12.5px; font-weight: 600;
+    background: rgba(255,255,255,.045); border: 1px solid var(--border); color: var(--muted);
+    cursor: pointer; transition: .15s ease;
+  }
+  .cat-pill:hover { background: rgba(255,255,255,.10); color: var(--text); border-color: rgba(255,255,255,.26); }
+  .cat-pill.active { background: rgba(96,165,250,.22); border-color: rgba(96,165,250,.6); color: #dbeafe; }
+  .cat-pill.active.alt { background: rgba(52,211,153,.20); border-color: rgba(52,211,153,.55); color: #d1fae5; }
+  .cat-cnt { font-size: 11px; opacity: .78; font-variant-numeric: tabular-nums; }
+  .cat-sep { width: 1px; height: 20px; background: var(--border); margin: 0 2px; }
 </style>
 </head>
 <body>
@@ -272,9 +287,10 @@
       <option value="primed">Primed</option>
       <option value="linked">Linked</option>
       <option value="discovered">Needs Priming</option>
-      <option value="installed_only">Installed Here</option>
     </select>
   </section>
+
+  <section class="glass cat-bar" id="cat-bar" aria-label="Game categories"></section>
 
   <main class="grid" id="game-grid"></main>
 </div>
@@ -342,6 +358,8 @@ let PROFILES = [];
 let CONFIG = {};
 let HEARTBEAT = {};
 let PRIME_POLL = null;
+let CAT_INSTALL = ''; // '' | 'installed' | 'not_installed'
+let CAT_STORE = '';   // '' | 'non_steam' | 'steam_cloud'
 let LAST_ISSUED_CRED = null;
 let PENDING_DELETE_USER = null;
 let SEATS = [];
@@ -544,6 +562,7 @@ async function refreshAll() {
     renderSeatsBar();
     renderLobbyBanner();
     populatePlatforms();
+    renderCategoryBar();
     renderGrid();
   } catch (e) {
     toast(e.message, true);
@@ -684,6 +703,49 @@ function runtimeLabel(rt) {
   return 'Unknown';
 }
 
+function isSteamCloud(g) {
+  return g.runtime_kind === 'steam_managed'
+    || g.save_sync_policy === 'steam_cloud'
+    || String(g.launch_uri || '').toLowerCase().startsWith('steam://')
+    || String(g.source || '').trim().toLowerCase() === 'steam';
+}
+
+function setCatInstall(val) {
+  CAT_INSTALL = (CAT_INSTALL === val && val !== '') ? '' : val;
+  renderCategoryBar();
+  renderGrid();
+}
+
+function setCatStore(val) {
+  CAT_STORE = (CAT_STORE === val) ? '' : val;
+  renderCategoryBar();
+  renderGrid();
+}
+
+function renderCategoryBar() {
+  const bar = document.getElementById('cat-bar');
+  if (!bar) return;
+  const total = GAMES.length;
+  const inst = GAMES.filter(g => !!g.installed_on_host).length;
+  const notInst = total - inst;
+  const steamBase = CAT_INSTALL === 'installed'
+    ? GAMES.filter(g => !!g.installed_on_host)
+    : CAT_INSTALL === 'not_installed'
+      ? GAMES.filter(g => !g.installed_on_host)
+      : GAMES;
+  const steamCnt = steamBase.filter(isSteamCloud).length;
+  const nonSteamCnt = steamBase.length - steamCnt;
+
+  bar.innerHTML = `
+    <button type="button" class="cat-pill ${CAT_INSTALL===''?'active':''}" onclick="setCatInstall('')">All <span class="cat-cnt">${total}</span></button>
+    <button type="button" class="cat-pill ${CAT_INSTALL==='installed'?'active':''}" onclick="setCatInstall('installed')">Only Installed <span class="cat-cnt">${inst}</span></button>
+    <button type="button" class="cat-pill ${CAT_INSTALL==='not_installed'?'active':''}" onclick="setCatInstall('not_installed')">Not Installed <span class="cat-cnt">${notInst}</span></button>
+    <span class="cat-sep"></span>
+    <button type="button" class="cat-pill alt ${CAT_STORE==='non_steam'?'active':''}" onclick="setCatStore('non_steam')">Non-Steam <span class="cat-cnt">${nonSteamCnt}</span></button>
+    <button type="button" class="cat-pill alt ${CAT_STORE==='steam_cloud'?'active':''}" onclick="setCatStore('steam_cloud')">Steam-Cloud <span class="cat-cnt">${steamCnt}</span></button>
+  `;
+}
+
 function renderGrid() {
   const q = document.getElementById('flt-q').value.trim().toLowerCase();
   const plat = document.getElementById('flt-platform').value;
@@ -691,17 +753,20 @@ function renderGrid() {
   const rd = document.getElementById('flt-readiness').value;
 
   const list = GAMES.filter(g => {
+    if (CAT_INSTALL === 'installed' && !g.installed_on_host) return false;
+    if (CAT_INSTALL === 'not_installed' && g.installed_on_host) return false;
+    if (CAT_STORE === 'steam_cloud' && !isSteamCloud(g)) return false;
+    if (CAT_STORE === 'non_steam' && isSteamCloud(g)) return false;
     if (plat && g.platform !== plat) return false;
     if (rt && g.runtime_kind !== rt) return false;
-    if (rd === 'installed_only' && !g.installed_on_host) return false;
-    if (rd && rd !== 'installed_only' && g.readiness !== rd) return false;
+    if (rd && g.readiness !== rd) return false;
     if (q && !(`${g.title} ${g.source} ${g.metadata?.developer || ''}`.toLowerCase().includes(q))) return false;
     return true;
   });
 
   const grid = document.getElementById('game-grid');
   if (!list.length) {
-    grid.innerHTML = `<div class="glass" style="grid-column:1/-1;padding:24px;text-align:center;color:var(--muted)">No games match the current filter. Click <b>Scan LaunchBox</b> or <b>Scan SSD Roots</b> to populate.</div>`;
+    grid.innerHTML = `<div class="glass" style="grid-column:1/-1;padding:24px;text-align:center;color:var(--muted)">No games match the current filter. Click <b>Scan SSD Roots</b> to populate.</div>`;
     return;
   }
 
