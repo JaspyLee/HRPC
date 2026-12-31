@@ -1,0 +1,14 @@
+[package]
+name = "hrpc-mod-oem-updates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpc-proto.workspace = true
+hrpc-core.workspace = true
+hrpc-hal.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true

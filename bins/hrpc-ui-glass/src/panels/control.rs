@@ -73,6 +73,7 @@ pub struct ControlPanel {
     path_idx: usize,
     preset_idx: usize,
     synced_power_cfg: bool,
+    show_oem_uptodate: bool,
 }
 
 impl ControlPanel {
@@ -911,6 +912,214 @@ impl ControlPanel {
             }
         });
     }
+
+    fn render_oem_updates_tile(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let data = ctx.snap.rpc("oem_updates.status");
+        let loading = data
+            .and_then(|v| v.get("loading").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+        let pending = data
+            .and_then(|v| v.get("pending_count").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        let bios_pending = data
+            .and_then(|v| v.get("bios_pending").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+        let up_to_date_cnt = data
+            .and_then(|v| v.get("up_to_date_count").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        let dismissed_cnt = data
+            .and_then(|v| v.get("dismissed_count").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        let poll_h = data
+            .and_then(|v| v.pointer("/config/poll_interval_hours").and_then(|x| x.as_u64()))
+            .unwrap_or(24);
+        let last_ts = data
+            .and_then(|v| v.get("last_checked_epoch_s").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        let plat_vendor = data
+            .and_then(|v| v.pointer("/platform/vendor").and_then(|x| x.as_str()))
+            .unwrap_or("—");
+        let plat_model = data
+            .and_then(|v| v.pointer("/platform/model").and_then(|x| x.as_str()))
+            .unwrap_or("—");
+        let plat_bios = data
+            .and_then(|v| v.pointer("/platform/bios_version").and_then(|x| x.as_str()))
+            .unwrap_or("—");
+
+        let checked_age = if last_ts == 0 {
+            "not checked yet".to_string()
+        } else {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let delta = now.saturating_sub(last_ts);
+            if delta < 60 {
+                format!("checked {delta}s ago")
+            } else if delta < 3600 {
+                format!("checked {}m ago", delta / 60)
+            } else {
+                format!("checked {}h ago", delta / 3600)
+            }
+        };
+
+        ui.horizontal_wrap(|ui| {
+            ui.heading("OEM Firmware & Drivers");
+            ui.space(8.0);
+            if loading {
+                badge_pill(ui, "Checking…", Color::hex(0x38BDF8));
+            } else if pending > 0 {
+                let col = if bios_pending {
+                    Color::hex(0xFB7185)
+                } else {
+                    Color::hex(0xFBBF24)
+                };
+                badge_pill(ui, &format!("{pending} Update(s)"), col);
+            } else if last_ts > 0 {
+                badge_pill(ui, "Up to Date", Color::hex(0x34D399));
+            } else {
+                badge_pill(ui, "Standby", Color::gray(0.6));
+            }
+        });
+        ui.caption(&format!(
+            "{plat_vendor} {plat_model}  •  BIOS {plat_bios}  •  {checked_age}  •  every {poll_h}h"
+        ));
+
+        if let Some(provs) = data
+            .and_then(|v| v.get("providers").and_then(|x| x.as_array()))
+            && !provs.is_empty()
+        {
+            ui.horizontal_wrap(|ui| {
+                for p in provs {
+                    let lbl = p.get("label").and_then(|x| x.as_str()).unwrap_or("?");
+                    let st = p.get("status").and_then(|x| x.as_str()).unwrap_or("ok");
+                    let col = match st {
+                        "ok" => Color::hex(0x34D399),
+                        "error" => Color::hex(0xFB7185),
+                        _ => Color::gray(0.6),
+                    };
+                    badge_pill(ui, lbl, col);
+                    ui.space(4.0);
+                }
+            });
+        }
+
+        if let Some(items) = data.and_then(|v| v.get("items").and_then(|x| x.as_array())) {
+            for item in items {
+                let st = item.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                if st == "up_to_date" && !self.show_oem_uptodate {
+                    continue;
+                }
+                let id = item.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                let cat = item
+                    .get("category")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("driver")
+                    .to_ascii_uppercase();
+                let title = item.get("title").and_then(|x| x.as_str()).unwrap_or("Item");
+                let inst = item
+                    .get("installed_version")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("—");
+                let avail = item
+                    .get("available_version")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("—");
+                let date = item.get("release_date").and_then(|x| x.as_str()).unwrap_or("");
+                let dl = item
+                    .get("download_url")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                let hint = item.get("action_hint").and_then(|x| x.as_str()).unwrap_or("");
+                let cat_col = match cat.as_str() {
+                    "BIOS" => Color::hex(0xFB7185),
+                    "FIRMWARE" => Color::hex(0xFBBF24),
+                    "FRAMEWORK" => Color::hex(0xA78BFA),
+                    "OS" => Color::hex(0x38BDF8),
+                    _ => Color::hex(0x34D399),
+                };
+                ui.horizontal_wrap(|ui| {
+                    badge_pill(ui, &cat, cat_col);
+                    ui.space(4.0);
+                    ui.strong(title);
+                    ui.space(6.0);
+                    ui.caption(&format!("{inst} -> {avail}"));
+                    if !date.is_empty() {
+                        ui.space(4.0);
+                        ui.caption(date);
+                    }
+                    if !dl.is_empty() && ui.button("Download").clicked() {
+                        let _ = hrpc_hal::open_url_in_browser(dl);
+                    }
+                    if st == "update_available" && !id.is_empty() && ui.button("Dismiss").clicked() {
+                        ctx.client.call_rpc(
+                            "oem_updates.dismiss",
+                            json!({ "id": id }),
+                            Some("Dismissed advisory".into()),
+                            true,
+                        );
+                    }
+                });
+                if !hint.is_empty() && st == "update_available" {
+                    ui.caption(&format!("  {hint}"));
+                }
+            }
+        }
+
+        if let Some(err) = data.and_then(|v| v.get("last_error").and_then(|x| x.as_str())) {
+            ui.caption(&format!("Last error: {err}"));
+        }
+
+        ui.separator();
+        ui.horizontal_wrap(|ui| {
+            let chk_lbl = if loading { "Checking…" } else { "Check Now" };
+            if ui.prominent_button(chk_lbl).clicked() && !loading {
+                ctx.client.call_rpc(
+                    "oem_updates.check",
+                    json!({ "force": true }),
+                    Some("OEM update check started".into()),
+                    true,
+                );
+            }
+            if up_to_date_cnt > 0 {
+                let lbl = if self.show_oem_uptodate {
+                    format!("Hide Up-to-Date ({up_to_date_cnt})")
+                } else {
+                    format!("Show Up-to-Date ({up_to_date_cnt})")
+                };
+                if ui.button(&lbl).clicked() {
+                    self.show_oem_uptodate = !self.show_oem_uptodate;
+                }
+            }
+            if dismissed_cnt > 0 && ui.button(&format!("Restore Dismissed ({dismissed_cnt})")).clicked() {
+                ctx.client.call_rpc(
+                    "oem_updates.dismiss",
+                    json!({ "clear": true }),
+                    Some("Restored dismissed advisories".into()),
+                    true,
+                );
+            }
+            ui.space(6.0);
+            ui.caption("Cadence:");
+            for hrs in [12u64, 24, 48, 168] {
+                let lbl = if hrs == 168 { "7d".into() } else { format!("{hrs}h") };
+                let active = poll_h == hrs;
+                let btn = if active {
+                    ui.prominent_button(&lbl)
+                } else {
+                    ui.button(&lbl)
+                };
+                if btn.clicked() && !active {
+                    ctx.client.call_rpc(
+                        "oem_updates.configure",
+                        json!({ "poll_interval_hours": hrs }),
+                        Some(format!("OEM poll cadence -> {lbl}")),
+                        true,
+                    );
+                }
+            }
+        });
+    }
 }
 
 impl GlassPanel for ControlPanel {
@@ -936,6 +1145,9 @@ impl GlassPanel for ControlPanel {
             v.push("ops.status");
             v.push("ops.services");
             v.push("ops.updates");
+        }
+        if snap.module_enabled("oem_updates") {
+            v.push("oem_updates.status");
         }
         v
     }
@@ -1142,6 +1354,13 @@ impl GlassPanel for ControlPanel {
                 min_width_pt: 280.0,
             });
         }
+        if ctx.snap.module_enabled("oem_updates") {
+            specs.push(TileSpec {
+                id: "oem_updates",
+                default_width_frac: 1.0,
+                min_width_pt: 340.0,
+            });
+        }
 
         let tel_opt = ctx.snap.rpc("telemetry.snapshot").cloned();
         let has_fans = tel_opt.as_ref().is_some_and(|tel| {
@@ -1189,6 +1408,7 @@ impl GlassPanel for ControlPanel {
             "power" => self.render_power_card(ui, ctx),
             "portable" => self.render_portable_tile(ui, ctx),
             "ops" => self.render_ops_tile(ui, ctx),
+            "oem_updates" => self.render_oem_updates_tile(ui, ctx),
             "cpu" => {
                 if let Some(ref tel) = tel_opt {
                     ui.subheading("Processor / APU");

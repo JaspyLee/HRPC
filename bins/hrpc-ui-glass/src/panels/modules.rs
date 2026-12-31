@@ -175,6 +175,11 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             lifecycle: "Defaults to safe `notify` mode. In `canary` or `quorum_auto` mode, only hot-swaps `hrpcd` after clean-tree, AC-power, grid, and compute-lease interlocks pass, and automatically quarantines any SHA that fails health stabilization.",
             surface_hint: "View alignment, switch mode, or trigger checks/updates inside the Fleet tab's Version & Update Consensus card.",
         },
+        "oem_updates" => ModuleOverview {
+            summary: "Ultra-lightweight read-only advisor that polls known-good official endpoints on a 12h–7d cadence for ASUS ROG BIOS/drivers, Dell Precision LVFS firmware, NVIDIA GPU drivers, Linux OEM frameworks (hhd/asusctl/supergfxctl/rpm-ostree), and macOS Software Update + Homebrew.",
+            lifecycle: "Persists results and HTTP ETag/Last-Modified cache to disk with zero idle HTTP client memory, skips background polls on battery or off-grid power, and never flashes BIOS or installs drivers automatically.",
+            surface_hint: "View pending advisories in Control -> OEM Firmware & Drivers or across all peers in Fleet -> OEM Firmware & Drivers. Emits deduped BIOS_UPD / OEM_UPD notices to Home's Fleet Wire ticker.",
+        },
         "lora_mesh" => ModuleOverview {
             summary: "Bridges modular LoRa mesh radios (e.g. B&Q Station G3 via Meshtastic serial/TCP/BLE) for ultra-low-power telemetry beacons, emergency micro-RPCs, and OLED status mirroring.",
             lifecycle: if exclusive_hw { lifecycle_excl } else { lifecycle_std },

@@ -108,6 +108,46 @@ impl UpdatesSnapshot {
             .filter(|u| u.status == UpdateStatus::UpdateAvailable)
             .count()
     }
+
+    pub fn items_to_json(items: &[HardwareUpdateItem]) -> Vec<Value> {
+        items
+            .iter()
+            .filter(|u| u.status != UpdateStatus::Hidden)
+            .map(|u| {
+                let status = match u.status {
+                    UpdateStatus::UpdateAvailable => "update_available",
+                    UpdateStatus::UpToDate => "up_to_date",
+                    UpdateStatus::NotInstalled => "not_installed",
+                    UpdateStatus::Hidden => "hidden",
+                };
+                serde_json::json!({
+                    "category": u.category,
+                    "title": u.title,
+                    "version": u.version,
+                    "installed_version": u.installed_version,
+                    "download_url": u.download_url,
+                    "date": u.date,
+                    "status": status,
+                    "tip": u.tip,
+                })
+            })
+            .collect()
+    }
+
+    pub fn to_rpc_json(&self, loading: bool) -> Value {
+        serde_json::json!({
+            "loading": loading,
+            "loaded": self.loaded,
+            "model_short": self.model_short,
+            "bios_current": self.bios_current,
+            "new_count": self.new_updates_count(),
+            "bios_count": self.bios_items.len(),
+            "driver_count": self.driver_items.len(),
+            "bios_items": Self::items_to_json(&self.bios_items),
+            "driver_items": Self::items_to_json(&self.driver_items),
+            "last_error": self.last_error,
+        })
+    }
 }
 
 /// Parses `(model_short, bios_num)` from the BIOS version string or desktop BaseBoardProduct

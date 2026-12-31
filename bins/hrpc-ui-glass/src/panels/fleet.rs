@@ -1092,6 +1092,70 @@ impl FleetPanel {
         });
     }
 
+    fn render_fleet_oem_updates_card(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let rows = summarize_fleet_oem_updates(ctx.snap);
+        let total_pending: u64 = rows.iter().map(|r| r.pending_count).sum();
+        ui.horizontal_wrap(|ui| {
+            ui.heading("OEM Firmware & Drivers (Fleet)");
+            ui.space(8.0);
+            if total_pending > 0 {
+                badge_pill(
+                    ui,
+                    &format!("{total_pending} Pending"),
+                    Color::hex(0xFBBF24),
+                );
+            } else {
+                badge_pill(ui, "All Clear", Color::hex(0x34D399));
+            }
+        });
+        ui.secondary(
+            "Lightweight read-only advisories across ASUS ROG, Dell Precision (LVFS), NVIDIA, Linux OEM frameworks, and macOS.",
+        );
+        ui.separator();
+        for row in rows {
+            ui.horizontal_wrap(|ui| {
+                if row.is_external {
+                    badge_pill(ui, "Ext.", EXT_COLOR);
+                } else {
+                    badge_pill(ui, "Local", Color::hex(0x34D399));
+                }
+                ui.space(6.0);
+                ui.strong(&row.name);
+                ui.space(6.0);
+                ui.caption(&format!("{} {} • BIOS {}", row.vendor, row.model, row.bios_version));
+                ui.space(6.0);
+                if row.loading {
+                    badge_pill(ui, "Checking…", Color::hex(0x38BDF8));
+                } else if row.pending_count > 0 {
+                    let col = if row.bios_pending {
+                        Color::hex(0xFB7185)
+                    } else {
+                        Color::hex(0xFBBF24)
+                    };
+                    badge_pill(ui, &format!("{} avail", row.pending_count), col);
+                } else if row.checked {
+                    badge_pill(ui, "Up to date", Color::hex(0x34D399));
+                } else {
+                    badge_pill(ui, "Not checked", Color::gray(0.6));
+                }
+                if let Some(ref top) = row.top_pending {
+                    ui.space(6.0);
+                    ui.caption(top);
+                }
+                ui.space(6.0);
+                if ui.button("Check").clicked() {
+                    ctx.client.call_rpc_on(
+                        row.target_node.clone(),
+                        "oem_updates.check",
+                        serde_json::json!({ "force": true }),
+                        Some(format!("OEM check started on {}", row.name)),
+                        true,
+                    );
+                }
+            });
+        }
+    }
+
     fn render_peers_card(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         ui.horizontal(|ui| {
             ui.heading("Fleet Peers");
@@ -1193,6 +1257,9 @@ impl GlassPanel for FleetPanel {
         if snap.module_enabled("update") {
             out.push("update.status");
         }
+        if snap.module_enabled("oem_updates") {
+            out.push("oem_updates.status");
+        }
         out
     }
 
@@ -1211,6 +1278,11 @@ impl GlassPanel for FleetPanel {
                 out.push((target.clone(), "lora_mesh.status".to_string()));
                 out.push((target.clone(), "lora_mesh.nodes".to_string()));
                 out.push((target, "lora_mesh.messages".to_string()));
+            }
+        }
+        for host in snap.fleet_hosts_for_module("oem_updates", "oem_updates") {
+            if host.target_node.is_some() {
+                out.push((host.target_node, "oem_updates.status".to_string()));
             }
         }
         out
@@ -1246,6 +1318,14 @@ impl GlassPanel for FleetPanel {
                 min_width_pt: 360.0,
             });
         }
+        let has_oem = !ctx.snap.fleet_hosts_for_module("oem_updates", "oem_updates").is_empty();
+        if has_oem {
+            specs.push(TileSpec {
+                id: "fleet_oem_updates",
+                default_width_frac: 1.0,
+                min_width_pt: 360.0,
+            });
+        }
         specs.push(TileSpec {
             id: "slots",
             default_width_frac: 0.5,
@@ -1261,11 +1341,77 @@ impl GlassPanel for FleetPanel {
             "fleet_lora_mesh" => self.render_fleet_lora_mesh_card(ui, ctx),
             "fleet_power" => self.render_fleet_power_card(ui, ctx),
             "fleet_updates" => self.render_fleet_updates_card(ui, ctx),
+            "fleet_oem_updates" => self.render_fleet_oem_updates_card(ui, ctx),
             "slots" => self.render_slots_card(ui, ctx),
             "peers" => self.render_peers_card(ui, ctx),
             _ => {}
         });
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct FleetOemEntry {
+    pub name: String,
+    pub target_node: Option<String>,
+    pub is_external: bool,
+    pub vendor: String,
+    pub model: String,
+    pub bios_version: String,
+    pub pending_count: u64,
+    pub bios_pending: bool,
+    pub loading: bool,
+    pub checked: bool,
+    pub top_pending: Option<String>,
+}
+
+pub fn summarize_fleet_oem_updates(snap: &UiSnapshot) -> Vec<FleetOemEntry> {
+    let hosts = snap.fleet_hosts_for_module("oem_updates", "oem_updates");
+    let mut rows = Vec::with_capacity(hosts.len());
+    for h in hosts {
+        let data = snap.rpc_for(h.target_node.as_deref(), "oem_updates.status");
+        let vendor = data
+            .and_then(|v| v.pointer("/platform/vendor").and_then(|x| x.as_str()))
+            .unwrap_or(&h.os)
+            .to_string();
+        let model = data
+            .and_then(|v| v.pointer("/platform/model").and_then(|x| x.as_str()))
+            .unwrap_or("—")
+            .to_string();
+        let bios_version = data
+            .and_then(|v| v.pointer("/platform/bios_version").and_then(|x| x.as_str()))
+            .unwrap_or("—")
+            .to_string();
+        let pending_count = data
+            .and_then(|v| v.get("pending_count").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        let bios_pending = data
+            .and_then(|v| v.get("bios_pending").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+        let loading = data
+            .and_then(|v| v.get("loading").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+        let checked = data
+            .and_then(|v| v.get("last_checked_epoch_s").and_then(|x| x.as_u64()))
+            .unwrap_or(0)
+            > 0;
+        let top_pending = data
+            .and_then(|v| v.get("top_pending").and_then(|x| x.as_str()))
+            .map(|s| s.to_string());
+        rows.push(FleetOemEntry {
+            name: h.display_name,
+            target_node: h.target_node,
+            is_external: h.is_external,
+            vendor,
+            model,
+            bios_version,
+            pending_count,
+            bios_pending,
+            loading,
+            checked,
+            top_pending,
+        });
+    }
+    rows
 }
 
 #[derive(Debug, Clone)]
@@ -1341,6 +1487,99 @@ pub fn summarize_fleet_versions(snap: &UiSnapshot) -> Vec<FleetVersionEntry> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn summarize_fleet_oem_updates_lists_local_and_peers() {
+        let mut snap = UiSnapshot {
+            online: true,
+            manifest: Some(hrpc_proto::NodeManifest {
+                protocol_version: 1,
+                node_id: "self-1".into(),
+                hostname: "JASPERS_PC".into(),
+                os: "windows".into(),
+                arch: "x86_64".into(),
+                slot: hrpc_proto::SlotId::A,
+                role: hrpc_proto::SlotRole::Active,
+                daemon_version: "0.1.0".into(),
+                pid: 1,
+                rss_bytes: 1024,
+                uptime_secs: 60,
+                tags: vec![],
+                hardware: Default::default(),
+                modules: vec![],
+                update: None,
+            }),
+            modules: vec![hrpc_proto::ModuleStatus {
+                id: "oem_updates".into(),
+                name: "OEM & Driver Advisor".into(),
+                category: "Operations".into(),
+                version: "0.1.0".into(),
+                description: String::new(),
+                enabled: true,
+                state: hrpc_proto::ModuleState::Active,
+                exclusive_hardware: false,
+                capabilities: vec!["oem_updates".into()],
+                last_error: None,
+            }],
+            peers: vec![hrpc_proto::PeerInfo {
+                name: "player-2".into(),
+                address: "100.87.17.5".into(),
+                os: "linux".into(),
+                online: true,
+                source: "tailscale".into(),
+                aliases: vec![],
+                node_id: Some("p2-1".into()),
+                port: 7472,
+                rtt_ms: Some(5),
+                capabilities: vec!["oem_updates".into()],
+                modules: vec![hrpc_proto::ModuleStatus {
+                    id: "oem_updates".into(),
+                    name: "OEM & Driver Advisor".into(),
+                    category: "Operations".into(),
+                    version: "0.1.0".into(),
+                    description: String::new(),
+                    enabled: true,
+                    state: hrpc_proto::ModuleState::Active,
+                    exclusive_hardware: false,
+                    capabilities: vec!["oem_updates".into()],
+                    last_error: None,
+                }],
+                update: None,
+                last_seen_epoch_s: None,
+            }],
+            ..Default::default()
+        };
+        snap.rpc_cache.insert(
+            "oem_updates.status".into(),
+            json!({
+                "platform": { "vendor": "ASUS", "model": "B650E-I", "bios_version": "3854" },
+                "pending_count": 1,
+                "bios_pending": true,
+                "loading": false,
+                "last_checked_epoch_s": 1000,
+                "top_pending": "BIOS 4017"
+            }),
+        );
+        snap.rpc_cache.insert(
+            "player-2::oem_updates.status".into(),
+            json!({
+                "platform": { "vendor": "Dell", "model": "Precision Tower 3430", "bios_version": "1.40.1" },
+                "pending_count": 0,
+                "bios_pending": false,
+                "loading": false,
+                "last_checked_epoch_s": 1000
+            }),
+        );
+
+        let rows = summarize_fleet_oem_updates(&snap);
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[0].is_external);
+        assert_eq!(rows[0].pending_count, 1);
+        assert!(rows[0].bios_pending);
+        assert!(rows[1].is_external);
+        assert_eq!(rows[1].vendor, "Dell");
+        assert!(rows[1].checked);
+    }
 
     #[test]
     fn parse_lora_status_extracts_station_g3_telemetry_and_safety_state() {

@@ -34,6 +34,8 @@ use hrpc_mod_wire::WireModule;
 use hrpc_mod_lmrunner::LmRunnerModule;
 #[cfg(feature = "update")]
 use hrpc_mod_update::{BuildIdentity, InterlockHooks, UpdateModule};
+#[cfg(feature = "oem-updates")]
+use hrpc_mod_oem_updates::{OemInterlockHooks, OemUpdatesModule};
 use hrpc_mod_power::{PlatformPreset, PowerModule, PowerModuleConfig};
 use hrpc_proto::{
     HardwareSummary, ModuleToggleRequest, NodeManifest, PeerInfo, RpcRequest, RpcResponse, SlotId,
@@ -533,7 +535,7 @@ async fn main() {
             power_mod.clone(),
             &cfg,
         )
-        .unwrap_or_else(|| hrpc_mod_x3d_hw::register_platform_modules(&modules, power_mod, &cfg))
+        .unwrap_or_else(|| hrpc_mod_x3d_hw::register_platform_modules(&modules, power_mod.clone(), &cfg))
     };
     #[cfg(not(feature = "desktop-hw"))]
     let hardware = {
@@ -602,6 +604,31 @@ async fn main() {
         m
     };
 
+    // Register cross-OS OEM firmware, component driver & framework advisor (excluded from rpi-minimal).
+    #[cfg(feature = "oem-updates")]
+    let oem_mod = {
+        let power_for_oem = power_mod.clone();
+        #[cfg(feature = "energy")]
+        let energy_for_oem = energy_mod_opt.clone();
+        let hooks = OemInterlockHooks {
+            is_on_battery: Arc::new(move || {
+                hrpc_hal::is_on_battery() || power_for_oem.is_battery_supply()
+            }),
+            is_off_grid: Arc::new(move || {
+                #[cfg(feature = "energy")]
+                {
+                    if let Some(ref em) = energy_for_oem {
+                        return em.is_off_grid_restricted();
+                    }
+                }
+                false
+            }),
+        };
+        let m = OemUpdatesModule::new(&cfg, &hardware, Arc::clone(&modules), hooks);
+        modules.register(m.clone(), cfg.module_enabled("oem_updates").unwrap_or(true));
+        m
+    };
+
     if args.check {
         let m = NodeManifest {
             protocol_version: PROTOCOL_VERSION,
@@ -632,6 +659,9 @@ async fn main() {
 
     #[cfg(feature = "wire")]
     wire_mod.start_watchdog();
+
+    #[cfg(feature = "oem-updates")]
+    oem_mod.start_scheduler();
 
     #[cfg(feature = "update")]
     hrpc_mod_update::start_background_monitor(&update_mod);

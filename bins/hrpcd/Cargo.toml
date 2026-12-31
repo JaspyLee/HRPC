@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["desktop-hw", "ai", "lmrunner", "library", "energy", "lora-mesh", "wire", "update", "web", "rpi-ext"]
+default = ["desktop-hw", "ai", "lmrunner", "library", "energy", "lora-mesh", "wire", "update", "oem-updates", "web", "rpi-ext"]
 rpi-minimal = ["energy", "lora-mesh", "wire", "update", "rpi-ext"]
 desktop-hw = [
     "dep:hrpc-mod-x3d-hw",
@@ -20,6 +20,7 @@ energy = ["dep:hrpc-mod-energy"]
 lora-mesh = ["dep:hrpc-mod-lora-mesh"]
 wire = ["dep:hrpc-mod-wire"]
 update = ["dep:hrpc-mod-update"]
+oem-updates = ["dep:hrpc-mod-oem-updates"]
 web = ["dep:hrpc-web"]
 rpi-ext = ["dep:hrpc-mod-rpi-ext"]
 
@@ -34,6 +35,7 @@ hrpc-mod-energy = { workspace = true, optional = true }
 hrpc-mod-lora-mesh = { workspace = true, optional = true }
 hrpc-mod-wire = { workspace = true, optional = true }
 hrpc-mod-update = { workspace = true, optional = true }
+hrpc-mod-oem-updates = { workspace = true, optional = true }
 hrpc-mod-x3d-hw = { workspace = true, optional = true }
 hrpc-mod-ally-hw = { workspace = true, optional = true }
 hrpc-mod-z13-hw = { workspace = true, optional = true }

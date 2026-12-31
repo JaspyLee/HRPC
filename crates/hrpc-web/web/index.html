@@ -257,6 +257,14 @@ pre.log{
           <button class="btn primary" onclick="emitWire()">Send</button>
         </div>
       </div>
+      <div class="glass card hidden" id="card-oem">
+        <h3>OEM Firmware &amp; Drivers <span class="badge active" id="oem-badge">—</span></h3>
+        <div class="sub" id="oem-plat">—</div>
+        <div class="list" id="oem-list"></div>
+        <div class="row">
+          <button class="btn primary" onclick="checkOemUpdates()">Check Now</button>
+        </div>
+      </div>
       <div class="glass card hidden" id="card-rpi-ext">
         <h3>Edge Services (Ext.) <a class="btn primary" href="/setup" style="text-decoration:none;padding:4px 10px;font-size:11.5px">Open /setup ↗</a></h3>
         <div class="kv">
@@ -520,6 +528,7 @@ function applyCapabilities(t, tu){
   showEl('card-energy', nodeMods.has('energy'));
   showEl('card-lora', nodeMods.has('lora_mesh'));
   showEl('card-wire', nodeMods.has('wire'));
+  showEl('card-oem', nodeMods.has('oem_updates'));
   showEl('card-rpi-ext', RPI_EXT_IDS.some(id=>nodeMods.has(id)));
   showEl('card-asus-ops', nodeCaps.has('driver_updates'));
   showEl('card-update', nodeMods.has('update'));
@@ -687,6 +696,29 @@ async function refreshOffgrid(){
       }).join('') : '<div class="sub">No Fleet Wire packets yet.</div>';
     }catch{}
   }
+  if(nodeMods.has('oem_updates')){
+    try{
+      const o = await rpc('oem_updates.status');
+      const pend = o.pending_count??0;
+      const badge = $('oem-badge');
+      badge.textContent = o.loading ? 'Checking…' : (pend ? `${pend} update(s)` : (o.last_checked_epoch_s ? 'Up to date' : 'Standby'));
+      badge.className = 'badge ' + (o.loading ? 'standby' : (pend ? 'degraded' : 'active'));
+      const p = o.platform || {};
+      $('oem-plat').textContent = `${p.vendor||'—'} ${p.model||'—'} • BIOS ${p.bios_version||'—'}`;
+      const items = (o.items||[]).filter(i=>i.status==='update_available'||i.status==='advisory').slice(0,8);
+      $('oem-list').innerHTML = items.length ? items.map(i=>{
+        const lnk = i.download_url ? ` <a href="${esc(i.download_url)}" target="_blank" rel="noopener">↗</a>` : '';
+        return `<div class="list-item"><span><b>[${esc(String(i.category||'').toUpperCase())}]</b> ${esc(i.title)}${lnk}</span><span class="mono">${esc(i.installed_version||'—')} → ${esc(i.available_version||'—')}</span></div>`;
+      }).join('') : '<div class="sub">No pending OEM firmware or driver updates.</div>';
+    }catch{}
+  }
+}
+async function checkOemUpdates(){
+  try{
+    await rpc('oem_updates.check',{force:true});
+    toast('OEM update check started');
+    refreshOffgrid();
+  }catch(e){ toast(e); }
 }
 async function emitWire(){
   const input = $('wr-input');

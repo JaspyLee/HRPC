@@ -58,6 +58,11 @@ enum Cmd {
         #[command(subcommand)]
         action: UpdateCmd,
     },
+    /// Check OEM firmware, component driver & framework updates (read-only advisor)
+    Oem {
+        #[command(subcommand)]
+        action: OemCmd,
+    },
     /// Generate a new Ed25519 signing keypair for signed GitHub Releases
     ReleaseKeygen,
     /// Hash artifacts and write a signed `hrpc-release-manifest.json` + `.sig`
@@ -119,6 +124,20 @@ enum UpdateCmd {
     ClearQuarantine {
         #[arg(long)]
         sha: Option<String>,
+        #[arg(long, default_value = "local")]
+        target: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum OemCmd {
+    /// Show cached OEM firmware, driver & framework update status
+    Status {
+        #[arg(long, default_value = "local")]
+        target: String,
+    },
+    /// Trigger a lightweight check against matching OEM/driver endpoints
+    Check {
         #[arg(long, default_value = "local")]
         target: String,
     },
@@ -342,6 +361,62 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&v).unwrap());
             if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
                 std::process::exit(1);
+            }
+        }
+        Cmd::Oem { action } => {
+            let (target, method, params) = match action {
+                OemCmd::Status { target } => (target, "oem_updates.status", json!({})),
+                OemCmd::Check { target } => (target, "oem_updates.check", json!({ "force": true })),
+            };
+            let v: Value = client
+                .post(format!("{base}/hrpc/v1/call"))
+                .json(&json!({ "target": target, "method": method, "params": params }))
+                .send()
+                .expect("oem rpc failed")
+                .json()
+                .expect("bad rpc response");
+            if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                std::process::exit(1);
+            }
+            if method == "oem_updates.status"
+                && let Some(data) = v.get("data")
+            {
+                let plat = data.get("platform");
+                let vendor = plat.and_then(|p| p.get("vendor")).and_then(|x| x.as_str()).unwrap_or("—");
+                let model = plat.and_then(|p| p.get("model")).and_then(|x| x.as_str()).unwrap_or("—");
+                let bios = plat.and_then(|p| p.get("bios_version")).and_then(|x| x.as_str()).unwrap_or("—");
+                let pending = data.get("pending_count").and_then(|x| x.as_u64()).unwrap_or(0);
+                let loading = data.get("loading").and_then(|x| x.as_bool()).unwrap_or(false);
+                println!("OEM Advisor: {vendor} {model} (BIOS {bios}) | pending={pending} | loading={loading}");
+                if let Some(provs) = data.get("providers").and_then(|x| x.as_array()) {
+                    for p in provs {
+                        let lbl = p.get("label").and_then(|x| x.as_str()).unwrap_or("?");
+                        let st = p.get("status").and_then(|x| x.as_str()).unwrap_or("?");
+                        let upd = p.get("update_count").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let chk = p.get("checked_count").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let note = p.get("note").and_then(|x| x.as_str()).unwrap_or("");
+                        println!("  [{st}] {lbl}: {upd} update(s) / {chk} checked {}", if note.is_empty() { String::new() } else { format!("({note})") });
+                    }
+                }
+                if let Some(items) = data.get("items").and_then(|x| x.as_array()) {
+                    for it in items {
+                        let st = it.get("status").and_then(|x| x.as_str()).unwrap_or("?");
+                        if st == "update_available" || st == "advisory" {
+                            let cat = it.get("category").and_then(|x| x.as_str()).unwrap_or("?");
+                            let title = it.get("title").and_then(|x| x.as_str()).unwrap_or("?");
+                            let iv = it.get("installed_version").and_then(|x| x.as_str()).unwrap_or("—");
+                            let av = it.get("available_version").and_then(|x| x.as_str()).unwrap_or("—");
+                            let dl = it.get("download_url").and_then(|x| x.as_str()).unwrap_or("");
+                            println!("  * [{cat}] {title}: {iv} -> {av} {dl}");
+                        }
+                    }
+                }
+                if let Some(err) = data.get("last_error").and_then(|x| x.as_str()) {
+                    println!("  last_error: {err}");
+                }
+            } else {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap());
             }
         }
         Cmd::ReleaseKeygen => {

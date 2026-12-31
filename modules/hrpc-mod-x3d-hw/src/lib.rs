@@ -1631,15 +1631,8 @@ pub fn register_platform_modules(
                 }
                 "ops.updates" => {
                     let snap = self.hub.updates_cache.lock().clone();
-                    Ok(json!({
-                        "loading": self.hub.updates_loading.load(Ordering::Relaxed),
-                        "model_short": snap.model_short,
-                        "bios_current": snap.bios_current,
-                        "new_count": snap.new_updates_count(),
-                        "bios_count": snap.bios_items.len(),
-                        "driver_count": snap.driver_items.len(),
-                        "last_error": snap.last_error,
-                    }))
+                    let loading = self.hub.updates_loading.load(Ordering::Relaxed);
+                    Ok(snap.to_rpc_json(loading))
                 }
                 "ops.check_updates" => {
                     if !self.hub.updates_loading.swap(true, Ordering::SeqCst) {
