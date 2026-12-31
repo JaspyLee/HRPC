@@ -860,6 +860,214 @@ impl SurfacesPanel {
             }
         }
     }
+    fn render_portable_lighting(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>, st: &Value) {
+        let kb_bright = st
+            .get("keyboard_brightness")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(2) as u8;
+        let aura_mode = st
+            .get("aura_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Static");
+        let rear_mode = st
+            .get("rear_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Static");
+        let fn_lock = st.get("fn_lock").and_then(|v| v.as_bool()).unwrap_or(false);
+        let status_led = st.get("status_led").and_then(|v| v.as_bool()).unwrap_or(true);
+        let boot_sound = st.get("boot_sound").and_then(|v| v.as_bool()).unwrap_or(false);
+        let kb_det = st
+            .get("keyboard_detected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let rear_det = st
+            .get("rear_detected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let presets: &[(&str, [u8; 3])] = &[
+            ("Crimson", [255, 32, 32]),
+            ("Cyan", [56, 189, 248]),
+            ("Violet", [139, 92, 246]),
+            ("Emerald", [52, 211, 153]),
+            ("White", [255, 255, 255]),
+        ];
+
+        let cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 420.0, 2);
+        let render_kb = |ui: &mut Ui| {
+            ui.card(|ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("Keyboard Lighting");
+                    ui.space(8.0);
+                    badge_pill(
+                        ui,
+                        if kb_det { "CONNECTED" } else { "NOT DETECTED" },
+                        if kb_det {
+                            Color::hex(0x34D399)
+                        } else {
+                            Color::gray(0.6)
+                        },
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.caption("Backlight Level:");
+                    for lvl in 0..=3u8 {
+                        let lbl = format!("{lvl}");
+                        let btn = if kb_bright == lvl {
+                            ui.prominent_button(&lbl)
+                        } else {
+                            ui.button(&lbl)
+                        };
+                        if btn.clicked() {
+                            ctx.client.call_rpc(
+                                "surfaces.set_keyboard_brightness",
+                                json!({ "level": lvl }),
+                                Some(format!("Keyboard backlight -> {lvl}")),
+                                true,
+                            );
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.caption("Effect:");
+                    for m in ["Static", "Breathe", "ColorCycle", "Rainbow"] {
+                        let btn = if aura_mode.eq_ignore_ascii_case(m) {
+                            ui.prominent_button(m)
+                        } else {
+                            ui.button(m)
+                        };
+                        if btn.clicked() {
+                            ctx.client.call_rpc(
+                                "surfaces.set_keyboard_rgb",
+                                json!({ "mode": m }),
+                                Some(format!("Keyboard mode -> {m}")),
+                                true,
+                            );
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.caption("Color:");
+                    for (name, rgb) in presets {
+                        if ui.button(*name).clicked() {
+                            ctx.client.call_rpc(
+                                "surfaces.set_keyboard_rgb",
+                                json!({ "color1": rgb }),
+                                Some(format!("Keyboard color -> {name}")),
+                                true,
+                            );
+                        }
+                    }
+                });
+            });
+        };
+
+        let render_rear = |ui: &mut Ui| {
+            ui.card(|ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("Rear Zone & Device Toggles");
+                    ui.space(8.0);
+                    badge_pill(
+                        ui,
+                        if rear_det { "CONNECTED" } else { "NOT DETECTED" },
+                        if rear_det {
+                            Color::hex(0x34D399)
+                        } else {
+                            Color::gray(0.6)
+                        },
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.caption("Effect:");
+                    for m in ["Static", "Breathe", "ColorCycle", "Rainbow"] {
+                        let btn = if rear_mode.eq_ignore_ascii_case(m) {
+                            ui.prominent_button(m)
+                        } else {
+                            ui.button(m)
+                        };
+                        if btn.clicked() {
+                            ctx.client.call_rpc(
+                                "surfaces.set_rear_rgb",
+                                json!({ "mode": m }),
+                                Some(format!("Rear lighting -> {m}")),
+                                true,
+                            );
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.caption("Color:");
+                    for (name, rgb) in presets {
+                        if ui.button(*name).clicked() {
+                            ctx.client.call_rpc(
+                                "surfaces.set_rear_rgb",
+                                json!({ "color": rgb }),
+                                Some(format!("Rear color -> {name}")),
+                                true,
+                            );
+                        }
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(if fn_lock { "Fn-Lock: ON" } else { "Fn-Lock: OFF" })
+                        .clicked()
+                    {
+                        ctx.client.call_rpc(
+                            "surfaces.set_device_toggles",
+                            json!({ "fn_lock": !fn_lock }),
+                            Some(format!("Fn-Lock -> {}", !fn_lock)),
+                            true,
+                        );
+                    }
+                    if ui
+                        .button(if status_led {
+                            "Status LED: ON"
+                        } else {
+                            "Status LED: OFF"
+                        })
+                        .clicked()
+                    {
+                        ctx.client.call_rpc(
+                            "surfaces.set_device_toggles",
+                            json!({ "status_led": !status_led }),
+                            Some(format!("Status LED -> {}", !status_led)),
+                            true,
+                        );
+                    }
+                    if ui
+                        .button(if boot_sound {
+                            "Boot Sound: ON"
+                        } else {
+                            "Boot Sound: OFF"
+                        })
+                        .clicked()
+                    {
+                        ctx.client.call_rpc(
+                            "surfaces.set_device_toggles",
+                            json!({ "boot_sound": !boot_sound }),
+                            Some(format!("Boot Sound -> {}", !boot_sound)),
+                            true,
+                        );
+                    }
+                });
+            });
+        };
+
+        if cols >= 2 {
+            ui.grid(2, 10.0, |ui, col| {
+                if col == 0 {
+                    render_kb(ui);
+                } else {
+                    render_rear(ui);
+                }
+            });
+        } else {
+            render_kb(ui);
+            render_rear(ui);
+        }
+    }
 }
 
 impl GlassPanel for SurfacesPanel {
@@ -879,6 +1087,8 @@ impl GlassPanel for SurfacesPanel {
         snap.module_enabled("surfaces")
             || snap.has_capability("pixel_matrix")
             || snap.has_capability("aura_rgb")
+            || snap.has_capability("keyboard_rgb")
+            || snap.has_capability("rear_rgb")
     }
 
     fn poll_methods(&self, _snap: &UiSnapshot) -> Vec<&'static str> {
@@ -911,6 +1121,13 @@ impl GlassPanel for SurfacesPanel {
             });
             return;
         };
+
+        if !ctx.snap.has_capability("pixel_matrix")
+            && (ctx.snap.has_capability("keyboard_rgb") || ctx.snap.has_capability("rear_rgb"))
+        {
+            self.render_portable_lighting(ui, ctx, &st);
+            return;
+        }
 
         let mat_modes: Vec<String> = st
             .get("available_matrix_modes")

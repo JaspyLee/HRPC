@@ -1,0 +1,21 @@
+[package]
+name = "hrpc-mod-lmrunner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpc-proto.workspace = true
+hrpc-hal.workspace = true
+hrpc-core.workspace = true
+hrpc-mesh.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+walkdir.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

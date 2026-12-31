@@ -315,7 +315,11 @@ pub fn resolve_effective_form_factor(
                 || (os.eq_ignore_ascii_case("linux") && (gamescope_env || screen_w <= 960.0))
             {
                 FormFactor::Handheld
-            } else if has_tag("portable-workstation") || has_tag("tablet") || has_tag("hybrid") {
+            } else if has_tag("portable-workstation")
+                || has_tag("portable")
+                || has_tag("tablet")
+                || has_tag("hybrid")
+            {
                 FormFactor::Tablet
             } else if screen_w <= 860.0 {
                 FormFactor::Tablet

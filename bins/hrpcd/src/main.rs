@@ -13,6 +13,7 @@ use clap::Parser;
 use hrpc_core::{load_or_create_node_id, HrpcConfig, ModuleManager};
 use hrpc_mesh::PeerTable;
 use hrpc_mod_ai::AiModule;
+use hrpc_mod_lmrunner::LmRunnerModule;
 use hrpc_mod_power::{PlatformPreset, PowerModule, PowerModuleConfig};
 use hrpc_proto::{
     HardwareSummary, ModuleToggleRequest, NodeManifest, PeerInfo, RpcRequest, RpcResponse, SlotId,
@@ -271,6 +272,9 @@ async fn main() {
     let node_id = load_or_create_node_id();
     let modules = Arc::new(ModuleManager::new(role));
 
+    // Peer table created before modules so mesh-aware modules (e.g. lmrunner) can dispatch RPCs.
+    let peers = hrpc_mesh::new_peer_table();
+
     // Register cross-platform Wall Power Estimator module.
     let default_preset = if cfg!(not(target_os = "windows")) || cfg.module_table("power").is_some() {
         PlatformPreset::GenericDesktop
@@ -280,13 +284,17 @@ async fn main() {
     let power_mod = PowerModule::new(PowerModuleConfig::from_hrpc_config(&cfg, default_preset));
     modules.register(power_mod.clone(), cfg.default_module_enabled("power", true));
 
-    // Auto-detect Linux handheld hardware first; otherwise fall back to platform desktop/stub modules.
-    let hardware = hrpc_mod_ally_hw::register_linux_handheld_modules(
-        &modules,
-        power_mod.clone(),
-        &cfg,
-    )
-    .unwrap_or_else(|| hrpc_mod_x3d_hw::register_platform_modules(&modules, power_mod, &cfg));
+    // Auto-detect ASUS portable hardware first, then Linux handheld, otherwise platform desktop/stub modules.
+    let hardware = if hrpc_mod_z13_hw::is_asus_portable_hardware() {
+        hrpc_mod_z13_hw::register_z13_modules(&modules, power_mod.clone(), &cfg)
+    } else {
+        hrpc_mod_ally_hw::register_linux_handheld_modules(
+            &modules,
+            power_mod.clone(),
+            &cfg,
+        )
+        .unwrap_or_else(|| hrpc_mod_x3d_hw::register_platform_modules(&modules, power_mod, &cfg))
+    };
 
     // Register optional lightweight client-only vault mirror & save-sync modules when configured.
     if cfg.module_table("assets").is_some() {
@@ -305,6 +313,10 @@ async fn main() {
     // Register cross-platform AI / ComfyUI & CivitAI module (opt-in when [modules] is configured).
     let ai_mod = AiModule::new(tokio::runtime::Handle::current());
     modules.register(ai_mod.clone(), cfg.default_module_enabled("ai", true));
+
+    // Register cross-platform zero-copy LM-Runner / Local LLM module.
+    let lmrunner_mod = LmRunnerModule::new(tokio::runtime::Handle::current(), Arc::clone(&peers));
+    modules.register(lmrunner_mod, cfg.module_enabled("lmrunner").unwrap_or(true));
 
     if args.check {
         let m = NodeManifest {
@@ -330,7 +342,6 @@ async fn main() {
     let mgr_start = Arc::clone(&modules);
     let _ = tokio::task::spawn_blocking(move || mgr_start.start_all()).await;
 
-    let peers = hrpc_mesh::new_peer_table();
     hrpc_mesh::spawn_discovery_loop(
         Arc::clone(&peers),
         cfg.tailscale_discovery,

@@ -4,6 +4,7 @@ pub mod ai;
 pub mod control;
 pub mod fleet;
 pub mod glass;
+pub mod lmrunner;
 pub mod modules;
 pub mod peripherals;
 pub mod surfaces;
@@ -50,6 +51,7 @@ impl PanelRegistry {
                 Box::new(surfaces::SurfacesPanel::default()),
                 Box::new(peripherals::PeripheralsPanel::default()),
                 Box::new(ai::AiPanel::default()),
+                Box::new(lmrunner::LmRunnerPanel::default()),
                 Box::new(fleet::FleetPanel),
                 Box::new(glass::GlassSettingsPanel),
             ],
@@ -199,5 +201,37 @@ mod tests {
         assert!(!snap.has_capability("fan_curves"));
         assert!(!snap.has_capability("fan_override_max"));
         assert!(!snap.has_capability("fan_pwm_experimental"));
+    }
+
+    #[test]
+    fn portable_ai_director_node_exposes_expected_panels() {
+        let reg = PanelRegistry::default_panels();
+        let snap = UiSnapshot {
+            online: true,
+            modules: vec![
+                fake_module("power", &["wall_estimate"]),
+                fake_module("tuning", &["apu_tdp", "battery_limit", "gpu_mode"]),
+                fake_module("surfaces", &["keyboard_rgb", "rear_rgb"]),
+                fake_module("av", &["display_hz", "display_overdrive"]),
+                fake_module("ai", &["comfyui"]),
+                fake_module("lmrunner", &["lmrunner", "openai_compat"]),
+            ],
+            ..Default::default()
+        };
+        let vis = reg.visible_indices(&snap);
+        let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "control",
+                "modules",
+                "surfaces",
+                "peripherals",
+                "ai",
+                "lmrunner",
+                "fleet",
+                "glass"
+            ]
+        );
     }
 }

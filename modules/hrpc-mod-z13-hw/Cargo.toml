@@ -1,0 +1,18 @@
+[package]
+name = "hrpc-mod-z13-hw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpc-proto.workspace = true
+hrpc-hal.workspace = true
+hrpc-core.workspace = true
+hrpc-mod-power.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

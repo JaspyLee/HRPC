@@ -26,6 +26,7 @@ const MODULE_ITEMS: &[(&str, &str)] = &[
     ("av", "Display & LG C1 AV"),
     ("ops", "Services, Updates & Logs"),
     ("ai", "AI / ComfyUI & CivitAI"),
+    ("lmrunner", "LM-Runner / Local LLM"),
 ];
 
 #[derive(Default, Clone)]
@@ -74,6 +75,7 @@ fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
     let mut cpu_s = "—".to_string();
     let mut gpu_s = "—".to_string();
     let mut wall_s = "—".to_string();
+    let mut bat_s = String::new();
 
     if let Some(t) = call_rpc(client, "telemetry.snapshot", json!({})) {
         if let Some(ct) = t.pointer("/cpu/temp_c").and_then(|v| v.as_f64()) {
@@ -81,6 +83,9 @@ fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
         }
         if let Some(gt) = t.pointer("/gpu/temp_c").and_then(|v| v.as_f64()) {
             gpu_s = format!("{gt:.0}°C");
+        }
+        if let Some(pct) = t.pointer("/battery/percent").and_then(|v| v.as_u64()) {
+            bat_s = format!(" • Bat {pct}%");
         }
     }
     if let Some(p) = call_rpc(client, "power.status", json!({}))
@@ -139,7 +144,7 @@ fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot {
     TraySnapshot {
         online: true,
         status_line: format!(
-            "CPU {cpu_s} • GPU {gpu_s} • Wall {wall_s} • Slot {} ({rss_mb:.1} MB)",
+            "CPU {cpu_s} • GPU {gpu_s}{bat_s} • Wall {wall_s} • Slot {} ({rss_mb:.1} MB)",
             edge.active_slot.as_str().to_uppercase()
         ),
         comfy_line,
@@ -271,9 +276,9 @@ fn main() {
     let item_status = MenuItem::new("HRPC Edge: Connecting…", false, None);
     let item_peers = MenuItem::new("Fleet Peers: —", false, None);
 
-    let item_silent = MenuItem::new("Mode: Silent (65W Eco)", true, None);
-    let item_balanced = MenuItem::new("Mode: Balanced (120W)", true, None);
-    let item_turbo = MenuItem::new("Mode: Turbo (162W +200)", true, None);
+    let item_silent = MenuItem::new("Mode: Silent (Eco)", true, None);
+    let item_balanced = MenuItem::new("Mode: Balanced", true, None);
+    let item_turbo = MenuItem::new("Mode: Turbo", true, None);
 
     let sub_modules = Submenu::new("Modules (Hot-Plug)", true);
     let mut mod_checks: Vec<(String, CheckMenuItem)> = Vec::new();

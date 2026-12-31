@@ -272,6 +272,18 @@ impl HrpcGlassApp {
                         if let Some(gt) = tel.pointer("/gpu/temp_c").and_then(|v| v.as_f64()) {
                             ui.caption(&format!("• GPU {gt:.0}°C"));
                         }
+                        if let Some(bp) = tel.pointer("/battery/percent").and_then(|v| v.as_u64()) {
+                            let src = tel
+                                .get("power_source_label")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("DC");
+                            ui.separator();
+                            ui.styled_text(
+                                &format!("Bat {bp}% • {src}"),
+                                TextStyle::new(ui.ctx.theme.caption_size).weight(Weight::Semibold),
+                                Color::hex(0x38BDF8),
+                            );
+                        }
                     }
 
                     if let Some(w) = snap

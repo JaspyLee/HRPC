@@ -324,4 +324,18 @@ mod tests {
         assert_eq!(back.active_slot, SlotId::A);
         assert_eq!(back.total_rss_bytes, 20_000_000);
     }
+
+    #[test]
+    fn peer_info_aliases_default() {
+        let legacy = r#"{
+            "name": "jaspers-pc",
+            "address": "100.89.33.22",
+            "os": "windows",
+            "online": true,
+            "source": "tailscale"
+        }"#;
+        let peer: PeerInfo = serde_json::from_str(legacy).unwrap();
+        assert!(peer.aliases.is_empty());
+        assert_eq!(peer.name, "jaspers-pc");
+    }
 }

@@ -1,0 +1,1136 @@
+//! Hardware-isolated ASUS ROG Flow Z13 / portable laptop HRPC modules.
+//!
+//! Auto-detects ASUS portable hardware via `\\.\ATKACPI` + SMBIOS/battery presence so it
+//! never conflicts with the desktop `hrpc-mod-x3d-hw` module.
+//!
+//! Registers 4 hot-pluggable, dual-slot-safe `HrpcModule` implementations:
+//! `telemetry`, `tuning`, `av`, and `surfaces` (`exclusive_hardware: true`).
+
+pub mod config;
+pub mod hid;
+
+#[cfg(target_os = "windows")]
+pub mod acpi;
+#[cfg(target_os = "windows")]
+pub mod display;
+#[cfg(target_os = "windows")]
+pub mod power;
+#[cfg(target_os = "windows")]
+pub mod sensors;
+
+use hrpc_core::{HrpcConfig, ModuleManager};
+use hrpc_mod_power::PowerModule;
+use hrpc_proto::HardwareSummary;
+use std::sync::Arc;
+
+/// Returns `true` only on Windows systems exposing ASUS `ATKACPI` AND identified as a
+/// portable ASUS device (Flow Z13 / Zephyrus / Ally / battery-backed laptop).
+pub fn is_asus_portable_hardware() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        if !acpi::can_open_atkacpi() {
+            return false;
+        }
+        let info = sensors::SystemInfo::detect();
+        info.is_portable_model() || sensors::has_system_battery()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn register_z13_modules(
+    _mgr: &ModuleManager,
+    _power: Arc<PowerModule>,
+    _hrpc_cfg: &HrpcConfig,
+) -> HardwareSummary {
+    HardwareSummary {
+        cpu: hrpc_hal::arch_name().to_string(),
+        board: format!("{} host", hrpc_hal::os_name()),
+        bios: String::new(),
+        gpus: Vec::new(),
+        is_admin: hrpc_hal::is_elevated(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn register_z13_modules(
+    mgr: &ModuleManager,
+    power: Arc<PowerModule>,
+    hrpc_cfg: &HrpcConfig,
+) -> HardwareSummary {
+    use acpi::{AsusAcpi, AsusFan};
+    use config::{
+        clamp_battery_limit, clamp_tdp_triplet, AuraMode, AuraPowerConfig, AuraSpeed, FanCurve,
+        GpuMode, PerformanceMode, PowerSource, Z13Config, MAX_WATTS, MIN_WATTS,
+    };
+    use display::DisplayInfo;
+    use hrpc_core::HrpcModule;
+    use hrpc_mod_power::engine::{PowerTelemetryInput, SupplyMode, WallPathMode};
+    use hrpc_mod_power::{PlatformPreset, PowerModuleConfig};
+    use hrpc_proto::{ModuleDescriptor, ModuleState, SlotRole};
+    use parking_lot::Mutex;
+    use sensors::{SensorSnapshot, SystemInfo};
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    struct Z13Hub {
+        sys_info: SystemInfo,
+        is_admin: bool,
+        cfg: Arc<Mutex<Z13Config>>,
+        acpi: Arc<AsusAcpi>,
+        sensors: Arc<Mutex<SensorSnapshot>>,
+        display: Arc<Mutex<Option<DisplayInfo>>>,
+        power_mod: Arc<PowerModule>,
+        active_interval_ms: u64,
+        idle_interval_ms: u64,
+        telemetry_active: AtomicBool,
+        gpu_eco_supported: bool,
+        gpu_mux_supported: bool,
+        overdrive_supported: bool,
+    }
+
+    impl Z13Hub {
+        fn new(power_mod: Arc<PowerModule>, hrpc_cfg: &HrpcConfig) -> Arc<Self> {
+            let sys_info = SystemInfo::detect();
+            let is_admin = hrpc_hal::is_elevated();
+            let had_saved = Z13Config::path().exists();
+            let mut cfg = Z13Config::load();
+            if !had_saved
+                && let Some(ref def) = hrpc_cfg.tuning_default_profile
+                && let Some(mode) = PerformanceMode::parse(def)
+            {
+                cfg.active_mode = mode;
+            }
+
+            // Initialize PowerModule with portable Flow Z13 USB-C PD defaults, then overlay hrpc.toml.
+            power_mod.apply_config(PowerModuleConfig {
+                preset: PlatformPreset::RogFlowZ13,
+                supply: SupplyMode::UsbCPd,
+                wall_path: WallPathMode::DirectOutlet,
+                psu_rated_w: 130.0,
+                peripherals_w: 0.0,
+                kwh_cost_cents: 14.0,
+            });
+            power_mod.apply_hrpc_config(hrpc_cfg, PlatformPreset::RogFlowZ13);
+
+            let acpi = Arc::new(AsusAcpi::connect());
+            let snap = sensors::read_sensors(&acpi);
+            let gpu_eco_supported = acpi.is_gpu_eco_supported();
+            let gpu_mux_supported = acpi.is_gpu_mux_supported();
+            let overdrive_supported = acpi.is_overdrive_supported();
+
+            let disp = display::find_internal_display();
+            if let Some(ref d) = disp {
+                cfg.min_refresh_rate = d.min_hz();
+                cfg.max_refresh_rate = d.max_hz();
+            }
+
+            let active_interval_ms = hrpc_cfg.telemetry_active_interval_ms.clamp(500, 10_000);
+            let idle_interval_ms = hrpc_cfg.telemetry_idle_interval_ms.clamp(1000, 30_000);
+
+            Arc::new(Self {
+                sys_info,
+                is_admin,
+                cfg: Arc::new(Mutex::new(cfg)),
+                acpi,
+                sensors: Arc::new(Mutex::new(snap)),
+                display: Arc::new(Mutex::new(disp)),
+                power_mod,
+                active_interval_ms,
+                idle_interval_ms,
+                telemetry_active: AtomicBool::new(false),
+                gpu_eco_supported,
+                gpu_mux_supported,
+                overdrive_supported,
+            })
+        }
+
+        fn apply_mode(&self, mode: PerformanceMode) -> Value {
+            let profile = {
+                let mut c = self.cfg.lock();
+                c.active_mode = mode;
+                let _ = c.save();
+                c.profile(mode).clone()
+            };
+
+            let acpi_res = self.acpi.set_performance_mode(mode);
+            power::set_windows_power_mode(mode);
+            power::set_cpu_boost(profile.cpu_boost);
+
+            let mut notes = vec![format!("ACPI mode={} (res={acpi_res})", mode.key())];
+            if profile.apply_power {
+                let ok = self.acpi.set_ppt_limits(
+                    profile.spl_watts,
+                    profile.sppt_watts,
+                    profile.fppt_watts,
+                );
+                notes.push(format!(
+                    "TDP SPL={}W sPPT={}W fPPT={}W (ok={ok})",
+                    profile.spl_watts, profile.sppt_watts, profile.fppt_watts
+                ));
+            }
+            if profile.apply_fans {
+                let r_cpu = self.acpi.set_fan_curve(AsusFan::Cpu, &profile.cpu_fan);
+                let r_gpu = self.acpi.set_fan_curve(AsusFan::Gpu, &profile.gpu_fan);
+                let _ = self
+                    .acpi
+                    .set_fan_hysteresis(profile.hysteresis_up, profile.hysteresis_down);
+                notes.push(format!("Fans applied (cpu={r_cpu}, gpu={r_gpu})"));
+            }
+
+            json!({
+                "mode": mode.key(),
+                "label": mode.label(),
+                "notes": notes,
+            })
+        }
+
+        fn apply_auto_profile_for_source(&self, source: PowerSource) {
+            let (target_mode, auto_hz, min_hz, max_hz) = {
+                let c = self.cfg.lock();
+                let mode = match source {
+                    PowerSource::Battery => c.mode_on_battery,
+                    PowerSource::UsbC if c.separate_usbc_profile => c.mode_on_usbc,
+                    PowerSource::UsbC | PowerSource::Barrel => c.mode_on_barrel,
+                };
+                (mode, c.auto_refresh_rate, c.min_refresh_rate, c.max_refresh_rate)
+            };
+            let _ = self.apply_mode(target_mode);
+            if auto_hz
+                && let Some(disp) = display::find_internal_display()
+            {
+                let target_hz = if source == PowerSource::Battery {
+                    min_hz
+                } else {
+                    max_hz
+                };
+                let _ = display::set_refresh_rate(&disp.gdi_name, target_hz);
+                *self.display.lock() = display::find_internal_display();
+            }
+        }
+
+        fn map_supply_mode(src: PowerSource) -> SupplyMode {
+            match src {
+                PowerSource::Battery => SupplyMode::Battery,
+                PowerSource::UsbC => SupplyMode::UsbCPd,
+                PowerSource::Barrel => SupplyMode::BarrelAdapter,
+            }
+        }
+
+        fn snapshot_json(&self) -> Value {
+            let s = self.sensors.lock().clone();
+            let active_mode = self.cfg.lock().active_mode;
+            let poll_ms = if s.power_source == PowerSource::Battery {
+                self.idle_interval_ms
+            } else {
+                self.active_interval_ms
+            };
+            json!({
+                "active_mode": active_mode.key(),
+                "power_source": s.power_source.key(),
+                "power_source_label": s.power_source.label(),
+                "polling_interval_ms": poll_ms,
+                "cpu": {
+                    "temp_c": s.cpu_temp_c,
+                    "util_pct": s.cpu_util.map(|u| (u * 100.0).round()),
+                },
+                "gpu": {
+                    "temp_c": s.gpu_temp_c,
+                },
+                "mobo": {
+                    "cpu_fan_rpm": s.cpu_fan_rpm,
+                    "gpu_fan_rpm": s.gpu_fan_rpm,
+                },
+                "battery": {
+                    "percent": s.battery_percent,
+                    "rate_w": s.battery_rate_w,
+                    "charging": s.charging,
+                    "discharging": s.discharging,
+                    "remaining_wh": s.remaining_wh,
+                    "full_wh": s.full_wh,
+                },
+            })
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 1. TelemetryModule (relaxed polling on battery, feeds hrpc-mod-power)
+    // ------------------------------------------------------------------
+    struct TelemetryModule {
+        hub: Arc<Z13Hub>,
+        running: AtomicBool,
+        role: Mutex<SlotRole>,
+        stop: Mutex<Option<Arc<AtomicBool>>>,
+        worker: Mutex<Option<JoinHandle<()>>>,
+    }
+
+    impl TelemetryModule {
+        fn stop_worker(&self) {
+            if let Some(s) = self.stop.lock().take() {
+                s.store(true, Ordering::SeqCst);
+            }
+            if let Some(h) = self.worker.lock().take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    impl HrpcModule for TelemetryModule {
+        fn descriptor(&self) -> ModuleDescriptor {
+            ModuleDescriptor {
+                id: "telemetry".into(),
+                name: "Portable Hardware Telemetry".into(),
+                category: "Hardware / Sensors".into(),
+                version: "0.1.0".into(),
+                description: "Adaptive ASUS ACPI thermals, dual fan RPM, battery/AC/USB-C PD telemetry feeding Wall Power Estimator (relaxes polling on battery).".into(),
+                exclusive_hardware: false,
+            }
+        }
+        fn capabilities(&self) -> Vec<String> {
+            vec![
+                "sensors".into(),
+                "cpu_temp".into(),
+                "apu_fans".into(),
+                "battery_telemetry".into(),
+                "power_source".into(),
+            ]
+        }
+        fn state(&self) -> ModuleState {
+            if !self.running.load(Ordering::Relaxed) {
+                ModuleState::Stopped
+            } else if *self.role.lock() == SlotRole::Active {
+                ModuleState::Active
+            } else {
+                ModuleState::Standby
+            }
+        }
+        fn start(&self, role: SlotRole) -> Result<(), String> {
+            *self.role.lock() = role;
+            self.hub
+                .telemetry_active
+                .store(role == SlotRole::Active, Ordering::SeqCst);
+            self.running.store(true, Ordering::Relaxed);
+            self.stop_worker();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop);
+            let hub = Arc::clone(&self.hub);
+            let handle = std::thread::Builder::new()
+                .name("hrpc-z13-telemetry".into())
+                .spawn(move || {
+                    let mut last_source: Option<PowerSource> = None;
+                    while !stop_bg.load(Ordering::Relaxed) {
+                        let snap = sensors::read_sensors(&hub.acpi);
+
+                        // Restore charge limit automatically after a one-time 100% top-off.
+                        if snap.battery_percent.unwrap_or(0) >= 99 {
+                            let restore_to = {
+                                let mut c = hub.cfg.lock();
+                                if c.charge_full_once {
+                                    c.charge_full_once = false;
+                                    let _ = c.save();
+                                    Some(c.charge_limit)
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(lim) = restore_to {
+                                let _ = hub.acpi.set_battery_limit(lim);
+                            }
+                        }
+
+                        // Feed live power source & telemetry into hrpc-mod-power without resetting session Wh.
+                        let supply = Z13Hub::map_supply_mode(snap.power_source);
+                        hub.power_mod.set_live_supply(supply);
+                        let fan_rpms: Vec<u32> = [snap.cpu_fan_rpm, snap.gpu_fan_rpm]
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                        let configured_tdp_w = {
+                            let c = hub.cfg.lock();
+                            c.profile(c.active_mode).spl_watts as f32
+                        };
+                        let display_hz = hub.display.lock().as_ref().map(|d| d.current_hz);
+                        let battery_charge_w = if snap.charging {
+                            snap.battery_rate_w.filter(|&w| w > 0.0)
+                        } else {
+                            None
+                        };
+                        let _ = hub.power_mod.ingest(PowerTelemetryInput {
+                            apu_package_w: None,
+                            dgpu_power_w: None,
+                            configured_tdp_w: Some(configured_tdp_w),
+                            cpu_temp_c: snap.cpu_temp_c,
+                            fan_rpms,
+                            builtin_display_on: true,
+                            display_hz,
+                            battery_charge_w,
+                            ..Default::default()
+                        });
+
+                        // Auto-switch performance/refresh profile on AC / USB-C PD / Battery transitions (Active slot only).
+                        if hub.telemetry_active.load(Ordering::Relaxed)
+                            && let Some(prev) = last_source
+                            && prev != snap.power_source
+                        {
+                            hub.apply_auto_profile_for_source(snap.power_source);
+                        }
+                        last_source = Some(snap.power_source);
+
+                        let interval_ms = if snap.power_source == PowerSource::Battery {
+                            hub.idle_interval_ms
+                        } else {
+                            hub.active_interval_ms
+                        };
+                        *hub.sensors.lock() = snap;
+
+                        let slices = (interval_ms / 100).max(1);
+                        for _ in 0..slices {
+                            if stop_bg.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                })
+                .map_err(|e| format!("spawn z13 telemetry: {e}"))?;
+            *self.stop.lock() = Some(stop);
+            *self.worker.lock() = Some(handle);
+            Ok(())
+        }
+        fn stop(&self) -> Result<(), String> {
+            self.running.store(false, Ordering::Relaxed);
+            self.hub.telemetry_active.store(false, Ordering::SeqCst);
+            self.stop_worker();
+            Ok(())
+        }
+        fn acquire_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Active;
+            self.hub.telemetry_active.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        fn yield_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Standby;
+            self.hub.telemetry_active.store(false, Ordering::SeqCst);
+            Ok(())
+        }
+        fn handle_rpc(&self, method: &str, _params: Value) -> Result<Value, String> {
+            match method {
+                "telemetry.snapshot" => Ok(self.hub.snapshot_json()),
+                "telemetry.sys_info" => Ok(json!({
+                    "manufacturer": self.hub.sys_info.manufacturer,
+                    "model": self.hub.sys_info.model,
+                    "board": self.hub.sys_info.board,
+                    "bios": self.hub.sys_info.bios_version,
+                    "cpu": self.hub.sys_info.cpu_name,
+                    "acpi_connected": self.hub.acpi.is_connected(),
+                    "is_admin": self.hub.is_admin,
+                })),
+                _ => Err(format!("unknown method '{method}'")),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 2. TuningModule (profiles, APU TDP, fan curves, battery limit, GPU/VRAM mode)
+    // ------------------------------------------------------------------
+    struct TuningModule {
+        hub: Arc<Z13Hub>,
+        running: AtomicBool,
+        role: Mutex<SlotRole>,
+    }
+
+    impl HrpcModule for TuningModule {
+        fn descriptor(&self) -> ModuleDescriptor {
+            ModuleDescriptor {
+                id: "tuning".into(),
+                name: "Portable Power & Thermal Tuning".into(),
+                category: "Hardware / Power".into(),
+                version: "0.1.0".into(),
+                description: "ASUS ATKACPI Silent/Balanced/Turbo profiles, APU SPL/sPPT/fPPT TDP, 8-pt fan curves, battery charge cap, GPU Eco/Standard/Optimized mode, and unified VRAM allocation.".into(),
+                exclusive_hardware: false,
+            }
+        }
+        fn capabilities(&self) -> Vec<String> {
+            vec![
+                "profiles".into(),
+                "apu_tdp".into(),
+                "fan_curves".into(),
+                "battery_limit".into(),
+                "gpu_mode".into(),
+                "vram_alloc".into(),
+            ]
+        }
+        fn state(&self) -> ModuleState {
+            if !self.running.load(Ordering::Relaxed) {
+                ModuleState::Stopped
+            } else if *self.role.lock() == SlotRole::Active {
+                ModuleState::Active
+            } else {
+                ModuleState::Standby
+            }
+        }
+        fn start(&self, role: SlotRole) -> Result<(), String> {
+            *self.role.lock() = role;
+            self.hub
+                .telemetry_active
+                .store(role == SlotRole::Active, Ordering::SeqCst);
+            self.running.store(true, Ordering::Relaxed);
+            if role == SlotRole::Active && self.hub.acpi.is_connected() {
+                let lim = {
+                    let c = self.hub.cfg.lock();
+                    if c.charge_full_once { 100 } else { c.charge_limit }
+                };
+                let _ = self.hub.acpi.set_battery_limit(lim);
+            }
+            Ok(())
+        }
+        fn stop(&self) -> Result<(), String> {
+            self.running.store(false, Ordering::Relaxed);
+            Ok(())
+        }
+        fn acquire_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Active;
+            Ok(())
+        }
+        fn yield_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Standby;
+            Ok(())
+        }
+        fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "tuning.status" => {
+                    let c = self.hub.cfg.lock();
+                    let p = c.profile(c.active_mode);
+                    let vram = self.hub.acpi.get_vram_config();
+                    let gpu_eco_state = if self.hub.gpu_eco_supported {
+                        self.hub.acpi.get_gpu_eco()
+                    } else {
+                        None
+                    };
+                    let snap = self.hub.sensors.lock();
+                    Ok(json!({
+                        "active_mode": c.active_mode.key(),
+                        "active_label": c.active_label(),
+                        "profile": p,
+                        "min_watts": MIN_WATTS,
+                        "max_watts": MAX_WATTS,
+                        "charge_limit": c.charge_limit,
+                        "charge_full_once": c.charge_full_once,
+                        "mode_on_battery": c.mode_on_battery.key(),
+                        "mode_on_usbc": c.mode_on_usbc.key(),
+                        "mode_on_barrel": c.mode_on_barrel.key(),
+                        "separate_usbc_profile": c.separate_usbc_profile,
+                        "gpu_mode": c.gpu_mode.key(),
+                        "gpu_eco_supported": self.hub.gpu_eco_supported,
+                        "gpu_eco_active": gpu_eco_state,
+                        "gpu_mux_supported": self.hub.gpu_mux_supported,
+                        "vram_config": vram,
+                        "power_source": snap.power_source.key(),
+                        "battery_percent": snap.battery_percent,
+                        "battery_rate_w": snap.battery_rate_w,
+                        "charging": snap.charging,
+                        "acpi_connected": self.hub.acpi.is_connected(),
+                        "is_admin": self.hub.is_admin,
+                    }))
+                }
+                "tuning.set_mode" => {
+                    let m = params
+                        .get("mode")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("balanced");
+                    let mode = PerformanceMode::parse(m)
+                        .ok_or_else(|| format!("unknown mode '{m}' (silent|balanced|turbo)"))?;
+                    Ok(self.hub.apply_mode(mode))
+                }
+                "tuning.set_tdp" => {
+                    let (cur_spl, cur_sppt, cur_fppt, mode) = {
+                        let c = self.hub.cfg.lock();
+                        let p = c.profile(c.active_mode);
+                        (p.spl_watts, p.sppt_watts, p.fppt_watts, c.active_mode)
+                    };
+                    let raw_spl = params.get("spl_watts").and_then(|v| v.as_u64()).unwrap_or(cur_spl as u64) as u32;
+                    let raw_sppt = params.get("sppt_watts").and_then(|v| v.as_u64()).unwrap_or(cur_sppt as u64) as u32;
+                    let raw_fppt = params.get("fppt_watts").and_then(|v| v.as_u64()).unwrap_or(cur_fppt as u64) as u32;
+                    let (spl, sppt, fppt) = clamp_tdp_triplet(raw_spl, raw_sppt, raw_fppt);
+                    let ok = self.hub.acpi.set_ppt_limits(spl, sppt, fppt);
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        let p = c.profile_mut(mode);
+                        p.apply_power = true;
+                        p.spl_watts = spl;
+                        p.sppt_watts = sppt;
+                        p.fppt_watts = fppt;
+                        let _ = c.save();
+                    }
+                    Ok(json!({
+                        "ok": ok,
+                        "mode": mode.key(),
+                        "spl_watts": spl,
+                        "sppt_watts": sppt,
+                        "fppt_watts": fppt,
+                    }))
+                }
+                "tuning.set_fan_curve" => {
+                    let fan_key = params.get("fan").and_then(|v| v.as_str()).unwrap_or("cpu");
+                    let fan = match fan_key.to_ascii_lowercase().as_str() {
+                        "gpu" => AsusFan::Gpu,
+                        "mid" => AsusFan::Mid,
+                        _ => AsusFan::Cpu,
+                    };
+                    let mut curve: FanCurve = serde_json::from_value(
+                        params
+                            .get("curve")
+                            .cloned()
+                            .ok_or_else(|| "missing 'curve'".to_string())?,
+                    )
+                    .map_err(|e| format!("invalid fan curve: {e}"))?;
+                    curve.normalize(false);
+                    let res = self.hub.acpi.set_fan_curve(fan, &curve);
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        let mode = c.active_mode;
+                        let p = c.profile_mut(mode);
+                        p.apply_fans = true;
+                        match fan {
+                            AsusFan::Gpu => p.gpu_fan = curve.clone(),
+                            _ => p.cpu_fan = curve.clone(),
+                        }
+                        let _ = c.save();
+                    }
+                    Ok(json!({ "ok": res == 1, "acpi_result": res, "fan": fan_key, "curve": curve }))
+                }
+                "tuning.restore_fans" => {
+                    let mode = {
+                        let mut c = self.hub.cfg.lock();
+                        let m = c.active_mode;
+                        let p = c.profile_mut(m);
+                        p.apply_fans = false;
+                        p.cpu_fan = FanCurve::default_cpu(m);
+                        p.gpu_fan = FanCurve::default_gpu(m);
+                        let _ = c.save();
+                        m
+                    };
+                    let r_mode = self.hub.acpi.set_performance_mode(mode);
+                    Ok(json!({ "ok": r_mode == 1, "mode": mode.key() }))
+                }
+                "tuning.set_battery_limit" => {
+                    let full_once = params.get("charge_full_once").and_then(|v| v.as_bool());
+                    let limit_opt = params.get("limit").and_then(|v| v.as_u64());
+                    let (eff_limit, saved_limit, saved_once) = {
+                        let mut c = self.hub.cfg.lock();
+                        if let Some(l) = limit_opt {
+                            c.charge_limit = clamp_battery_limit(l as u8);
+                        }
+                        if let Some(fo) = full_once {
+                            c.charge_full_once = fo;
+                        }
+                        let _ = c.save();
+                        let eff = if c.charge_full_once { 100 } else { c.charge_limit };
+                        (eff, c.charge_limit, c.charge_full_once)
+                    };
+                    let res = self.hub.acpi.set_battery_limit(eff_limit);
+                    Ok(json!({
+                        "ok": res == 1,
+                        "applied_limit": eff_limit,
+                        "charge_limit": saved_limit,
+                        "charge_full_once": saved_once,
+                    }))
+                }
+                "tuning.set_gpu_mode" => {
+                    let raw = params
+                        .get("mode")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| "missing 'mode' (eco|standard|optimized)".to_string())?;
+                    let mode = GpuMode::parse(raw)
+                        .ok_or_else(|| format!("unknown gpu mode '{raw}' (eco|standard|optimized)"))?;
+                    let mut acpi_res: Option<i32> = None;
+                    if self.hub.gpu_eco_supported {
+                        let want_eco = match mode {
+                            GpuMode::Eco => true,
+                            GpuMode::Standard => false,
+                            GpuMode::Optimized => {
+                                self.hub.sensors.lock().power_source == PowerSource::Battery
+                            }
+                        };
+                        acpi_res = Some(self.hub.acpi.set_gpu_eco(want_eco));
+                    }
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        c.gpu_mode = mode;
+                        let _ = c.save();
+                    }
+                    Ok(json!({
+                        "ok": true,
+                        "gpu_mode": mode.key(),
+                        "gpu_eco_supported": self.hub.gpu_eco_supported,
+                        "acpi_result": acpi_res,
+                        "note": if self.hub.gpu_eco_supported {
+                            "Applied via ASUS ACPI GPU Eco toggle"
+                        } else {
+                            "Unified APU platform — preference saved (no discrete dGPU Eco MUX)"
+                        },
+                    }))
+                }
+                "tuning.set_vram" => {
+                    let raw_val = params
+                        .get("raw_value")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| "missing 'raw_value'".to_string())? as u32;
+                    let vcfg = self
+                        .hub
+                        .acpi
+                        .get_vram_config()
+                        .ok_or_else(|| "VRAM allocation not supported by BIOS".to_string())?;
+                    let res = self.hub.acpi.set_vram_mem(raw_val, vcfg.uses_dynamic_vram_mem);
+                    Ok(json!({
+                        "ok": res == 1,
+                        "raw_value": raw_val,
+                        "dynamic": vcfg.uses_dynamic_vram_mem,
+                        "reboot_required": true,
+                    }))
+                }
+                "tuning.set_power_auto_profiles" => {
+                    let mut c = self.hub.cfg.lock();
+                    if let Some(m) = params.get("mode_on_battery").and_then(|v| v.as_str()).and_then(PerformanceMode::parse) {
+                        c.mode_on_battery = m;
+                    }
+                    if let Some(m) = params.get("mode_on_usbc").and_then(|v| v.as_str()).and_then(PerformanceMode::parse) {
+                        c.mode_on_usbc = m;
+                    }
+                    if let Some(m) = params.get("mode_on_barrel").and_then(|v| v.as_str()).and_then(PerformanceMode::parse) {
+                        c.mode_on_barrel = m;
+                    }
+                    if let Some(s) = params.get("separate_usbc_profile").and_then(|v| v.as_bool()) {
+                        c.separate_usbc_profile = s;
+                    }
+                    let _ = c.save();
+                    Ok(json!({
+                        "mode_on_battery": c.mode_on_battery.key(),
+                        "mode_on_usbc": c.mode_on_usbc.key(),
+                        "mode_on_barrel": c.mode_on_barrel.key(),
+                        "separate_usbc_profile": c.separate_usbc_profile,
+                    }))
+                }
+                _ => Err(format!("unknown method '{method}'")),
+            }
+        }
+    }
+
+    trait ActiveLabelExt {
+        fn active_label(&self) -> &'static str;
+    }
+    impl ActiveLabelExt for Z13Config {
+        fn active_label(&self) -> &'static str {
+            self.active_mode.label()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 3. AvModule (display refresh rate Hz + panel overdrive)
+    // ------------------------------------------------------------------
+    struct AvModule {
+        hub: Arc<Z13Hub>,
+        running: AtomicBool,
+        role: Mutex<SlotRole>,
+    }
+
+    impl HrpcModule for AvModule {
+        fn descriptor(&self) -> ModuleDescriptor {
+            ModuleDescriptor {
+                id: "av".into(),
+                name: "Display Refresh & Overdrive".into(),
+                category: "AV / Display".into(),
+                version: "0.1.0".into(),
+                description: "Built-in panel refresh rate presets, auto-Hz on battery, and ASUS panel overdrive.".into(),
+                exclusive_hardware: false,
+            }
+        }
+        fn capabilities(&self) -> Vec<String> {
+            vec!["display_hz".into(), "display_overdrive".into()]
+        }
+        fn state(&self) -> ModuleState {
+            if !self.running.load(Ordering::Relaxed) {
+                ModuleState::Stopped
+            } else if *self.role.lock() == SlotRole::Active {
+                ModuleState::Active
+            } else {
+                ModuleState::Standby
+            }
+        }
+        fn start(&self, role: SlotRole) -> Result<(), String> {
+            *self.role.lock() = role;
+            self.hub
+                .telemetry_active
+                .store(role == SlotRole::Active, Ordering::SeqCst);
+            self.running.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+        fn stop(&self) -> Result<(), String> {
+            self.running.store(false, Ordering::Relaxed);
+            Ok(())
+        }
+        fn acquire_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Active;
+            Ok(())
+        }
+        fn yield_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Standby;
+            Ok(())
+        }
+        fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "av.status" => {
+                    let info = display::find_internal_display();
+                    *self.hub.display.lock() = info.clone();
+                    let c = self.hub.cfg.lock();
+                    let od_state = if self.hub.overdrive_supported {
+                        self.hub.acpi.get_overdrive()
+                    } else {
+                        c.overdrive
+                    };
+                    Ok(json!({
+                        "display": info.map(|d| json!({
+                            "gdi_name": d.gdi_name,
+                            "friendly_name": d.friendly_name,
+                            "current_hz": d.current_hz,
+                            "min_hz": d.min_hz(),
+                            "max_hz": d.max_hz(),
+                            "available_hz": d.available_hz,
+                            "width": d.width,
+                            "height": d.height,
+                        })),
+                        "auto_refresh_rate": c.auto_refresh_rate,
+                        "overdrive_supported": self.hub.overdrive_supported,
+                        "overdrive": od_state,
+                    }))
+                }
+                "av.toggle_hz" => {
+                    let info = display::find_internal_display()
+                        .ok_or_else(|| "no internal display found".to_string())?;
+                    let target = if info.current_hz <= 65 && info.max_hz() > 65 {
+                        info.max_hz()
+                    } else {
+                        info.min_hz()
+                    };
+                    let ok = display::set_refresh_rate(&info.gdi_name, target);
+                    *self.hub.display.lock() = display::find_internal_display();
+                    Ok(json!({ "ok": ok, "target_hz": target }))
+                }
+                "av.set_hz" => {
+                    let hz = params
+                        .get("hz")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| "missing 'hz'".to_string())? as u32;
+                    let info = display::find_internal_display()
+                        .ok_or_else(|| "no internal display found".to_string())?;
+                    let ok = display::set_refresh_rate(&info.gdi_name, hz);
+                    *self.hub.display.lock() = display::find_internal_display();
+                    Ok(json!({ "ok": ok, "target_hz": hz }))
+                }
+                "av.set_overdrive" => {
+                    let enabled = params
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .ok_or_else(|| "missing 'enabled'".to_string())?;
+                    let res = self.hub.acpi.set_overdrive(enabled);
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        c.overdrive = enabled;
+                        let _ = c.save();
+                    }
+                    Ok(json!({ "ok": res == 1, "overdrive": enabled }))
+                }
+                "av.set_auto_hz" => {
+                    let enabled = params
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .ok_or_else(|| "missing 'enabled'".to_string())?;
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        c.auto_refresh_rate = enabled;
+                        let _ = c.save();
+                    }
+                    Ok(json!({ "ok": true, "auto_refresh_rate": enabled }))
+                }
+                _ => Err(format!("unknown method '{method}'")),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 4. SurfacesModule (Keyboard & Rear RGB HID — exclusive_hardware: true)
+    // ------------------------------------------------------------------
+    struct SurfacesModule {
+        hub: Arc<Z13Hub>,
+        running: AtomicBool,
+        role: Mutex<SlotRole>,
+        lease_held: AtomicBool,
+    }
+
+    impl SurfacesModule {
+        fn acquire_hid(&self) {
+            if self.lease_held.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let _ = hid::init_hid();
+            let c = self.hub.cfg.lock().clone();
+            let _ = hid::set_keyboard_brightness(c.keyboard_brightness);
+            let _ = hid::apply_keyboard_aura(c.aura_mode, c.aura_speed, c.aura_color1, c.aura_color2);
+            let _ = hid::apply_rear_window_aura(c.rear_mode, c.aura_speed, c.rear_color);
+            let _ = hid::apply_aura_power(&c.aura_power);
+        }
+
+        fn release_hid(&self) {
+            self.lease_held.store(false, Ordering::SeqCst);
+        }
+    }
+
+    impl HrpcModule for SurfacesModule {
+        fn descriptor(&self) -> ModuleDescriptor {
+            ModuleDescriptor {
+                id: "surfaces".into(),
+                name: "Keyboard & Rear Lighting".into(),
+                category: "Lighting / Displays".into(),
+                version: "0.1.0".into(),
+                description: "ASUS vendor HID control for detachable keyboard backlight/RGB, rear chassis window RGB, Fn-lock, and status LED.".into(),
+                exclusive_hardware: true,
+            }
+        }
+        fn capabilities(&self) -> Vec<String> {
+            vec!["keyboard_rgb".into(), "rear_rgb".into()]
+        }
+        fn state(&self) -> ModuleState {
+            if !self.running.load(Ordering::Relaxed) {
+                ModuleState::Stopped
+            } else if *self.role.lock() == SlotRole::Standby {
+                ModuleState::Standby
+            } else if self.lease_held.load(Ordering::Relaxed) {
+                ModuleState::Active
+            } else {
+                ModuleState::Degraded
+            }
+        }
+        fn start(&self, role: SlotRole) -> Result<(), String> {
+            *self.role.lock() = role;
+            self.hub
+                .telemetry_active
+                .store(role == SlotRole::Active, Ordering::SeqCst);
+            self.running.store(true, Ordering::Relaxed);
+            if role == SlotRole::Active {
+                self.acquire_hid();
+            } else {
+                self.release_hid();
+            }
+            Ok(())
+        }
+        fn stop(&self) -> Result<(), String> {
+            self.running.store(false, Ordering::Relaxed);
+            self.release_hid();
+            Ok(())
+        }
+        fn acquire_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Active;
+            if self.running.load(Ordering::Relaxed) {
+                self.acquire_hid();
+            }
+            Ok(())
+        }
+        fn yield_exclusive(&self) -> Result<(), String> {
+            *self.role.lock() = SlotRole::Standby;
+            self.release_hid();
+            Ok(())
+        }
+        fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+            match method {
+                "surfaces.status" => {
+                    let (kb_eps, rear_eps) = hid::detect_counts();
+                    let c = self.hub.cfg.lock();
+                    Ok(json!({
+                        "keyboard_detected": kb_eps > 0,
+                        "rear_detected": rear_eps > 0,
+                        "keyboard_brightness": c.keyboard_brightness,
+                        "aura_mode": c.aura_mode.key(),
+                        "aura_speed": c.aura_speed.label(),
+                        "aura_color1": c.aura_color1,
+                        "aura_color2": c.aura_color2,
+                        "rear_mode": c.rear_mode.key(),
+                        "rear_color": c.rear_color,
+                        "aura_power": c.aura_power,
+                        "fn_lock": c.fn_lock,
+                        "boot_sound": c.boot_sound,
+                        "status_led": c.status_led,
+                    }))
+                }
+                "surfaces.set_keyboard_brightness" => {
+                    let level = params
+                        .get("level")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| "missing 'level' (0..=3)".to_string())?
+                        .min(3) as u8;
+                    let eps = hid::set_keyboard_brightness(level);
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        c.keyboard_brightness = level;
+                        let _ = c.save();
+                    }
+                    Ok(json!({ "ok": true, "level": level, "endpoints": eps }))
+                }
+                "surfaces.set_keyboard_rgb" => {
+                    let (mode, speed, color1, color2) = {
+                        let mut c = self.hub.cfg.lock();
+                        if let Some(m) = params.get("mode").and_then(|v| v.as_str()).and_then(AuraMode::parse) {
+                            c.aura_mode = m;
+                        }
+                        if let Some(s) = params.get("speed").and_then(|v| v.as_str()).and_then(AuraSpeed::parse) {
+                            c.aura_speed = s;
+                        }
+                        if let Some(arr) = params.get("color1").and_then(|v| v.as_array())
+                            && arr.len() == 3
+                        {
+                            c.aura_color1 = [
+                                arr[0].as_u64().unwrap_or(0).min(255) as u8,
+                                arr[1].as_u64().unwrap_or(0).min(255) as u8,
+                                arr[2].as_u64().unwrap_or(0).min(255) as u8,
+                            ];
+                        }
+                        if let Some(arr) = params.get("color2").and_then(|v| v.as_array())
+                            && arr.len() == 3
+                        {
+                            c.aura_color2 = [
+                                arr[0].as_u64().unwrap_or(0).min(255) as u8,
+                                arr[1].as_u64().unwrap_or(0).min(255) as u8,
+                                arr[2].as_u64().unwrap_or(0).min(255) as u8,
+                            ];
+                        }
+                        let _ = c.save();
+                        (c.aura_mode, c.aura_speed, c.aura_color1, c.aura_color2)
+                    };
+                    let eps = hid::apply_keyboard_aura(mode, speed, color1, color2);
+                    Ok(json!({
+                        "ok": true,
+                        "mode": mode.key(),
+                        "speed": speed.label(),
+                        "color1": color1,
+                        "color2": color2,
+                        "endpoints": eps,
+                    }))
+                }
+                "surfaces.set_rear_rgb" => {
+                    let (mode, speed, color) = {
+                        let mut c = self.hub.cfg.lock();
+                        if let Some(m) = params.get("mode").and_then(|v| v.as_str()).and_then(AuraMode::parse) {
+                            c.rear_mode = m;
+                        }
+                        if let Some(s) = params.get("speed").and_then(|v| v.as_str()).and_then(AuraSpeed::parse) {
+                            c.aura_speed = s;
+                        }
+                        if let Some(arr) = params.get("color").and_then(|v| v.as_array())
+                            && arr.len() == 3
+                        {
+                            c.rear_color = [
+                                arr[0].as_u64().unwrap_or(0).min(255) as u8,
+                                arr[1].as_u64().unwrap_or(0).min(255) as u8,
+                                arr[2].as_u64().unwrap_or(0).min(255) as u8,
+                            ];
+                        }
+                        let _ = c.save();
+                        (c.rear_mode, c.aura_speed, c.rear_color)
+                    };
+                    let eps = hid::apply_rear_window_aura(mode, speed, color);
+                    Ok(json!({
+                        "ok": true,
+                        "mode": mode.key(),
+                        "color": color,
+                        "endpoints": eps,
+                    }))
+                }
+                "surfaces.set_aura_power" => {
+                    let next: AuraPowerConfig = serde_json::from_value(params)
+                        .map_err(|e| format!("invalid aura_power: {e}"))?;
+                    let eps = hid::apply_aura_power(&next);
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        c.aura_power = next.clone();
+                        let _ = c.save();
+                    }
+                    Ok(json!({ "ok": true, "endpoints": eps, "aura_power": next }))
+                }
+                "surfaces.set_device_toggles" => {
+                    let mut c = self.hub.cfg.lock();
+                    if let Some(v) = params.get("fn_lock").and_then(|x| x.as_bool()) {
+                        let _ = self.hub.acpi.set_fn_lock(v);
+                        c.fn_lock = v;
+                    }
+                    if let Some(v) = params.get("boot_sound").and_then(|x| x.as_bool()) {
+                        let _ = self.hub.acpi.set_boot_sound(v);
+                        c.boot_sound = v;
+                    }
+                    if let Some(v) = params.get("status_led").and_then(|x| x.as_bool()) {
+                        let _ = self.hub.acpi.set_status_led(v);
+                        c.status_led = v;
+                    }
+                    let _ = c.save();
+                    Ok(json!({
+                        "ok": true,
+                        "fn_lock": c.fn_lock,
+                        "boot_sound": c.boot_sound,
+                        "status_led": c.status_led,
+                    }))
+                }
+                _ => Err(format!("unknown method '{method}'")),
+            }
+        }
+    }
+
+    let hub = Z13Hub::new(power, hrpc_cfg);
+    let summary = HardwareSummary {
+        cpu: hub.sys_info.cpu_name.clone(),
+        board: hub.sys_info.model.clone(),
+        bios: hub.sys_info.bios_version.clone(),
+        gpus: Vec::new(),
+        is_admin: hub.is_admin,
+    };
+
+    mgr.register(
+        Arc::new(TelemetryModule {
+            hub: Arc::clone(&hub),
+            running: AtomicBool::new(false),
+            role: Mutex::new(SlotRole::Standby),
+            stop: Mutex::new(None),
+            worker: Mutex::new(None),
+        }),
+        true,
+    );
+    mgr.register(
+        Arc::new(TuningModule {
+            hub: Arc::clone(&hub),
+            running: AtomicBool::new(false),
+            role: Mutex::new(SlotRole::Standby),
+        }),
+        true,
+    );
+    mgr.register(
+        Arc::new(AvModule {
+            hub: Arc::clone(&hub),
+            running: AtomicBool::new(false),
+            role: Mutex::new(SlotRole::Standby),
+        }),
+        true,
+    );
+    mgr.register(
+        Arc::new(SurfacesModule {
+            hub,
+            running: AtomicBool::new(false),
+            role: Mutex::new(SlotRole::Standby),
+            lease_held: AtomicBool::new(false),
+        }),
+        true,
+    );
+
+    summary
+}
