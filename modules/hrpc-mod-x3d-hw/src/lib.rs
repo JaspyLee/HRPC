@@ -21,6 +21,8 @@ pub mod gta_hud;
 pub mod hardware;
 #[cfg(target_os = "windows")]
 pub mod logger;
+#[cfg(target_os = "windows")]
+pub mod surface_hooks;
 
 #[cfg(not(target_os = "windows"))]
 pub fn register_x3d_modules(_mgr: &ModuleManager, _power: Arc<PowerModule>) -> HardwareSummary {
@@ -53,6 +55,9 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
     use hardware::services::{self, ServiceInfo};
     use hardware::tv_wake::TvWakeTrigger;
     use hardware::updates::{self, UpdatesSnapshot};
+    use surface_hooks::{
+        decode_base64, HookBlend, SurfaceAnimationOverlay, SurfaceHookRegistry, SurfaceRasterFrame,
+    };
     use hrpc_core::HrpcModule;
     use hrpc_mod_power::PowerModuleConfig;
     use hrpc_proto::{ModuleDescriptor, ModuleState, SlotRole};
@@ -484,6 +489,8 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
     struct SurfaceOpticsProfile {
         profile_name: String,
         dot_diameter_norm: f32,
+        cell_shape_roundness: f32,
+        cell_angle_offset_deg: f32,
         diffuser_radius_norm: f32,
         halo_radius_norm: f32,
         core_boost: f32,
@@ -496,6 +503,11 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
         color_gain: [f32; 3],
         unlit_cavity_rgb: [u8; 3],
         glass_reflection: f32,
+        subpixel_spread_norm: f32,
+        mesh_enabled: bool,
+        mesh_pitch_px: f32,
+        mesh_angle_deg: f32,
+        mesh_contrast: f32,
         lens_aspect: f32,
         lens_corner: f32,
     }
@@ -503,20 +515,27 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
     impl Default for SurfaceOpticsProfile {
         fn default() -> Self {
             Self {
-                profile_name: "default_diffuser".into(),
-                dot_diameter_norm: 0.056,
-                diffuser_radius_norm: 0.105,
-                halo_radius_norm: 0.185,
-                core_boost: 1.25,
-                diffuser_strength: 0.42,
-                halo_strength: 0.16,
-                bezel_vignette_start: 0.82,
-                bezel_vignette_strength: 0.32,
-                gamma: 2.15,
-                low_cutoff: 0.03,
-                color_gain: [1.0, 0.97, 1.04],
-                unlit_cavity_rgb: [22, 26, 34],
-                glass_reflection: 0.12,
+                profile_name: "ryuo_iii_calibrated".into(),
+                dot_diameter_norm: 0.082,
+                cell_shape_roundness: 0.32,
+                cell_angle_offset_deg: 0.0,
+                diffuser_radius_norm: 0.088,
+                halo_radius_norm: 0.145,
+                core_boost: 1.45,
+                diffuser_strength: 0.20,
+                halo_strength: 0.06,
+                bezel_vignette_start: 0.86,
+                bezel_vignette_strength: 0.22,
+                gamma: 2.35,
+                low_cutoff: 0.045,
+                color_gain: [0.93, 0.99, 1.12],
+                unlit_cavity_rgb: [15, 17, 22],
+                glass_reflection: 0.08,
+                subpixel_spread_norm: 0.011,
+                mesh_enabled: true,
+                mesh_pitch_px: 3.4,
+                mesh_angle_deg: 45.0,
+                mesh_contrast: 0.36,
                 lens_aspect: 1.0,
                 lens_corner: 1.0,
             }
@@ -562,6 +581,7 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
         last_err: Mutex<Option<String>>,
         preview_grid: Arc<Mutex<[[[u8; 3]; MATRIX_COLS]; MATRIX_ROWS]>>,
         optics: Arc<Mutex<SurfaceOpticsProfile>>,
+        hooks: Arc<SurfaceHookRegistry>,
     }
 
     impl SurfacesModule {
@@ -606,6 +626,7 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                 .name("hrpc-surfaces".into())
                 .spawn({
                     let preview_grid = Arc::clone(&self.preview_grid);
+                    let hooks = Arc::clone(&self.hooks);
                     move || {
                     let mut renderer = MatrixRenderer::new();
                     let mut ryuo_sync = RyuoAuraSyncState::new();
@@ -628,16 +649,24 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                             )
                         };
                         let snap = hub.sensors.lock().clone();
+                        let t_secs = start.elapsed().as_secs_f32();
                         let matrix_active = m_cfg.enabled && m_cfg.mode != MatrixMode::Off;
                         let mut grid = [[[0u8; 3]; MATRIX_COLS]; MATRIX_ROWS];
 
                         if matrix_active || a_mode == AuraMode::RyuoSync {
                             grid = renderer.render_grid(&m_cfg, &snap);
                         }
+                        let has_overlay = hooks.composite_into_grid(
+                            &mut grid,
+                            m_cfg.rotation_deg,
+                            m_cfg.flip_h,
+                            t_secs,
+                        );
+                        let effective_active = matrix_active || has_overlay;
                         *preview_grid.lock() = grid;
 
                         if matrix_ctrl.is_ready() {
-                            if matrix_active {
+                            if effective_active {
                                 let leds = grid_to_leds(&grid);
                                 let _ = matrix_ctrl.send_frame(&leds);
                                 last_matrix_was_on = true;
@@ -649,12 +678,11 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
 
                         if aura_ctrl.is_connected() {
                             if a_mode == AuraMode::RyuoSync {
-                                let t_secs = start.elapsed().as_secs_f32();
                                 let leds = ryuo_sync.render_frame(
                                     &grid,
                                     m_cfg.rotation_deg,
                                     m_cfg.flip_h,
-                                    matrix_active,
+                                    effective_active,
                                     m_cfg.mode,
                                     a_style,
                                     a_speed,
@@ -716,7 +744,12 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
             }
         }
         fn capabilities(&self) -> Vec<String> {
-            vec!["pixel_matrix".into(), "aura_rgb".into(), "hud_udp".into()]
+            vec![
+                "pixel_matrix".into(),
+                "aura_rgb".into(),
+                "hud_udp".into(),
+                "surface_hooks".into(),
+            ]
         }
         fn state(&self) -> ModuleState {
             if !self.running.load(Ordering::Relaxed) {
@@ -821,20 +854,157 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
                             ]);
                         }
                     }
+                    let pixel_angle_deg =
+                        c.matrix.rotation_deg as f32 + optics.cell_angle_offset_deg;
+                    let active_hooks = self.hooks.list_active();
                     Ok(json!({
                         "shape": "circle",
                         "enabled": c.matrix.enabled,
                         "mode": format!("{:?}", c.matrix.mode),
                         "rotation_deg": c.matrix.rotation_deg,
+                        "pixel_angle_deg": pixel_angle_deg,
                         "flip_h": c.matrix.flip_h,
                         "brightness_pct": c.matrix.brightness_pct,
                         "fps": c.matrix.fps,
                         "calibration_pattern": format!("{:?}", c.matrix.calibration_pattern),
                         "available_calibration_patterns": CalibrationPattern::ALL.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>(),
                         "optics": optics,
+                        "active_hooks": active_hooks,
                         "leds": leds,
                     }))
                 }
+                "surfaces.push_frame" => {
+                    let source_id = params
+                        .get("source_id")
+                        .or_else(|| params.get("id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("rpc_overlay")
+                        .to_string();
+                    let priority = params.get("priority").and_then(|v| v.as_i64()).unwrap_or(50) as i32;
+                    let blend: HookBlend = params
+                        .get("blend")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or(HookBlend::Alpha);
+                    let respect_angle = params
+                        .get("respect_angle")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let ttl_ms = params.get("ttl_ms").and_then(|v| v.as_u64());
+
+                    let frame = if let Some(b64) = params
+                        .get("image_base64")
+                        .or_else(|| params.get("data_base64"))
+                        .and_then(|v| v.as_str())
+                    {
+                        let bytes = decode_base64(b64)?;
+                        SurfaceRasterFrame::from_encoded_bytes(&bytes)?
+                    } else if let Some(arr) = params.get("rgba").and_then(|v| v.as_array()) {
+                        let w = params
+                            .get("width")
+                            .and_then(|v| v.as_u64())
+                            .ok_or_else(|| "missing 'width' for rgba frame".to_string())?
+                            as u32;
+                        let h = params
+                            .get("height")
+                            .and_then(|v| v.as_u64())
+                            .ok_or_else(|| "missing 'height' for rgba frame".to_string())?
+                            as u32;
+                        let mut bytes = Vec::with_capacity(arr.len());
+                        for val in arr {
+                            let n = val
+                                .as_u64()
+                                .ok_or_else(|| "rgba array must contain integers 0..=255".to_string())?;
+                            bytes.push(n.min(255) as u8);
+                        }
+                        SurfaceRasterFrame::from_rgba(w, h, bytes)?
+                    } else {
+                        return Err("provide 'image_base64' or ('rgba', 'width', 'height')".into());
+                    };
+
+                    let (w, h) = (frame.width, frame.height);
+                    self.hooks.push_overlay(SurfaceAnimationOverlay::single_frame(
+                        source_id.clone(),
+                        frame,
+                        priority,
+                        blend,
+                        respect_angle,
+                        ttl_ms,
+                    ));
+                    Ok(json!({
+                        "ok": true,
+                        "id": source_id,
+                        "width": w,
+                        "height": h,
+                        "active_hooks": self.hooks.list_active(),
+                    }))
+                }
+                "surfaces.push_animation" => {
+                    let source_id = params
+                        .get("source_id")
+                        .or_else(|| params.get("id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("rpc_anim")
+                        .to_string();
+                    let b64 = params
+                        .get("data_base64")
+                        .or_else(|| params.get("image_base64"))
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| "missing 'data_base64'".to_string())?;
+                    let default_delay_ms = params
+                        .get("default_delay_ms")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(80) as u32;
+                    let priority = params.get("priority").and_then(|v| v.as_i64()).unwrap_or(50) as i32;
+                    let blend: HookBlend = params
+                        .get("blend")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or(HookBlend::Alpha);
+                    let respect_angle = params
+                        .get("respect_angle")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let ttl_ms = params.get("ttl_ms").and_then(|v| v.as_u64());
+                    let loop_count = params
+                        .get("loop_count")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32);
+
+                    let bytes = decode_base64(b64)?;
+                    let ov = SurfaceAnimationOverlay::from_encoded_animation(
+                        source_id.clone(),
+                        &bytes,
+                        default_delay_ms,
+                        priority,
+                        blend,
+                        respect_angle,
+                        ttl_ms,
+                        loop_count,
+                    )?;
+                    let frame_count = ov.frames.len();
+                    self.hooks.push_overlay(ov);
+                    Ok(json!({
+                        "ok": true,
+                        "id": source_id,
+                        "frames": frame_count,
+                        "active_hooks": self.hooks.list_active(),
+                    }))
+                }
+                "surfaces.clear_hook" => {
+                    let target = params
+                        .get("id")
+                        .or_else(|| params.get("source_id"))
+                        .and_then(|v| v.as_str());
+                    let removed = self.hooks.clear_overlay(target);
+                    Ok(json!({
+                        "ok": true,
+                        "removed": removed,
+                        "active_hooks": self.hooks.list_active(),
+                    }))
+                }
+                "surfaces.hooks" => Ok(json!({
+                    "ok": true,
+                    "hooks": self.hooks.list_active(),
+                })),
                 "surfaces.set_optics" => {
                     let mut o = self.optics.lock();
                     if let Ok(next) = serde_json::from_value::<SurfaceOpticsProfile>(params) {
@@ -1429,6 +1599,7 @@ pub fn register_x3d_modules(mgr: &ModuleManager, power: Arc<PowerModule>) -> Har
             last_err: Mutex::new(None),
             preview_grid: Arc::new(Mutex::new([[[0u8; 3]; MATRIX_COLS]; MATRIX_ROWS])),
             optics: Arc::new(Mutex::new(SurfaceOpticsProfile::load())),
+            hooks: Arc::new(SurfaceHookRegistry::new()),
         }),
         true,
     );

@@ -23,6 +23,8 @@ const CALIBRATION_BUTTONS: &[(&str, &str)] = &[
 pub struct OpticsParams {
     pub profile_name: String,
     pub dot_diameter_norm: f32,
+    pub cell_shape_roundness: f32,
+    pub cell_angle_offset_deg: f32,
     pub diffuser_radius_norm: f32,
     pub halo_radius_norm: f32,
     pub core_boost: f32,
@@ -35,25 +37,37 @@ pub struct OpticsParams {
     pub color_gain: [f32; 3],
     pub unlit_cavity_rgb: [u8; 3],
     pub glass_reflection: f32,
+    pub subpixel_spread_norm: f32,
+    pub mesh_enabled: bool,
+    pub mesh_pitch_px: f32,
+    pub mesh_angle_deg: f32,
+    pub mesh_contrast: f32,
 }
 
 impl Default for OpticsParams {
     fn default() -> Self {
         Self {
-            profile_name: "default_diffuser".into(),
-            dot_diameter_norm: 0.056,
-            diffuser_radius_norm: 0.105,
-            halo_radius_norm: 0.185,
-            core_boost: 1.25,
-            diffuser_strength: 0.42,
-            halo_strength: 0.16,
-            bezel_vignette_start: 0.82,
-            bezel_vignette_strength: 0.32,
-            gamma: 2.15,
-            low_cutoff: 0.03,
-            color_gain: [1.0, 0.97, 1.04],
-            unlit_cavity_rgb: [22, 26, 34],
-            glass_reflection: 0.12,
+            profile_name: "ryuo_iii_calibrated".into(),
+            dot_diameter_norm: 0.082,
+            cell_shape_roundness: 0.32,
+            cell_angle_offset_deg: 0.0,
+            diffuser_radius_norm: 0.088,
+            halo_radius_norm: 0.145,
+            core_boost: 1.45,
+            diffuser_strength: 0.20,
+            halo_strength: 0.06,
+            bezel_vignette_start: 0.86,
+            bezel_vignette_strength: 0.22,
+            gamma: 2.35,
+            low_cutoff: 0.045,
+            color_gain: [0.93, 0.99, 1.12],
+            unlit_cavity_rgb: [15, 17, 22],
+            glass_reflection: 0.08,
+            subpixel_spread_norm: 0.011,
+            mesh_enabled: true,
+            mesh_pitch_px: 3.4,
+            mesh_angle_deg: 45.0,
+            mesh_contrast: 0.36,
         }
     }
 }
@@ -74,6 +88,7 @@ pub struct SurfacesPanel {
     aura_hyper: bool,
     aura_wdl: bool,
     real_pixel_mode: bool,
+    mesh_overlay: bool,
     preview_img: Option<ImageId>,
     last_preview_hash: u64,
     prev_non_cal_mode: Option<String>,
@@ -97,6 +112,7 @@ impl Default for SurfacesPanel {
             aura_hyper: false,
             aura_wdl: false,
             real_pixel_mode: true,
+            mesh_overlay: true,
             preview_img: None,
             last_preview_hash: 0,
             prev_non_cal_mode: None,
@@ -114,17 +130,42 @@ fn linear_to_srgb_u8(v: f32) -> u8 {
     (srgb * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
 
-/// Fast, bounded circular real-pixel optical simulator (`240x240` RGBA8).
+#[inline]
+fn sd_rounded_box(lx: f32, ly: f32, half_extent: f32, corner_r: f32) -> f32 {
+    let r = corner_r.clamp(0.0, half_extent);
+    let qx = lx.abs() - (half_extent - r);
+    let qy = ly.abs() - (half_extent - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+#[inline]
+fn cell_core_weight(sd: f32, core_r: f32, boost: f32) -> f32 {
+    if sd <= 0.6 {
+        let edge_aa = ((0.6 - sd) / 1.2).clamp(0.0, 1.0);
+        let depth = ((-sd).max(0.0) / core_r.max(1.0)).clamp(0.0, 1.0);
+        (0.72 + 0.28 * depth) * edge_aa * boost
+    } else {
+        0.0
+    }
+}
+
+/// Fast, bounded circular real-pixel optical simulator (`240x240` RGBA8) with
+/// dynamic pixel-angle rotation, RGB sub-die offset sparkle, and woven case mesh.
 pub fn render_real_pixel_frame(
     size: u32,
     leds: &[[f32; 5]],
+    pixel_angle_deg: f32,
     optics: &OpticsParams,
     real_pixel: bool,
+    mesh_overlay: bool,
 ) -> Vec<u8> {
     let n = size.max(64) as usize;
     let half = n as f32 * 0.5;
     let face_r = half * 0.91;
     let led_scale = face_r * 0.86;
+    let (sin_a, cos_a) = pixel_angle_deg.to_radians().sin_cos();
 
     // Linear RGB accumulation buffer inside the circular face
     let mut lin = vec![0.0f32; n * n * 3];
@@ -146,6 +187,12 @@ pub fn render_real_pixel_frame(
     }
 
     let core_r = (optics.dot_diameter_norm * 0.5 * face_r).max(1.8);
+    let corner_r = core_r * optics.cell_shape_roundness.clamp(0.05, 1.0);
+    let spread_px = if real_pixel {
+        optics.subpixel_spread_norm.max(0.0) * face_r
+    } else {
+        0.0
+    };
     let diff_r = (optics.diffuser_radius_norm * face_r).max(core_r + 1.5);
     let halo_r = if real_pixel {
         (optics.halo_radius_norm * face_r).max(diff_r + 2.0)
@@ -165,8 +212,8 @@ pub fn render_real_pixel_frame(
         let cx = half + ux * led_scale;
         let cy = half + uy * led_scale;
 
-        // Subtle unlit LED cavity dot on substrate
-        let cav_bound = (core_r + 1.0).ceil() as i32;
+        // Subtle unlit rotated rounded-square LED cavity on substrate
+        let cav_bound = (core_r * 1.45 + 1.5).ceil() as i32;
         let x0 = ((cx.floor() as i32) - cav_bound).max(0) as usize;
         let x1 = ((cx.ceil() as i32) + cav_bound).min(n as i32 - 1) as usize;
         let y0 = ((cy.floor() as i32) - cav_bound).max(0) as usize;
@@ -175,9 +222,11 @@ pub fn render_real_pixel_frame(
             let dy = py as f32 + 0.5 - cy;
             for px in x0..=x1 {
                 let dx = px as f32 + 0.5 - cx;
-                let d = (dx * dx + dy * dy).sqrt();
-                if d < core_r {
-                    let w = ((core_r - d) / 1.2).clamp(0.0, 1.0);
+                let lx = dx * cos_a + dy * sin_a;
+                let ly = -dx * sin_a + dy * cos_a;
+                let sd = sd_rounded_box(lx, ly, core_r, corner_r);
+                if sd < 0.8 {
+                    let w = ((0.8 - sd) / 1.2).clamp(0.0, 1.0);
                     let idx = (py * n + px) * 3;
                     lin[idx] = lin[idx].max(unlit_lin[0] * w);
                     lin[idx + 1] = lin[idx + 1].max(unlit_lin[1] * w);
@@ -210,7 +259,7 @@ pub fn render_real_pixel_frame(
             raw[2].clamp(0.0, 1.0).powf(gamma) * optics.color_gain[2] * vig,
         ];
 
-        let max_r = halo_r.ceil() as i32;
+        let max_r = (halo_r + spread_px).ceil() as i32;
         let sx0 = ((cx.floor() as i32) - max_r).max(0) as usize;
         let sx1 = ((cx.ceil() as i32) + max_r).min(n as i32 - 1) as usize;
         let sy0 = ((cy.floor() as i32) - max_r).max(0) as usize;
@@ -218,41 +267,71 @@ pub fn render_real_pixel_frame(
 
         let inv_diff_sig2 = 1.0 / (2.0 * (diff_r * 0.45).powi(2)).max(0.1);
         let inv_halo_sig2 = 1.0 / (2.0 * (halo_r * 0.48).powi(2)).max(0.1);
+        let boost = if real_pixel { optics.core_boost } else { 1.0 };
 
         for py in sy0..=sy1 {
             let dy = py as f32 + 0.5 - cy;
             for px in sx0..=sx1 {
                 let dx = px as f32 + 0.5 - cx;
                 let d2 = dx * dx + dy * dy;
-                if d2 > halo_r * halo_r {
+                let max_d = halo_r + spread_px;
+                if d2 > max_d * max_d {
                     continue;
                 }
-                let d = d2.sqrt();
-                let core_w = if d <= core_r {
-                    let t = (d / core_r).clamp(0.0, 1.0);
-                    (1.0 - t * t * 0.45) * if real_pixel { optics.core_boost } else { 1.0 }
-                } else {
-                    0.0
-                };
-                let w = if real_pixel {
+                let lx = dx * cos_a + dy * sin_a;
+                let ly = -dx * sin_a + dy * cos_a;
+
+                let (wr, wg, wb) = if real_pixel {
                     let diff_w = (-d2 * inv_diff_sig2).exp() * optics.diffuser_strength;
                     let halo_w = (-d2 * inv_halo_sig2).exp() * optics.halo_strength;
-                    core_w + diff_w + halo_w
+                    let common = diff_w + halo_w;
+                    if spread_px > 0.01 {
+                        let sub_r = core_r * 0.94;
+                        let sub_cr = corner_r * 0.94;
+                        let cr_w = cell_core_weight(
+                            sd_rounded_box(lx + spread_px, ly, sub_r, sub_cr),
+                            sub_r,
+                            boost,
+                        );
+                        let cg_w = cell_core_weight(
+                            sd_rounded_box(lx, ly - spread_px * 0.25, sub_r, sub_cr),
+                            sub_r,
+                            boost,
+                        );
+                        let cb_w = cell_core_weight(
+                            sd_rounded_box(lx - spread_px, ly, sub_r, sub_cr),
+                            sub_r,
+                            boost,
+                        );
+                        (cr_w + common, cg_w + common, cb_w + common)
+                    } else {
+                        let sd = sd_rounded_box(lx, ly, core_r, corner_r);
+                        let c_w = cell_core_weight(sd, core_r, boost) + common;
+                        (c_w, c_w, c_w)
+                    }
                 } else {
-                    let soft = ((core_r * 1.4 - d) / (core_r * 0.5)).clamp(0.0, 1.0) * 0.22;
-                    core_w + soft
+                    let sd = sd_rounded_box(lx, ly, core_r, corner_r);
+                    let core_w = cell_core_weight(sd, core_r, 1.0);
+                    let soft = ((core_r * 0.4 - sd) / (core_r * 0.5)).clamp(0.0, 1.0) * 0.22;
+                    let c_w = core_w + soft;
+                    (c_w, c_w, c_w)
                 };
-                if w > 0.0005 {
+
+                if wr > 0.0005 || wg > 0.0005 || wb > 0.0005 {
                     let idx = (py * n + px) * 3;
-                    lin[idx] += emit[0] * w;
-                    lin[idx + 1] += emit[1] * w;
-                    lin[idx + 2] += emit[2] * w;
+                    lin[idx] += emit[0] * wr;
+                    lin[idx + 1] += emit[1] * wg;
+                    lin[idx + 2] += emit[2] * wb;
                 }
             }
         }
     }
 
-    // Encode circular bezel + glass reflection + linear-to-sRGB
+    let apply_mesh = real_pixel && mesh_overlay && optics.mesh_enabled && optics.mesh_contrast > 0.001;
+    let mesh_pitch = optics.mesh_pitch_px.max(2.0);
+    let (mesh_s, mesh_c) = optics.mesh_angle_deg.to_radians().sin_cos();
+
+    // Encode circular bezel + woven micro-mesh + glass reflection + linear-to-sRGB
     let mut out = vec![0u8; n * n * 4];
     for y in 0..n {
         let dy = (y as f32 + 0.5 - half) / half;
@@ -281,6 +360,22 @@ pub fn render_real_pixel_frame(
             let mut cg = lin[lidx + 1];
             let mut cb = lin[lidx + 2];
 
+            // Angled woven case micro-mesh perforation screen
+            if apply_mesh {
+                let mu = (x as f32 * mesh_c + y as f32 * mesh_s) / mesh_pitch;
+                let mv = (-(x as f32) * mesh_s + y as f32 * mesh_c) / mesh_pitch;
+                let pu = (mu * std::f32::consts::TAU).cos();
+                let pv = (mv * std::f32::consts::TAU).cos();
+                let weave = (0.5 + 0.25 * (pu + pv) + 0.14 * (pu * pv)).clamp(0.0, 1.0);
+                let gain = 1.0 - optics.mesh_contrast * (1.0 - weave);
+                // Slight micro-pinpoint sparkle at mesh openings on lit cells
+                let sparkle = if weave > 0.78 { 1.0 + (weave - 0.78) * 0.85 } else { 1.0 };
+                let factor = gain * sparkle;
+                cr *= factor;
+                cg *= factor;
+                cb *= factor;
+            }
+
             // Gentle core desaturation at high intensity + cover-glass specular band
             let lum = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
             if real_pixel && lum > 0.95 {
@@ -306,12 +401,20 @@ pub fn render_real_pixel_frame(
     out
 }
 
-fn hash_preview_payload(leds: &[[f32; 5]], optics: &OpticsParams, real_pixel: bool) -> u64 {
+fn hash_preview_payload(
+    leds: &[[f32; 5]],
+    pixel_angle_deg: f32,
+    optics: &OpticsParams,
+    real_pixel: bool,
+    mesh_overlay: bool,
+) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
-    h ^= real_pixel as u64;
+    h ^= (real_pixel as u64) | ((mesh_overlay as u64) << 1) | ((optics.mesh_enabled as u64) << 2);
     h = h.wrapping_mul(0x100000001b3);
     for v in [
+        pixel_angle_deg,
         optics.dot_diameter_norm,
+        optics.cell_shape_roundness,
         optics.diffuser_radius_norm,
         optics.halo_radius_norm,
         optics.core_boost,
@@ -319,6 +422,10 @@ fn hash_preview_payload(leds: &[[f32; 5]], optics: &OpticsParams, real_pixel: bo
         optics.halo_strength,
         optics.gamma,
         optics.glass_reflection,
+        optics.subpixel_spread_norm,
+        optics.mesh_pitch_px,
+        optics.mesh_angle_deg,
+        optics.mesh_contrast,
     ] {
         h ^= v.to_bits() as u64;
         h = h.wrapping_mul(0x100000001b3);
@@ -357,10 +464,36 @@ impl SurfacesPanel {
             .and_then(|l| serde_json::from_value(l.clone()).ok())
             .unwrap_or_default();
 
+        let pixel_angle_deg = preview
+            .as_ref()
+            .and_then(|p| p.get("pixel_angle_deg"))
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32)
+            .unwrap_or(self.mat_rot + optics.cell_angle_offset_deg);
+        let active_hooks: Vec<Value> = preview
+            .as_ref()
+            .and_then(|p| p.get("active_hooks"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
         if !leds.is_empty() {
-            let h = hash_preview_payload(&leds, &optics, self.real_pixel_mode);
+            let h = hash_preview_payload(
+                &leds,
+                pixel_angle_deg,
+                &optics,
+                self.real_pixel_mode,
+                self.mesh_overlay,
+            );
             if self.preview_img.is_none() || self.last_preview_hash != h {
-                let rgba = render_real_pixel_frame(240, &leds, &optics, self.real_pixel_mode);
+                let rgba = render_real_pixel_frame(
+                    240,
+                    &leds,
+                    pixel_angle_deg,
+                    &optics,
+                    self.real_pixel_mode,
+                    self.mesh_overlay,
+                );
                 if let Some(id) = self.preview_img {
                     ui.ctx.update_image(id, 240, 240, rgba);
                 } else {
@@ -417,6 +550,7 @@ impl SurfacesPanel {
                         ));
                     });
                     ui.toggle(&mut self.real_pixel_mode, "Real-Pixel Optics");
+                    ui.toggle(&mut self.mesh_overlay, "Case Mesh Texture");
                 });
 
                 ui.space(10.0);
@@ -471,6 +605,29 @@ impl SurfacesPanel {
                             Some(format!("Restored {restore}")),
                             true,
                         );
+                    }
+                    if !active_hooks.is_empty() {
+                        ui.separator();
+                        ui.subheading(&format!("Active Module Hooks ({})", active_hooks.len()));
+                        for hk in active_hooks.iter().take(4) {
+                            let id = hk.get("id").and_then(|v| v.as_str()).unwrap_or("hook");
+                            let blend = hk.get("blend").and_then(|v| v.as_str()).unwrap_or("alpha");
+                            let frames = hk.get("frames").and_then(|v| v.as_u64()).unwrap_or(1);
+                            let ttl = hk
+                                .get("remaining_ms")
+                                .and_then(|v| v.as_u64())
+                                .map(|ms| format!(" • {:.1}s", ms as f32 / 1000.0))
+                                .unwrap_or_default();
+                            ui.caption(&format!("{id} ({blend}, {frames}f{ttl})"));
+                        }
+                        if ui.button("Clear Overlays").clicked() {
+                            ctx.client.call_rpc(
+                                "surfaces.clear_hook",
+                                json!({}),
+                                Some("Cleared surface overlays".into()),
+                                true,
+                            );
+                        }
                     }
                 });
             });
@@ -810,8 +967,8 @@ mod tests {
     fn real_pixel_preview_renders_circular_bezel_and_bloom() {
         let optics = OpticsParams::default();
         let leds = vec![[0.0, 0.0, 0.0, 0.85, 1.0]];
-        let real = render_real_pixel_frame(120, &leds, &optics, true);
-        let raw = render_real_pixel_frame(120, &leds, &optics, false);
+        let real = render_real_pixel_frame(120, &leds, 0.0, &optics, true, false);
+        let raw = render_real_pixel_frame(120, &leds, 0.0, &optics, false, false);
         assert_eq!(real.len(), 120 * 120 * 4);
         // Outside circle stays transparent
         assert_eq!(real[3], 0);
@@ -821,5 +978,56 @@ mod tests {
         // Real-pixel diffuser spreads more blue light to a neighbor 10px away than raw mode
         let neigh_idx = (60 * 120 + 70) * 4;
         assert!(real[neigh_idx + 2] > raw[neigh_idx + 2]);
+    }
+
+    #[test]
+    fn pixel_angle_rotates_cell_geometry() {
+        let mut optics = OpticsParams::default();
+        optics.dot_diameter_norm = 0.28;
+        optics.cell_shape_roundness = 0.12;
+        optics.subpixel_spread_norm = 0.0;
+        optics.diffuser_strength = 0.0;
+        optics.halo_strength = 0.0;
+        let leds = vec![[0.0, 0.0, 1.0, 1.0, 1.0]];
+        let f0 = render_real_pixel_frame(120, &leds, 0.0, &optics, true, false);
+        let f45 = render_real_pixel_frame(120, &leds, 45.0, &optics, true, false);
+        // A square rotated 45 deg extends farther along +X axis than axis-aligned 0 deg
+        let diff_bytes: usize = f0.iter().zip(f45.iter()).filter(|(a, b)| a != b).count();
+        assert!(diff_bytes > 200, "expected clear rotation delta, got {diff_bytes}");
+    }
+
+    #[test]
+    fn case_mesh_overlay_modulates_output() {
+        let optics = OpticsParams::default();
+        let leds = vec![[0.0, 0.0, 0.9, 0.95, 1.0]];
+        let with_mesh = render_real_pixel_frame(160, &leds, 0.0, &optics, true, true);
+        let no_mesh = render_real_pixel_frame(160, &leds, 0.0, &optics, true, false);
+        let diff_bytes: usize = with_mesh
+            .iter()
+            .zip(no_mesh.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(diff_bytes > 400, "expected mesh modulation delta, got {diff_bytes}");
+    }
+
+    #[test]
+    fn rgb_subpixel_spread_separates_channels() {
+        let mut optics = OpticsParams::default();
+        optics.dot_diameter_norm = 0.16;
+        optics.subpixel_spread_norm = 0.04;
+        optics.diffuser_strength = 0.0;
+        optics.halo_strength = 0.0;
+        optics.color_gain = [1.0, 1.0, 1.0];
+        optics.glass_reflection = 0.0;
+        let leds = vec![[0.0, 0.0, 1.0, 1.0, 1.0]];
+        let frame = render_real_pixel_frame(160, &leds, 0.0, &optics, true, false);
+        let mut saw_chroma_split = false;
+        for px in frame.chunks_exact(4) {
+            if px[3] == 255 && (px[0] as i32 - px[2] as i32).abs() > 40 {
+                saw_chroma_split = true;
+                break;
+            }
+        }
+        assert!(saw_chroma_split, "expected RGB sub-die chromatic separation on white cell");
     }
 }
