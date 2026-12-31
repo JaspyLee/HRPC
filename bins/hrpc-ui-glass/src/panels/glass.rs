@@ -3,7 +3,7 @@ use crate::backdrop::BACKDROPS;
 use crate::client::UiSnapshot;
 use crate::config::{
     AccentPreset, DensityMode, DisplayOverride, FormFactorMode, FullscreenBackdropMode,
-    OsBackdropMode, QualityPreset,
+    OsBackdropMode, QualityPreset, WallpaperDetailPreset, WallpaperFpsPreset, WallpaperMotionMode,
 };
 use crate::layout::{render_modular_grid, TileSpec};
 use crate::platform;
@@ -270,6 +270,115 @@ impl GlassSettingsPanel {
                 changed = true;
             }
         });
+
+        let active_preset = &BACKDROPS[ctx.cfg.backdrop_idx.min(BACKDROPS.len().saturating_sub(1))];
+        let motion_col = if ctx.wallpaper_motion_state.animate_now {
+            Color::hex(0x34D399)
+        } else if ctx.wallpaper_motion_state.enabled {
+            Color::hex(0xFBBF24)
+        } else {
+            Color::gray(0.6)
+        };
+        let motion_badge = if ctx.wallpaper_motion_state.animate_now {
+            format!(
+                "{} @ {:.0} FPS",
+                ctx.wallpaper_motion_state.status_label, ctx.wallpaper_motion_state.target_fps
+            )
+        } else {
+            ctx.wallpaper_motion_state.status_label.to_string()
+        };
+        ui.horizontal_wrap(|ui| {
+            badge_pill(ui, active_preset.motion_name, ui.ctx.theme.accent);
+            ui.space(6.0);
+            badge_pill(ui, &motion_badge, motion_col);
+        });
+        let gpu_label = if ctx.gpu_name.trim().is_empty() {
+            "Unknown GPU"
+        } else {
+            ctx.gpu_name.as_str()
+        };
+        ui.caption(&format!(
+            "{}  •  GPU: {gpu_label}",
+            active_preset.motion_desc
+        ));
+
+        let m_labels: Vec<&str> = WallpaperMotionMode::ALL.iter().map(|m| m.label()).collect();
+        let mut m_idx = WallpaperMotionMode::ALL
+            .iter()
+            .position(|m| *m == ctx.cfg.wallpaper_motion)
+            .unwrap_or(0);
+        ui.horizontal_wrap(|ui| {
+            ui.label("Wallpaper Motion");
+            ui.space(8.0);
+            let cb_w = ui.available_width().min(210.0).max(120.0);
+            if ComboBox::new(&mut m_idx, &m_labels).width(cb_w).show(ui) {
+                ctx.cfg.wallpaper_motion = WallpaperMotionMode::ALL[m_idx];
+                changed = true;
+            }
+        });
+
+        let fps_labels: Vec<&str> = WallpaperFpsPreset::ALL.iter().map(|f| f.label()).collect();
+        let mut fps_idx = WallpaperFpsPreset::ALL
+            .iter()
+            .position(|f| *f == ctx.cfg.wallpaper_fps)
+            .unwrap_or(1);
+        ui.horizontal_wrap(|ui| {
+            ui.label("Motion Frame Rate");
+            ui.space(8.0);
+            let cb_w = ui.available_width().min(210.0).max(120.0);
+            if ComboBox::new(&mut fps_idx, &fps_labels).width(cb_w).show(ui) {
+                ctx.cfg.wallpaper_fps = WallpaperFpsPreset::ALL[fps_idx];
+                changed = true;
+            }
+        });
+
+        let det_labels: Vec<&str> = WallpaperDetailPreset::ALL.iter().map(|d| d.label()).collect();
+        let mut det_idx = WallpaperDetailPreset::ALL
+            .iter()
+            .position(|d| *d == ctx.cfg.wallpaper_detail)
+            .unwrap_or(0);
+        ui.horizontal_wrap(|ui| {
+            ui.label("Motion Detail");
+            ui.space(8.0);
+            let cb_w = ui.available_width().min(210.0).max(120.0);
+            if ComboBox::new(&mut det_idx, &det_labels).width(cb_w).show(ui) {
+                ctx.cfg.wallpaper_detail = WallpaperDetailPreset::ALL[det_idx];
+                changed = true;
+            }
+        });
+
+        let sw = ctx.display.slider_width(ui.available_width());
+        ui.label(&format!("Wave Speed: {:.2}×", ctx.cfg.wallpaper_speed));
+        changed |= ui
+            .add(
+                Slider::new(&mut ctx.cfg.wallpaper_speed, 0.25..=2.0)
+                    .step(0.05)
+                    .width(sw),
+            )
+            .changed();
+        ui.label(&format!(
+            "Wave Intensity: {:.0}%",
+            ctx.cfg.wallpaper_intensity * 100.0
+        ));
+        changed |= ui
+            .add(
+                Slider::new(&mut ctx.cfg.wallpaper_intensity, 0.30..=1.50)
+                    .step(0.05)
+                    .width(sw),
+            )
+            .changed();
+        changed |= ui
+            .toggle(
+                &mut ctx.cfg.wallpaper_pause_unfocused,
+                "Pause Motion When Unfocused",
+            )
+            .changed();
+        changed |= ui
+            .toggle(
+                &mut ctx.cfg.wallpaper_pause_on_battery,
+                "Pause Motion on Battery",
+            )
+            .changed();
 
         let tw = ctx.display.input_width(ui.available_width(), 0.55);
         ui.horizontal_wrap(|ui| {

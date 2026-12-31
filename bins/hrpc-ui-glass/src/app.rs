@@ -3,9 +3,9 @@ use crate::backdrop::{
 };
 use crate::client::{ClientHandle, UiSnapshot};
 use crate::config::{
-    has_handheld_session_env, resolve_display_metrics, resolve_effective_form_factor, DensityMode,
-    DisplayMetrics, EffectiveFormFactor, FormFactor, FullscreenBackdropMode, OsBackdropMode,
-    UiGlassConfig, WindowBounds,
+    has_handheld_session_env, resolve_display_metrics, resolve_effective_form_factor,
+    resolve_wallpaper_motion, DensityMode, DisplayMetrics, EffectiveFormFactor, FormFactor,
+    FullscreenBackdropMode, OsBackdropMode, UiGlassConfig, WallpaperMotionState, WindowBounds,
 };
 use crate::panels::{badge_pill, PanelContext, PanelRegistry};
 use crate::platform::PlatformHost;
@@ -43,6 +43,12 @@ pub struct HrpcGlassApp {
     last_display_key: Option<String>,
     config_dirty_since: Option<Instant>,
     gamescope_env: bool,
+    wallpaper_phase: f64,
+    last_wave_step_at: Option<Instant>,
+    last_battery_check: Option<Instant>,
+    cached_on_battery: bool,
+    slow_gpu_streak: u8,
+    gpu_throttled: bool,
 }
 
 impl HrpcGlassApp {
@@ -80,6 +86,12 @@ impl HrpcGlassApp {
             last_display_key: None,
             config_dirty_since: None,
             gamescope_env: has_handheld_session_env(),
+            wallpaper_phase: 0.0,
+            last_wave_step_at: None,
+            last_battery_check: None,
+            cached_on_battery: false,
+            slow_gpu_streak: 0,
+            gpu_throttled: false,
         }
     }
 
@@ -258,14 +270,55 @@ impl HrpcGlassApp {
         }
     }
 
-    fn draw_background(&self, ctx: &mut Context, shell: Rect, shell_corner: f32) {
+    fn is_procedural_visible(&self) -> bool {
+        if !self.custom_backdrop_path.trim().is_empty() {
+            return false;
+        }
+        let bg_op = self.cfg.glass_backdrop_opacity;
+        if self.cfg.borderless_fullscreen {
+            match self.cfg.fullscreen_backdrop {
+                FullscreenBackdropMode::LiveDesktop => {
+                    !self.platform.capabilities().supports_desktop_lens
+                        && self.desktop_lens_img.is_none()
+                }
+                FullscreenBackdropMode::SystemWallpaper => self.desktop_wallpaper_img.is_none(),
+                FullscreenBackdropMode::GlassBackdrop => bg_op > 0.005,
+            }
+        } else {
+            bg_op > 0.005
+        }
+    }
+
+    fn draw_background(
+        &self,
+        ctx: &mut Context,
+        shell: Rect,
+        shell_corner: f32,
+        motion: &WallpaperMotionState,
+    ) {
         let dark = ctx.theme.dark;
         let bg_op = self.cfg.glass_backdrop_opacity;
         let shell_op = self.cfg.glass_shell_opacity;
-        let active_img = if !self.custom_backdrop_path.trim().is_empty() {
+        let use_custom = !self.custom_backdrop_path.trim().is_empty();
+        let active_img = if use_custom {
             self.custom_backdrop_img.or(self.backdrop_img)
         } else {
             self.backdrop_img
+        };
+        let use_wave = !use_custom && motion.enabled;
+        let preset_id = self
+            .backdrop_idx
+            .min(BACKDROPS.len().saturating_sub(1)) as u32;
+        let phase = self.wallpaper_phase as f32;
+        let intensity = self.cfg.wallpaper_intensity;
+        let detail = motion.detail_level;
+
+        let paint_procedural_or_img = |p: &mut rust_glass::paint::Painter, op: f32| {
+            if use_wave {
+                p.procedural_wave_bg(shell, preset_id, phase, op, intensity, detail);
+            } else if let Some(id) = active_img {
+                p.image(shell, 0.0, id, rect(0.0, 0.0, 1.0, 1.0), Color::white(op));
+            }
         };
 
         let fallback_op = bg_op.max(0.88);
@@ -277,43 +330,26 @@ impl HrpcGlassApp {
                     FullscreenBackdropMode::LiveDesktop => {
                         if !self.platform.capabilities().supports_desktop_lens
                             && self.desktop_lens_img.is_none()
-                            && let Some(id) = active_img
                         {
-                            p.image(
-                                shell,
-                                0.0,
-                                id,
-                                rect(0.0, 0.0, 1.0, 1.0),
-                                Color::white(fallback_op),
-                            );
+                            paint_procedural_or_img(p, fallback_op);
                         }
                     }
                     FullscreenBackdropMode::SystemWallpaper => {
                         if let Some((id, iw, ih)) = self.desktop_wallpaper_img {
                             let uv = cover_uv(iw, ih, shell.width(), shell.height());
                             p.image(shell, 0.0, id, uv, Color::WHITE);
-                        } else if let Some(id) = active_img {
-                            p.image(
-                                shell,
-                                0.0,
-                                id,
-                                rect(0.0, 0.0, 1.0, 1.0),
-                                Color::white(fallback_op),
-                            );
+                        } else {
+                            paint_procedural_or_img(p, fallback_op);
                         }
                     }
                     FullscreenBackdropMode::GlassBackdrop => {
-                        if bg_op > 0.005
-                            && let Some(id) = active_img
-                        {
-                            p.image(shell, 0.0, id, rect(0.0, 0.0, 1.0, 1.0), Color::white(bg_op));
+                        if bg_op > 0.005 {
+                            paint_procedural_or_img(p, bg_op);
                         }
                     }
                 }
-            } else if bg_op > 0.005
-                && let Some(id) = active_img
-            {
-                p.image(shell, 0.0, id, rect(0.0, 0.0, 1.0, 1.0), Color::white(bg_op));
+            } else if bg_op > 0.005 {
+                paint_procedural_or_img(p, bg_op);
             }
             if shell_op > 0.005 {
                 let veil = if dark {
@@ -903,9 +939,30 @@ impl App for HrpcGlassApp {
         true
     }
 
-    fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
+    fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
         while let Ok(msg) = self.client.toasts.try_recv() {
             ctx.toast(Some(Icon::Info), msg);
+        }
+
+        let now = Instant::now();
+        if self
+            .last_battery_check
+            .is_none_or(|t| now.duration_since(t).as_secs() >= 5)
+        {
+            self.cached_on_battery = hrpc_hal::is_on_battery();
+            self.last_battery_check = Some(now);
+        }
+
+        if let Some(gpu_ms) = info.gpu.gpu_ms_last {
+            if gpu_ms > 18.0 {
+                self.slow_gpu_streak = self.slow_gpu_streak.saturating_add(1);
+                if self.slow_gpu_streak >= 10 {
+                    self.gpu_throttled = true;
+                }
+            } else if gpu_ms < 10.0 {
+                self.slow_gpu_streak = 0;
+                self.gpu_throttled = false;
+            }
         }
 
         let snap = self.client.snapshot.lock().clone();
@@ -964,7 +1021,35 @@ impl App for HrpcGlassApp {
         } else {
             20.0
         };
-        self.draw_background(ctx, shell, shell_corner);
+        let motion = resolve_wallpaper_motion(
+            &self.cfg,
+            form.kind,
+            &ctx.gpu_name,
+            ctx.gpu_is_discrete,
+            ctx.gpu_is_software,
+            ctx.window_focused,
+            self.platform.is_window_minimized() || ctx.window_minimized,
+            self.cached_on_battery,
+            self.gpu_throttled,
+        );
+        if motion.animate_now && self.is_procedural_visible() {
+            let period = std::time::Duration::from_secs_f64(1.0 / motion.target_fps.max(1.0) as f64);
+            let elapsed = self
+                .last_wave_step_at
+                .map(|t| now.duration_since(t))
+                .unwrap_or(period);
+            if elapsed >= period.mul_f32(0.85) {
+                let dt_s = elapsed.as_secs_f64().clamp(0.0, 0.25);
+                self.wallpaper_phase =
+                    (self.wallpaper_phase + dt_s * self.cfg.wallpaper_speed.clamp(0.25, 2.0) as f64)
+                        % 10_000.0;
+                self.last_wave_step_at = Some(now);
+            }
+            ctx.request_repaint_after(period);
+        } else {
+            self.last_wave_step_at = None;
+        }
+        self.draw_background(ctx, shell, shell_corner, &motion);
 
         let touch = display.is_touch();
         let top_bar_h = if touch { 58.0 } else { 46.0 };
@@ -997,6 +1082,8 @@ impl App for HrpcGlassApp {
                 form,
                 display,
                 platform_caps,
+                gpu_name: ctx.gpu_name.clone(),
+                wallpaper_motion_state: motion,
                 config_dirty: &mut dirty,
             };
             region(ctx, ("page", panel.id()), page_rect, |ui| {

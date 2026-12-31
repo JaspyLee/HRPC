@@ -244,6 +244,302 @@ impl FullscreenBackdropMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WallpaperMotionMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl WallpaperMotionMode {
+    pub const ALL: [WallpaperMotionMode; 3] = [
+        WallpaperMotionMode::Auto,
+        WallpaperMotionMode::On,
+        WallpaperMotionMode::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WallpaperMotionMode::Auto => "Auto (Capable GPU)",
+            WallpaperMotionMode::On => "Always On",
+            WallpaperMotionMode::Off => "Off (Static)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WallpaperFpsPreset {
+    Fps60,
+    #[default]
+    Fps30,
+    Fps15,
+    Fps8,
+}
+
+impl WallpaperFpsPreset {
+    pub const ALL: [WallpaperFpsPreset; 4] = [
+        WallpaperFpsPreset::Fps60,
+        WallpaperFpsPreset::Fps30,
+        WallpaperFpsPreset::Fps15,
+        WallpaperFpsPreset::Fps8,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WallpaperFpsPreset::Fps60 => "60 FPS (Silky)",
+            WallpaperFpsPreset::Fps30 => "30 FPS (Balanced)",
+            WallpaperFpsPreset::Fps15 => "15 FPS (Power Saver)",
+            WallpaperFpsPreset::Fps8 => "8 FPS (Ultra Low)",
+        }
+    }
+
+    pub fn fps(self) -> f32 {
+        match self {
+            WallpaperFpsPreset::Fps60 => 60.0,
+            WallpaperFpsPreset::Fps30 => 30.0,
+            WallpaperFpsPreset::Fps15 => 15.0,
+            WallpaperFpsPreset::Fps8 => 8.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WallpaperDetailPreset {
+    #[default]
+    Auto,
+    Full,
+    Balanced,
+    Lite,
+}
+
+impl WallpaperDetailPreset {
+    pub const ALL: [WallpaperDetailPreset; 4] = [
+        WallpaperDetailPreset::Auto,
+        WallpaperDetailPreset::Full,
+        WallpaperDetailPreset::Balanced,
+        WallpaperDetailPreset::Lite,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WallpaperDetailPreset::Auto => "Auto (By GPU)",
+            WallpaperDetailPreset::Full => "Full (All Layers)",
+            WallpaperDetailPreset::Balanced => "Balanced",
+            WallpaperDetailPreset::Lite => "Lite (Fastest)",
+        }
+    }
+
+    pub fn detail_level(self, is_discrete: bool) -> f32 {
+        match self {
+            WallpaperDetailPreset::Auto => {
+                if is_discrete {
+                    1.0
+                } else {
+                    0.55
+                }
+            }
+            WallpaperDetailPreset::Full => 1.0,
+            WallpaperDetailPreset::Balanced => 0.55,
+            WallpaperDetailPreset::Lite => 0.25,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WallpaperMotionState {
+    pub capable_gpu: bool,
+    pub enabled: bool,
+    pub animate_now: bool,
+    pub target_fps: f32,
+    pub detail_level: f32,
+    pub status_label: &'static str,
+}
+
+impl Default for WallpaperMotionState {
+    fn default() -> Self {
+        Self {
+            capable_gpu: false,
+            enabled: false,
+            animate_now: false,
+            target_fps: 30.0,
+            detail_level: 0.55,
+            status_label: "Static (Off)",
+        }
+    }
+}
+
+pub fn is_capable_gpu(
+    gpu_name: &str,
+    is_discrete: bool,
+    is_software: bool,
+    form: FormFactor,
+) -> bool {
+    if is_software {
+        return false;
+    }
+    let name = gpu_name.to_ascii_lowercase();
+    for sw in [
+        "microsoft basic",
+        "llvmpipe",
+        "swiftshader",
+        "lavapipe",
+        "warp",
+    ] {
+        if name.contains(sw) {
+            return false;
+        }
+    }
+    if form == FormFactor::Handheld {
+        return false;
+    }
+    if is_discrete {
+        return true;
+    }
+    for strong in [
+        "apple m",
+        "radeon 8060s",
+        "radeon 8050s",
+        "radeon 890m",
+        "radeon 880m",
+        "radeon 780m",
+        "arc graphics",
+        "intel(r) arc",
+    ] {
+        if name.contains(strong) {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_wallpaper_motion(
+    cfg: &UiGlassConfig,
+    form: FormFactor,
+    gpu_name: &str,
+    is_discrete: bool,
+    is_software: bool,
+    focused: bool,
+    minimized: bool,
+    on_battery: bool,
+    gpu_throttled: bool,
+) -> WallpaperMotionState {
+    let capable_gpu = is_capable_gpu(gpu_name, is_discrete, is_software, form);
+    let mut detail_level = cfg.wallpaper_detail.detail_level(is_discrete);
+    let mut target_fps = cfg.wallpaper_fps.fps();
+
+    if cfg.wallpaper_motion == WallpaperMotionMode::Off {
+        return WallpaperMotionState {
+            capable_gpu,
+            enabled: false,
+            animate_now: false,
+            target_fps,
+            detail_level,
+            status_label: "Static (Off)",
+        };
+    }
+
+    if cfg.glass_quality == QualityPreset::Low {
+        return WallpaperMotionState {
+            capable_gpu,
+            enabled: false,
+            animate_now: false,
+            target_fps,
+            detail_level,
+            status_label: "Static (Low Quality)",
+        };
+    }
+
+    if cfg.wallpaper_motion == WallpaperMotionMode::Auto && !capable_gpu {
+        return WallpaperMotionState {
+            capable_gpu,
+            enabled: false,
+            animate_now: false,
+            target_fps,
+            detail_level,
+            status_label: "Static (Auto · Low-Power GPU)",
+        };
+    }
+
+    if cfg.reduce_motion {
+        return WallpaperMotionState {
+            capable_gpu,
+            enabled: true,
+            animate_now: false,
+            target_fps,
+            detail_level,
+            status_label: "Paused (Reduce Motion)",
+        };
+    }
+
+    if minimized {
+        return WallpaperMotionState {
+            capable_gpu,
+            enabled: true,
+            animate_now: false,
+            target_fps,
+            detail_level,
+            status_label: "Paused (Minimized)",
+        };
+    }
+
+    if cfg.wallpaper_pause_unfocused && !focused {
+        return WallpaperMotionState {
+            capable_gpu,
+            enabled: true,
+            animate_now: false,
+            target_fps,
+            detail_level,
+            status_label: "Paused (Unfocused)",
+        };
+    }
+
+    if cfg.wallpaper_pause_on_battery && on_battery {
+        return WallpaperMotionState {
+            capable_gpu,
+            enabled: true,
+            animate_now: false,
+            target_fps,
+            detail_level,
+            status_label: "Paused (Battery)",
+        };
+    }
+
+    let status_label = if gpu_throttled && cfg.wallpaper_detail == WallpaperDetailPreset::Auto {
+        detail_level = detail_level.min(0.55);
+        target_fps = target_fps.min(15.0);
+        "Throttled (Eco)"
+    } else if cfg.glass_quality == QualityPreset::Reduced {
+        detail_level = detail_level.min(0.55);
+        target_fps = target_fps.min(24.0);
+        "Active (Reduced)"
+    } else {
+        "Active"
+    };
+
+    WallpaperMotionState {
+        capable_gpu,
+        enabled: true,
+        animate_now: true,
+        target_fps,
+        detail_level,
+        status_label,
+    }
+}
+
+fn default_wallpaper_speed() -> f32 {
+    1.0
+}
+
+fn default_wallpaper_intensity() -> f32 {
+    1.0
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum QualityPreset {
     #[default]
     Auto,
@@ -604,6 +900,20 @@ pub struct UiGlassConfig {
     pub glass_os_backdrop: OsBackdropMode,
     pub glass_desktop_lens: bool,
     pub glass_quality: QualityPreset,
+    #[serde(default)]
+    pub wallpaper_motion: WallpaperMotionMode,
+    #[serde(default)]
+    pub wallpaper_fps: WallpaperFpsPreset,
+    #[serde(default)]
+    pub wallpaper_detail: WallpaperDetailPreset,
+    #[serde(default = "default_wallpaper_speed")]
+    pub wallpaper_speed: f32,
+    #[serde(default = "default_wallpaper_intensity")]
+    pub wallpaper_intensity: f32,
+    #[serde(default = "default_true_bool")]
+    pub wallpaper_pause_unfocused: bool,
+    #[serde(default = "default_true_bool")]
+    pub wallpaper_pause_on_battery: bool,
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
     pub always_on_top: bool,
@@ -637,6 +947,13 @@ impl Default for UiGlassConfig {
             glass_os_backdrop: OsBackdropMode::Clear,
             glass_desktop_lens: is_win,
             glass_quality: QualityPreset::Auto,
+            wallpaper_motion: WallpaperMotionMode::Auto,
+            wallpaper_fps: WallpaperFpsPreset::Fps30,
+            wallpaper_detail: WallpaperDetailPreset::Auto,
+            wallpaper_speed: 1.0,
+            wallpaper_intensity: 1.0,
+            wallpaper_pause_unfocused: true,
+            wallpaper_pause_on_battery: true,
             reduce_transparency: false,
             reduce_motion: false,
             always_on_top: false,
@@ -1029,5 +1346,82 @@ mod tests {
         let m4 = resolve_display_metrics(&back, FormFactor::Desktop, 2.0, (3840, 2160));
         assert!((m4.ui_scale - 1.12).abs() < 0.001);
         assert_eq!(m4.density, EffectiveDensity::Compact);
+    }
+
+    #[test]
+    fn capable_gpu_detection_gates_discrete_unified_handheld_and_software() {
+        assert!(is_capable_gpu("NVIDIA GeForce RTX 5070 Ti", true, false, FormFactor::Desktop));
+        assert!(is_capable_gpu("Apple M4", false, false, FormFactor::Desktop));
+        assert!(is_capable_gpu("AMD Radeon 8060S Graphics", false, false, FormFactor::Tablet));
+        assert!(is_capable_gpu("AMD Radeon 780M", false, false, FormFactor::Desktop));
+        assert!(!is_capable_gpu("AMD Radeon 780M", false, false, FormFactor::Handheld));
+        assert!(!is_capable_gpu("Microsoft Basic Render Driver", false, false, FormFactor::Desktop));
+        assert!(!is_capable_gpu("llvmpipe (LLVM 18)", false, true, FormFactor::Desktop));
+        assert!(!is_capable_gpu("Intel UHD Graphics 630", false, false, FormFactor::Desktop));
+    }
+
+    #[test]
+    fn wallpaper_motion_respects_auto_battery_focus_reduce_motion_and_overrides() {
+        let mut cfg = UiGlassConfig::default();
+
+        // Discrete desktop defaults to active
+        let rtx = resolve_wallpaper_motion(
+            &cfg, FormFactor::Desktop, "RTX 5070 Ti", true, false, true, false, false, false,
+        );
+        assert!(rtx.enabled && rtx.animate_now && rtx.capable_gpu);
+        assert_eq!(rtx.status_label, "Active");
+        assert!((rtx.detail_level - 1.0).abs() < 0.01);
+
+        // Handheld in Auto defaults to static off
+        let hh = resolve_wallpaper_motion(
+            &cfg, FormFactor::Handheld, "AMD Radeon 780M", false, false, true, false, false, false,
+        );
+        assert!(!hh.enabled && !hh.animate_now);
+        assert_eq!(hh.status_label, "Static (Auto · Low-Power GPU)");
+
+        // Explicit On overrides capable-GPU gate
+        cfg.wallpaper_motion = WallpaperMotionMode::On;
+        let hh_on = resolve_wallpaper_motion(
+            &cfg, FormFactor::Handheld, "AMD Radeon 780M", false, false, true, false, false, false,
+        );
+        assert!(hh_on.enabled && hh_on.animate_now);
+
+        // Unfocused, battery, and reduce motion pause cleanly
+        let unfocus = resolve_wallpaper_motion(
+            &cfg, FormFactor::Desktop, "RTX 5070 Ti", true, false, false, false, false, false,
+        );
+        assert!(unfocus.enabled && !unfocus.animate_now);
+        assert_eq!(unfocus.status_label, "Paused (Unfocused)");
+
+        let bat = resolve_wallpaper_motion(
+            &cfg, FormFactor::Desktop, "RTX 5070 Ti", true, false, true, false, true, false,
+        );
+        assert!(bat.enabled && !bat.animate_now);
+        assert_eq!(bat.status_label, "Paused (Battery)");
+
+        cfg.reduce_motion = true;
+        let rm = resolve_wallpaper_motion(
+            &cfg, FormFactor::Desktop, "RTX 5070 Ti", true, false, true, false, false, false,
+        );
+        assert!(rm.enabled && !rm.animate_now);
+        assert_eq!(rm.status_label, "Paused (Reduce Motion)");
+        cfg.reduce_motion = false;
+
+        // Low quality disables motion shader
+        cfg.glass_quality = QualityPreset::Low;
+        let low = resolve_wallpaper_motion(
+            &cfg, FormFactor::Desktop, "RTX 5070 Ti", true, false, true, false, false, false,
+        );
+        assert!(!low.enabled && !low.animate_now);
+        assert_eq!(low.status_label, "Static (Low Quality)");
+        cfg.glass_quality = QualityPreset::Auto;
+
+        // GPU throttling steps down Auto detail & FPS
+        let thr = resolve_wallpaper_motion(
+            &cfg, FormFactor::Desktop, "RTX 5070 Ti", true, false, true, false, false, true,
+        );
+        assert!(thr.enabled && thr.animate_now);
+        assert_eq!(thr.status_label, "Throttled (Eco)");
+        assert!(thr.target_fps <= 15.0 && thr.detail_level <= 0.56);
     }
 }

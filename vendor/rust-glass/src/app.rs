@@ -360,6 +360,11 @@ impl<A: App> Host<A> {
         config.desired_maximum_frame_latency = 1;
         surface.configure(&gpu.device, &config);
         let renderer = Renderer::new(&gpu, format);
+        let gpu_info = gpu.adapter.get_info();
+        self.ctx.gpu_name = gpu_info.name.clone();
+        self.ctx.gpu_is_discrete = gpu_info.device_type == wgpu::DeviceType::DiscreteGpu;
+        self.ctx.gpu_is_software =
+            matches!(gpu_info.device_type, wgpu::DeviceType::Cpu | wgpu::DeviceType::Other);
         log::info!("rendering on {}", gpu.describe());
         Ok(Live { window, gpu, surface, config, renderer, cursor: Cursor::Default, access, ime: None })
     }
@@ -818,7 +823,10 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::Ime(Ime::Preedit(t, c)) => self.events.push(Event::Preedit(t, c)),
             WindowEvent::Ime(Ime::Disabled) => self.events.push(Event::Preedit(String::new(), None)),
-            WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
+            WindowEvent::Focused(f) => {
+                self.ctx.window_focused = f;
+                self.events.push(Event::Focus(f));
+            }
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
             WindowEvent::Moved(_) => {
                 if let Some(l) = &self.live {

@@ -10,7 +10,7 @@ pub mod peripherals;
 pub mod surfaces;
 
 use crate::client::{ClientHandle, FleetModuleHost, UiSnapshot};
-use crate::config::{DisplayMetrics, EffectiveFormFactor, UiGlassConfig};
+use crate::config::{DisplayMetrics, EffectiveFormFactor, UiGlassConfig, WallpaperMotionState};
 use crate::platform::PlatformCapabilities;
 use rust_glass::prelude::*;
 
@@ -31,6 +31,8 @@ pub struct PanelContext<'a> {
     pub form: EffectiveFormFactor,
     pub display: DisplayMetrics,
     pub platform_caps: PlatformCapabilities,
+    pub gpu_name: String,
+    pub wallpaper_motion_state: WallpaperMotionState,
     pub config_dirty: &'a mut bool,
 }
 

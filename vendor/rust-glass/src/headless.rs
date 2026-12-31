@@ -39,6 +39,11 @@ impl Headless {
         let renderer = Renderer::new(&gpu, format);
         let mut ctx = Context::new();
         ctx.quality = crate::Quality::Full;
+        let gpu_info = gpu.adapter.get_info();
+        ctx.gpu_name = gpu_info.name;
+        ctx.gpu_is_discrete = gpu_info.device_type == wgpu::DeviceType::DiscreteGpu;
+        ctx.gpu_is_software =
+            matches!(gpu_info.device_type, wgpu::DeviceType::Cpu | wgpu::DeviceType::Other);
         let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("headless"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },

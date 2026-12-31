@@ -160,4 +160,42 @@ mod tests {
         let corner_alpha = px[(2 * 200 + 2) * 4 + 3];
         assert_eq!(corner_alpha, 0);
     }
+
+    #[test]
+    fn procedural_wave_wallpapers_compile_and_animate_all_presets() {
+        use rust_glass::prelude::*;
+        struct WaveTestApp {
+            preset: u32,
+            phase: f32,
+        }
+        impl App for WaveTestApp {
+            fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
+                ctx.clear_color = Color::TRANSPARENT;
+                let screen = ctx.screen;
+                let mut p = ctx.background();
+                p.procedural_wave_bg(screen, self.preset, self.phase, 1.0, 1.0, 1.0);
+            }
+        }
+        let Ok(mut h) = Headless::new(256, 160, 1.0) else {
+            return;
+        };
+        for preset in 0..(backdrop::BACKDROPS.len() as u32) {
+            let mut app0 = WaveTestApp { preset, phase: 0.0 };
+            h.step(&mut app0, 1.0 / 60.0, &[]);
+            let px0 = h.pixels().to_vec();
+            assert_eq!(px0.len(), 256 * 160 * 4);
+            assert!(
+                px0.iter().any(|&b| b > 0),
+                "preset {preset} rendered blank at phase 0.0"
+            );
+
+            let mut app1 = WaveTestApp { preset, phase: 3.0 };
+            h.step(&mut app1, 1.0 / 60.0, &[]);
+            let px1 = h.pixels().to_vec();
+            assert_ne!(
+                px0, px1,
+                "preset {preset} produced identical pixels at phase 0.0 and 3.0"
+            );
+        }
+    }
 }

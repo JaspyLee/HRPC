@@ -103,6 +103,7 @@ const SPRITE: u32 = 2;
 const IMAGE: u32 = 3;
 const ARC: u32 = 4;
 const LINE: u32 = 5;
+const WAVE_BG: u32 = 7;
 
 /// Handle to an uploaded image. Index 0 is a white pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -417,6 +418,22 @@ impl Painter<'_> {
         s.uv = [uv.min.x, uv.min.y, uv.max.x, uv.max.y];
         s.kind = IMAGE;
         self.push(s, image);
+    }
+
+    /// Draws a GPU-native undulating procedural wallpaper (PS3/PSP XMB style).
+    pub fn procedural_wave_bg(
+        &mut self,
+        rect: Rect,
+        preset: u32,
+        phase: f32,
+        opacity: f32,
+        intensity: f32,
+        detail: f32,
+    ) {
+        let mut s = self.base(rect, Color::white(opacity));
+        s.kind = WAVE_BG;
+        s.uv = [phase, intensity, detail, preset as f32];
+        self.push(s, ANY_IMAGE);
     }
 
     /// Draws laid out text with its top left corner at `position`.

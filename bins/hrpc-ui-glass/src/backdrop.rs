@@ -2,6 +2,8 @@
 
 pub struct BackdropPreset {
     pub name: &'static str,
+    pub motion_name: &'static str,
+    pub motion_desc: &'static str,
     #[allow(dead_code)]
     pub dark: bool,
     kind: Kind,
@@ -20,31 +22,43 @@ enum Kind {
 pub const BACKDROPS: &[BackdropPreset] = &[
     BackdropPreset {
         name: "HRPC Aurora",
+        motion_name: "PS3 Silk Curtains",
+        motion_desc: "Layered horizontal silk aurora curtains with gentle rim sheen and twinkling stars.",
         dark: true,
         kind: Kind::HrpcAurora,
     },
     BackdropPreset {
         name: "Obsidian",
+        motion_name: "PSP Liquid Filaments",
+        motion_desc: "Glossy braided obsidian ribbons undulating in slow counter-phase currents.",
         dark: true,
         kind: Kind::Obsidian,
     },
     BackdropPreset {
         name: "Pulse Wave",
+        motion_name: "XMB Harmonic Sweep",
+        motion_desc: "Classic counter-propagating Lissajous energy waves with luminous crossing crests.",
         dark: true,
         kind: Kind::PulseWave,
     },
     BackdropPreset {
         name: "Glacier",
+        motion_name: "Arctic Caustic Tide",
+        motion_desc: "Daylight ice gradient with rolling diagonal caustics and soft prism shimmer.",
         dark: false,
         kind: Kind::Glacier,
     },
     BackdropPreset {
         name: "Ember",
+        motion_name: "Parallax Solar Dunes",
+        motion_desc: "Depth-layered sunset horizon ridges drifting with sunlit ridge shimmer.",
         dark: false,
         kind: Kind::Ember,
     },
     BackdropPreset {
         name: "Crimson Aurora",
+        motion_name: "Crimson Plasma Veils",
+        motion_desc: "Swirling helical magnetic plasma ribbons with rising ember micro-sparkles.",
         dark: true,
         kind: Kind::CrimsonAurora,
     },

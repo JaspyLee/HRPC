@@ -299,6 +299,14 @@ pub struct Context {
     pub window_inner_size: (u32, u32),
     /// Whether the window is currently minimized.
     pub window_minimized: bool,
+    /// Adapter name reported by `wgpu` for GPU capability gating.
+    pub gpu_name: String,
+    /// True when the active adapter is a discrete GPU.
+    pub gpu_is_discrete: bool,
+    /// True when the active adapter is a CPU/software rasterizer.
+    pub gpu_is_software: bool,
+    /// Whether the window currently has OS input focus.
+    pub window_focused: bool,
     /// Color behind everything.
     pub clear_color: Color,
     /// How far glass may be simplified to keep up with the display. Windows
@@ -406,6 +414,10 @@ impl Context {
             window_outer_position: None,
             window_inner_size: (0, 0),
             window_minimized: false,
+            gpu_name: String::new(),
+            gpu_is_discrete: false,
+            gpu_is_software: false,
+            window_focused: true,
             clear_color: Color::gray(0.85),
             quality: crate::Quality::Auto,
             cursor: Cursor::Default,
