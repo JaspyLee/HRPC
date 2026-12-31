@@ -115,6 +115,7 @@ pub enum UiAction {
 pub struct ClientHandle {
     pub snapshot: Arc<Mutex<UiSnapshot>>,
     pub toasts: Receiver<String>,
+    base_url: String,
     tx: Sender<UiAction>,
     active_polls: Arc<Mutex<Vec<String>>>,
     poll_interval_ms: Arc<AtomicU64>,
@@ -310,12 +311,17 @@ impl ClientHandle {
         Self {
             snapshot,
             toasts: toast_rx,
+            base_url: base_url.trim_end_matches('/').to_string(),
             tx,
             active_polls,
             poll_interval_ms,
             waker,
             stop,
         }
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
     }
 
     pub fn attach_waker(&self, waker: Option<Waker>) {

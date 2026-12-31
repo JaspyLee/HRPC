@@ -71,6 +71,10 @@ async fn serve_index() -> Html<&'static str> {
     Html(hrpc_web::INDEX_HTML)
 }
 
+async fn serve_smart_sorter() -> Html<&'static str> {
+    Html(hrpc_web::MODELS_STUDIO_HTML)
+}
+
 async fn get_manifest(State(st): State<Arc<DaemonState>>) -> Json<NodeManifest> {
     Json(st.manifest())
 }
@@ -276,6 +280,8 @@ async fn main() {
 
     let app = Router::new()
         .route("/", get(serve_index))
+        .route("/models", get(serve_smart_sorter))
+        .route("/smart-sorter", get(serve_smart_sorter))
         .route("/hrpc/v1/manifest", get(get_manifest))
         .route("/hrpc/v1/peers", get(get_peers))
         .route("/hrpc/v1/modules", get(get_modules))

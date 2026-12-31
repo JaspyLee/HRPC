@@ -289,6 +289,7 @@ fn main() {
     let item_comfy_stop = MenuItem::new("Stop ComfyUI", true, None);
     let item_comfy_free = MenuItem::new("Free ComfyUI VRAM", true, None);
     let item_comfy_open = MenuItem::new("Open ComfyUI Web UI", true, None);
+    let item_smart_sorter = MenuItem::new("Open Model Studio (Local / Sorter / CivitAI)", true, None);
     let item_ai_tab = MenuItem::new("Open AI & CivitAI Tab", true, None);
     let _ = sub_ai.append_items(&[
         &item_comfy_status,
@@ -298,6 +299,7 @@ fn main() {
         &item_comfy_free,
         &PredefinedMenuItem::separator(),
         &item_comfy_open,
+        &item_smart_sorter,
         &item_ai_tab,
     ]);
 
@@ -384,6 +386,7 @@ fn main() {
     let id_comfy_stop = item_comfy_stop.id().clone();
     let id_comfy_free = item_comfy_free.id().clone();
     let id_comfy_open = item_comfy_open.id().clone();
+    let id_smart_sorter = item_smart_sorter.id().clone();
     let id_ai_tab = item_ai_tab.id().clone();
     let id_ctrl_disconnect = item_ctrl_disconnect.id().clone();
     let id_hz = item_hz.id().clone();
@@ -446,6 +449,8 @@ fn main() {
                 spawn_action("ai.comfy_free", json!({}));
             } else if ev.id == id_comfy_open {
                 let _ = hrpc_hal::open_url_in_browser("http://127.0.0.1:8188");
+            } else if ev.id == id_smart_sorter {
+                let _ = hrpc_hal::open_url_in_browser(&format!("{BASE_URL}/models"));
             } else if ev.id == id_ai_tab {
                 toggle_native_glass_ui(Some("ai"));
             } else if ev.id == id_ctrl_disconnect {

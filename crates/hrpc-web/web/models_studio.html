@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>HRPC Model Studio — Local, Smart Sorter &amp; CivitAI</title>
+<style>
+:root{
+  --bg0:#060913;--bg1:#0d1426;--glass:rgba(255,255,255,.065);--glass-hi:rgba(255,255,255,.11);
+  --border:rgba(255,255,255,.14);--txt:#eef2ff;--muted:rgba(218,228,255,.64);
+  --cyan:#38bdf8;--violet:#a78bfa;--emerald:#34d399;--amber:#fbbf24;--rose:#fb7185;
+  --r:18px;--card-w:225px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+  color:var(--txt);background:
+    radial-gradient(900px 600px at 12% -10%, rgba(56,189,248,.22), transparent 60%),
+    radial-gradient(800px 600px at 88% 8%, rgba(167,139,250,.20), transparent 58%),
+    radial-gradient(700px 500px at 50% 105%, rgba(52,211,153,.14), transparent 60%),
+    linear-gradient(160deg,var(--bg0),var(--bg1));
+  min-height:100vh;padding:14px;line-height:1.4;
+}
+.shell{max-width:1460px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.glass{
+  background:var(--glass);backdrop-filter:blur(22px) saturate(150%);-webkit-backdrop-filter:blur(22px) saturate(150%);
+  border:1px solid var(--border);border-radius:var(--r);
+  box-shadow:0 12px 36px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.14);
+}
+header{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
+  padding:12px 16px;position:sticky;top:10px;z-index:20;
+}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.3px}
+.logo{
+  width:34px;height:34px;border-radius:10px;
+  background:linear-gradient(135deg,#38bdf8,#8b5cf6);
+  display:grid;place-items:center;font-size:13px;font-weight:800;color:#fff;
+  box-shadow:0 4px 16px rgba(56,189,248,.35);
+}
+.sub{font-size:12.5px;color:var(--muted)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pill{
+  padding:5px 10px;border-radius:999px;background:rgba(255,255,255,.07);
+  border:1px solid rgba(255,255,255,.12);color:var(--txt);font-size:12px;white-space:nowrap;
+}
+.pill.ok{border-color:rgba(52,211,153,.45);color:#a7f3d0}
+.pill.warn{border-color:rgba(251,191,36,.45);color:#fde68a}
+.btn,a.btn{
+  display:inline-flex;align-items:center;gap:6px;text-decoration:none;
+  padding:7px 12px;border-radius:11px;border:1px solid rgba(255,255,255,.16);cursor:pointer;
+  background:rgba(255,255,255,.08);color:var(--txt);font-weight:600;font-size:12.5px;transition:.14s;
+}
+.btn:hover,a.btn:hover{background:rgba(255,255,255,.16)}
+.btn.primary{background:linear-gradient(135deg,rgba(56,189,248,.38),rgba(139,92,246,.36));border-color:rgba(125,211,252,.5)}
+.btn.good{background:rgba(52,211,153,.20);border-color:rgba(52,211,153,.45);color:#a7f3d0}
+.btn.danger{background:rgba(251,113,133,.18);border-color:rgba(251,113,133,.45);color:#fecdd3}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+input,select{
+  padding:7px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.16);
+  background:rgba(8,12,24,.75);color:var(--txt);font-size:13px;outline:none;
+}
+input[type=range]{padding:0;accent-color:var(--cyan);width:110px}
+nav{display:flex;flex-wrap:wrap;gap:6px;padding:6px;border-radius:16px}
+nav button{
+  flex:1 1 160px;padding:9px 14px;border:none;border-radius:12px;cursor:pointer;
+  background:transparent;color:var(--muted);font-weight:650;font-size:13.5px;transition:.16s;
+}
+nav button:hover{color:var(--txt);background:rgba(255,255,255,.06)}
+nav button.active{
+  color:#fff;background:linear-gradient(135deg,rgba(56,189,248,.30),rgba(167,139,250,.28));
+  border:1px solid rgba(255,255,255,.22);box-shadow:inset 0 1px 0 rgba(255,255,255,.22);
+}
+.view{display:none;flex-direction:column;gap:14px}
+.view.active{display:flex}
+.card{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.audit-list{display:flex;flex-direction:column;gap:8px}
+.audit-row{
+  display:grid;grid-template-columns:24px 1.2fr 1fr 1.3fr auto;gap:10px;align-items:center;
+  padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.1);
+}
+@media(max-width:900px){.audit-row{grid-template-columns:24px 1fr;gap:6px}}
+.audit-row input[type=text]{width:100%}
+.pbar{height:7px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;display:none}
+.pbar>div{height:100%;width:0;background:linear-gradient(90deg,#38bdf8,#34d399);transition:width .15s}
+.grid-models{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--card-w),1fr));gap:12px}
+.mcard{overflow:hidden;border-radius:14px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.11);display:flex;flex-direction:column}
+.mcard img{width:100%;height:200px;object-fit:cover;background:rgba(0,0,0,.35)}
+.no-prev{height:130px;display:grid;place-items:center;color:var(--muted);background:rgba(0,0,0,.22);font-size:12px}
+.mcard .mb{padding:10px;display:flex;flex-direction:column;gap:7px;font-size:12.5px;flex:1}
+.mcard .mt{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tags{display:flex;flex-wrap:wrap;gap:4px}
+.tag{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);color:var(--txt)}
+.tag.ok{border-color:rgba(52,211,153,.45);color:#a7f3d0;background:rgba(52,211,153,.14)}
+.dl-strip{padding:10px 14px;display:none;flex-direction:column;gap:6px}
+#toast{
+  position:fixed;bottom:16px;right:16px;padding:10px 14px;border-radius:12px;font-size:13px;
+  background:rgba(12,18,36,.94);border:1px solid rgba(56,189,248,.5);display:none;z-index:50;
+  box-shadow:0 10px 30px rgba(0,0,0,.45);
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="glass">
+    <div class="brand">
+      <div class="logo">MS</div>
+      <div>
+        <div>HRPC Model Studio</div>
+        <div class="sub" id="hdr-dir">Loading AI configuration…</div>
+      </div>
+    </div>
+    <div class="row">
+      <span class="pill ok" id="pill-target">Target: local</span>
+      <span class="pill" id="pill-comfy">ComfyUI: —</span>
+      <span class="pill" id="pill-dls">Downloads: 0</span>
+      <label class="row sub" style="gap:6px">Card Size
+        <input type="range" id="card-size" min="175" max="340" step="5" value="225" />
+      </label>
+      <button class="btn" id="btn-free-vram">Free VRAM</button>
+      <a class="btn" href="/#ai">← HRPC Dashboard</a>
+    </div>
+  </header>
+
+  <div class="glass dl-strip" id="dl-strip"></div>
+
+  <nav class="glass" id="nav">
+    <button class="active" data-view="local">Local Library</button>
+    <button data-view="sorter">Smart Sorter</button>
+    <button data-view="civitai">CivitAI Browser</button>
+  </nav>
+
+  <!-- VIEW 1: LOCAL LIBRARY -->
+  <section class="view active" id="view-local">
+    <div class="glass card">
+      <div class="row">
+        <input id="mdl-q" placeholder="Search local models…" style="flex:1;min-width:180px" />
+        <select id="mdl-cat">
+          <option value="All">All Categories</option>
+          <option value="Lora">Lora</option>
+          <option value="StableDiffusion">StableDiffusion</option>
+          <option value="VAE">VAE</option>
+          <option value="Embeddings">Embeddings</option>
+          <option value="ESRGAN">ESRGAN</option>
+        </select>
+        <select id="mdl-base">
+          <option value="All">All Architectures</option>
+          <option value="illustrious">Illustrious</option>
+          <option value="noobai">NoobAI</option>
+          <option value="pony">Pony</option>
+          <option value="flux">Flux</option>
+          <option value="sdxl">SDXL</option>
+          <option value="sd15">SD 1.5</option>
+          <option value="wan">Wan</option>
+          <option value="anima">Anima</option>
+        </select>
+        <select id="mdl-sort">
+          <option value="newest">Newest</option>
+          <option value="name">Name</option>
+          <option value="size">Size</option>
+        </select>
+        <button class="btn primary" id="btn-search">Search</button>
+      </div>
+      <div class="sub" id="lib-summary"></div>
+    </div>
+    <div class="grid-models" id="models-grid"></div>
+  </section>
+
+  <!-- VIEW 2: SMART SORTER -->
+  <section class="view" id="view-sorter">
+    <div class="glass card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <div style="font-weight:700;font-size:15px">Smart Sorter Refile Plan</div>
+          <div class="sub" id="audit-summary">Click "Run Smart Audit" to scan unorganized models.</div>
+        </div>
+        <div class="row">
+          <input id="audit-q" placeholder="Filter proposed moves…" style="min-width:190px" />
+          <select id="audit-cat">
+            <option value="All">All Categories</option>
+            <option value="Lora">Lora</option>
+            <option value="StableDiffusion">StableDiffusion</option>
+          </select>
+          <button class="btn primary" id="btn-audit">Run Smart Audit</button>
+          <button class="btn" id="btn-sel-all">Select All</button>
+          <button class="btn" id="btn-sel-none">Deselect All</button>
+          <button class="btn good" id="btn-apply-sel" disabled>Apply Selected (0)</button>
+        </div>
+      </div>
+      <div class="pbar" id="apply-bar"><div id="apply-fill"></div></div>
+      <div class="audit-list" id="audit-list"></div>
+    </div>
+  </section>
+
+  <!-- VIEW 3: CIVITAI BROWSER -->
+  <section class="view" id="view-civitai">
+    <div class="glass card">
+      <div class="row">
+        <input id="civ-q" placeholder="Search CivitAI or paste civitai.com / .red / .green URL or ID…" style="flex:1;min-width:220px" />
+        <select id="civ-type">
+          <option value="All">All Types</option>
+          <option value="LORA">LORA</option>
+          <option value="Checkpoint">Checkpoint</option>
+          <option value="TextualInversion">Embedding</option>
+          <option value="VAE">VAE</option>
+        </select>
+        <select id="civ-base">
+          <option value="All">All Base Models</option>
+          <option value="Illustrious">Illustrious</option>
+          <option value="NoobAI">NoobAI</option>
+          <option value="Pony">Pony</option>
+          <option value="Flux.1 D">Flux.1 D</option>
+          <option value="SDXL 1.0">SDXL 1.0</option>
+          <option value="SD 1.5">SD 1.5</option>
+        </select>
+        <select id="civ-sort">
+          <option value="Highest Rated">Highest Rated</option>
+          <option value="Most Downloaded">Most Downloaded</option>
+          <option value="Newest">Newest</option>
+        </select>
+        <select id="civ-period">
+          <option value="AllTime">All Time</option>
+          <option value="Month">Month</option>
+          <option value="Week">Week</option>
+        </select>
+        <label class="row sub" style="gap:5px"><input type="checkbox" id="civ-nsfw" /> NSFW</label>
+        <button class="btn primary" id="btn-civ-go">Search / Resolve</button>
+      </div>
+      <div class="row" style="justify-content:space-between">
+        <div class="sub" id="civ-summary">Search CivitAI or paste a direct model URL / ID above.</div>
+        <div class="row">
+          <button class="btn" id="btn-civ-prev">← Prev</button>
+          <span class="sub" id="civ-page-lbl">Page 1</span>
+          <button class="btn" id="btn-civ-next">Next →</button>
+        </div>
+      </div>
+    </div>
+    <div class="grid-models" id="civ-grid"></div>
+  </section>
+</div>
+
+<datalist id="folder-list"></datalist>
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const TARGET = params.get('target') || 'local';
+$('pill-target').textContent = `Target: ${TARGET}`;
+
+let auditMoves = [];
+let auditRan = false;
+let civPage = 1;
+let lastActiveDownloads = 0;
+
+const savedWidth = localStorage.getItem('hrpc_model_card_w');
+if(savedWidth){
+  $('card-size').value = savedWidth;
+  document.documentElement.style.setProperty('--card-w', savedWidth + 'px');
+}
+$('card-size').oninput = e => {
+  const v = e.target.value;
+  document.documentElement.style.setProperty('--card-w', v + 'px');
+  localStorage.setItem('hrpc_model_card_w', v);
+};
+
+function toast(msg){
+  const el = $('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(window._t);
+  window._t = setTimeout(()=>{ el.style.display = 'none'; }, 3400);
+}
+
+async function rpc(method, p = {}){
+  const r = await fetch('/hrpc/v1/call', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: TARGET, method, params: p })
+  });
+  const j = await r.json();
+  if(!j.ok) throw new Error(j.error || 'RPC error');
+  return j.result;
+}
+
+function esc(s){
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function loadMeta(){
+  try{
+    const st = await rpc('ai.status');
+    $('hdr-dir').textContent = `Models: ${st.models_dir || 'Unconfigured'}`;
+    const cp = $('pill-comfy');
+    cp.textContent = st.comfy_running ? 'ComfyUI: Online' : 'ComfyUI: Stopped';
+    cp.className = 'pill ' + (st.comfy_running ? 'ok' : '');
+    const f = await rpc('ai.models_folders');
+    const folders = f.folders || [];
+    $('folder-list').innerHTML = folders.map(x => `<option value="${esc(x)}"></option>`).join('');
+  }catch(e){
+    $('hdr-dir').textContent = 'AI status unavailable: ' + e.message;
+  }
+}
+
+async function pollDownloads(){
+  try{
+    const r = await rpc('ai.downloads');
+    const dls = r.downloads || [];
+    const active = dls.filter(j => j.status === 'downloading' || j.status === 'starting');
+    const pill = $('pill-dls');
+    pill.textContent = `Downloads: ${active.length}`;
+    pill.className = 'pill ' + (active.length ? 'warn' : '');
+
+    const strip = $('dl-strip');
+    if(active.length){
+      strip.style.display = 'flex';
+      strip.innerHTML = active.map(j => {
+        const mb = (j.bytes_downloaded / 1048576).toFixed(1);
+        const tot = j.total_bytes ? (j.total_bytes / 1048576).toFixed(1) + ' MB' : '?';
+        const pct = j.total_bytes ? Math.round((j.bytes_downloaded / j.total_bytes) * 100) : 0;
+        return `<div class="sub">${esc(j.filename)} • ${esc(j.dest_folder)} • ${mb}/${tot} (${pct}%)</div>`;
+      }).join('');
+    }else{
+      strip.style.display = 'none';
+    }
+    if(lastActiveDownloads > 0 && active.length === 0){
+      loadMeta();
+      if($('view-local').classList.contains('active')) loadModels();
+    }
+    lastActiveDownloads = active.length;
+  }catch{}
+}
+
+async function loadModels(){
+  const grid = $('models-grid');
+  $('lib-summary').textContent = 'Loading local models…';
+  try{
+    const r = await rpc('ai.models_list', {
+      q: $('mdl-q').value.trim(),
+      category: $('mdl-cat').value,
+      base_model: $('mdl-base').value,
+      sort: $('mdl-sort').value,
+      desc: true,
+      limit: 120
+    });
+    const items = r.items || [];
+    $('lib-summary').textContent = `Showing ${items.length} model(s).`;
+    grid.innerHTML = '';
+    if(items.length === 0){
+      grid.innerHTML = '<div class="sub">No matching local models found.</div>';
+      return;
+    }
+
+    for(const it of items){
+      const card = document.createElement('div');
+      card.className = 'mcard';
+
+      if(it.preview_url){
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.src = it.preview_url;
+        img.alt = '';
+        card.appendChild(img);
+      }else{
+        const np = document.createElement('div');
+        np.className = 'no-prev';
+        np.textContent = 'No Preview';
+        card.appendChild(np);
+      }
+
+      const body = document.createElement('div');
+      body.className = 'mb';
+
+      const title = document.createElement('div');
+      title.className = 'mt';
+      title.title = it.display_name;
+      title.textContent = it.display_name;
+
+      const tags = document.createElement('div');
+      tags.className = 'tags';
+      tags.innerHTML = `<span class="tag">${esc(it.category)}</span><span class="tag">${esc(it.arch)}</span><span class="tag">${(it.size_bytes / 1048576).toFixed(0)} MB</span>`;
+
+      const rel = document.createElement('div');
+      rel.className = 'sub';
+      rel.style.wordBreak = 'break-all';
+      rel.textContent = it.rel_path;
+
+      const moveRow = document.createElement('div');
+      moveRow.className = 'row';
+      moveRow.style.marginTop = 'auto';
+
+      const dest = document.createElement('input');
+      dest.type = 'text';
+      dest.value = it.rel_path.includes('/') ? it.rel_path.slice(0, it.rel_path.lastIndexOf('/')) : it.category;
+      dest.setAttribute('list', 'folder-list');
+      dest.style.flex = '1';
+      dest.style.minWidth = '100px';
+
+      const mvBtn = document.createElement('button');
+      mvBtn.className = 'btn';
+      mvBtn.textContent = 'Move';
+      mvBtn.onclick = async () => {
+        try{
+          await rpc('ai.models_move', { rel_path: it.rel_path, dest_folder: dest.value.trim() });
+          toast('Moved ' + it.display_name);
+          loadModels();
+        }catch(e){ toast('Move failed: ' + e.message); }
+      };
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'btn danger';
+      delBtn.textContent = 'Delete';
+      delBtn.onclick = async () => {
+        if(!confirm(`Delete "${it.display_name}" and its sidecars?`)) return;
+        try{
+          await rpc('ai.models_delete', { rel_path: it.rel_path });
+          toast('Deleted ' + it.display_name);
+          loadModels();
+        }catch(e){ toast('Delete failed: ' + e.message); }
+      };
+
+      moveRow.append(dest, mvBtn, delBtn);
+      body.append(title, tags, rel, moveRow);
+      card.appendChild(body);
+      grid.appendChild(card);
+    }
+  }catch(e){
+    $('lib-summary').textContent = 'Error: ' + e.message;
+  }
+}
+
+function updateApplyBtn(){
+  const checked = document.querySelectorAll('.audit-chk:checked').length;
+  const btn = $('btn-apply-sel');
+  btn.textContent = `Apply Selected (${checked})`;
+  btn.disabled = checked === 0;
+}
+
+function renderAudit(){
+  const q = $('audit-q').value.trim().toLowerCase();
+  const cat = $('audit-cat').value;
+  const list = $('audit-list');
+  const filtered = auditMoves.map((m, idx) => ({ m, idx })).filter(({ m }) => {
+    if(cat !== 'All' && !m.rel_path.toLowerCase().startsWith(cat.toLowerCase() + '/')) return false;
+    if(q && !`${m.display_name} ${m.rel_path} ${m.dest_folder} ${m.reason}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  if(auditMoves.length === 0){
+    $('audit-summary').textContent = 'All models are already cleanly sorted.';
+    list.innerHTML = '';
+    updateApplyBtn();
+    return;
+  }
+
+  $('audit-summary').textContent = `${auditMoves.length} model(s) proposed to refile (${filtered.length} shown). Review destinations below before applying.`;
+  list.innerHTML = '';
+
+  for(const { m, idx } of filtered){
+    const row = document.createElement('div');
+    row.className = 'audit-row';
+
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.className = 'audit-chk';
+    chk.checked = true;
+    chk.dataset.idx = String(idx);
+    chk.onchange = updateApplyBtn;
+
+    const info = document.createElement('div');
+    info.innerHTML = `<div style="font-weight:650">${esc(m.display_name)}</div><div class="sub">${esc(m.rel_path)}</div>`;
+
+    const reason = document.createElement('div');
+    reason.className = 'sub';
+    reason.textContent = `${m.current_folder} • ${m.reason}`;
+
+    const dest = document.createElement('input');
+    dest.type = 'text';
+    dest.value = m.dest_folder;
+    dest.setAttribute('list', 'folder-list');
+    dest.oninput = () => { auditMoves[idx].dest_folder = dest.value; };
+
+    const moveBtn = document.createElement('button');
+    moveBtn.className = 'btn primary';
+    moveBtn.textContent = 'Move';
+    moveBtn.onclick = async () => {
+      moveBtn.disabled = true;
+      try{
+        await rpc('ai.models_move', { rel_path: m.rel_path, dest_folder: dest.value.trim() });
+        toast('Moved ' + m.display_name);
+        await runAudit();
+      }catch(e){
+        toast('Move failed: ' + e.message);
+        moveBtn.disabled = false;
+      }
+    };
+
+    row.append(chk, info, reason, dest, moveBtn);
+    list.appendChild(row);
+  }
+  updateApplyBtn();
+}
+
+async function runAudit(){
+  auditRan = true;
+  $('btn-audit').disabled = true;
+  $('audit-summary').textContent = 'Scanning model library…';
+  try{
+    const r = await rpc('ai.models_smart_audit');
+    auditMoves = r.moves || [];
+    renderAudit();
+  }catch(e){
+    $('audit-summary').textContent = 'Audit failed: ' + e.message;
+  }finally{
+    $('btn-audit').disabled = false;
+  }
+}
+
+async function applySelected(){
+  const indices = Array.from(document.querySelectorAll('.audit-chk:checked')).map(el => Number(el.dataset.idx));
+  if(indices.length === 0) return;
+
+  const bar = $('apply-bar');
+  const fill = $('apply-fill');
+  bar.style.display = 'block';
+  fill.style.width = '0%';
+  $('btn-apply-sel').disabled = true;
+
+  let ok = 0;
+  let errs = 0;
+  for(let i = 0; i < indices.length; i++){
+    const m = auditMoves[indices[i]];
+    try{
+      await rpc('ai.models_move', { rel_path: m.rel_path, dest_folder: m.dest_folder.trim() });
+      ok++;
+    }catch{
+      errs++;
+    }
+    fill.style.width = Math.round(((i + 1) / indices.length) * 100) + '%';
+  }
+  toast(errs ? `Moved ${ok} (${errs} failed)` : `Moved ${ok} model(s) cleanly`);
+  await loadMeta();
+  await runAudit();
+  setTimeout(()=>{ bar.style.display = 'none'; }, 1000);
+}
+
+function defaultDestForType(mtype, base){
+  const root = mtype === 'Checkpoint' ? 'StableDiffusion'
+    : mtype === 'VAE' ? 'VAE'
+    : mtype === 'TextualInversion' ? 'Embeddings'
+    : 'Lora';
+  const b = (base || '').toLowerCase();
+  const arch = b.includes('illustrious') ? 'Illustrious'
+    : b.includes('noob') ? 'NoobAI'
+    : b.includes('pony') ? 'Pony'
+    : b.includes('flux') ? 'Flux'
+    : b.includes('sdxl') ? 'SDXL'
+    : b.includes('sd 1') ? 'SD 1.5'
+    : '';
+  return arch && (root === 'Lora' || root === 'StableDiffusion') ? `${root}/${arch}` : root;
+}
+
+async function searchCivitai(){
+  const q = $('civ-q').value.trim();
+  const grid = $('civ-grid');
+  $('civ-summary').textContent = 'Searching CivitAI…';
+  $('civ-page-lbl').textContent = `Page ${civPage}`;
+  try{
+    let items = [];
+    if(q.includes('civitai.') || /^\d+$/.test(q)){
+      const r = await rpc('ai.civitai_resolve', { input: q });
+      if(r.model) items = [r.model];
+    }else{
+      const r = await rpc('ai.civitai_search', {
+        q,
+        model_type: $('civ-type').value,
+        base_model: $('civ-base').value,
+        sort: $('civ-sort').value,
+        period: $('civ-period').value,
+        nsfw: $('civ-nsfw').checked,
+        page: civPage,
+        limit: 16
+      });
+      items = r.items || [];
+    }
+    $('civ-summary').textContent = `Showing ${items.length} CivitAI result(s).`;
+    grid.innerHTML = '';
+    if(items.length === 0){
+      grid.innerHTML = '<div class="sub">No matching CivitAI models found.</div>';
+      return;
+    }
+
+    for(const it of items){
+      const card = document.createElement('div');
+      card.className = 'mcard';
+
+      if(it.thumb_url){
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.src = it.thumb_url;
+        img.alt = '';
+        card.appendChild(img);
+      }else{
+        const np = document.createElement('div');
+        np.className = 'no-prev';
+        np.textContent = 'No Preview';
+        card.appendChild(np);
+      }
+
+      const body = document.createElement('div');
+      body.className = 'mb';
+
+      const title = document.createElement('div');
+      title.className = 'mt';
+      title.title = it.name;
+      title.textContent = it.name;
+
+      const tags = document.createElement('div');
+      tags.className = 'tags';
+      tags.innerHTML = `<span class="tag">${esc(it.model_type)}</span><span class="tag">★ ${(it.rating || 0).toFixed(1)}</span><span class="tag">${(it.downloads || 0).toLocaleString()} DL</span>${it.installed ? '<span class="tag ok">Installed</span>' : ''}`;
+
+      const versions = it.versions || [];
+      const verSel = document.createElement('select');
+      for(let i = 0; i < versions.length; i++){
+        const v = versions[i];
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = `${v.name} (${v.base_model || '—'})${v.installed ? ' ✓' : ''}`;
+        verSel.appendChild(opt);
+      }
+
+      const dest = document.createElement('input');
+      dest.type = 'text';
+      dest.setAttribute('list', 'folder-list');
+      dest.value = defaultDestForType(it.model_type, versions[0]?.base_model);
+      verSel.onchange = () => {
+        const v = versions[Number(verSel.value)];
+        dest.value = defaultDestForType(it.model_type, v?.base_model);
+      };
+
+      const dlBtn = document.createElement('button');
+      dlBtn.className = 'btn primary';
+      dlBtn.style.marginTop = 'auto';
+      const syncBtnLabel = () => {
+        const v = versions[Number(verSel.value)] || versions[0];
+        const f = v?.files?.[0];
+        dlBtn.disabled = !f;
+        dlBtn.textContent = f ? `Download (${(f.size_kb / 1024).toFixed(0)} MB)` : 'No File';
+      };
+      syncBtnLabel();
+      verSel.addEventListener('change', syncBtnLabel);
+
+      dlBtn.onclick = async () => {
+        const v = versions[Number(verSel.value)] || versions[0];
+        const f = v?.files?.[0];
+        if(!f) return;
+        dlBtn.disabled = true;
+        try{
+          await rpc('ai.civitai_download', {
+            download_url: f.download_url,
+            filename: f.name,
+            dest_folder: dest.value.trim() || 'Lora',
+            model_id: it.id,
+            version_id: v.id,
+            model_name: it.name,
+            base_model: v.base_model,
+            preview_url: v.preview_url,
+            tags: (it.tags || []).slice(0, 8),
+            nsfw: !!it.nsfw
+          });
+          toast('Download started: ' + f.name);
+          pollDownloads();
+        }catch(e){
+          toast('Download error: ' + e.message);
+        }finally{
+          dlBtn.disabled = false;
+        }
+      };
+
+      body.append(title, tags);
+      if(versions.length) body.append(verSel, dest, dlBtn);
+      card.appendChild(body);
+      grid.appendChild(card);
+    }
+  }catch(e){
+    $('civ-summary').textContent = 'CivitAI error: ' + e.message;
+  }
+}
+
+function switchView(view){
+  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
+  if(location.hash !== '#' + view) history.replaceState(null, '', '#' + view);
+  if(view === 'local' && $('models-grid').children.length === 0) loadModels();
+  if(view === 'sorter' && !auditRan) runAudit();
+  if(view === 'civitai' && $('civ-grid').children.length === 0) searchCivitai();
+}
+
+document.querySelectorAll('#nav button').forEach(btn => {
+  btn.onclick = () => switchView(btn.dataset.view);
+});
+
+$('btn-free-vram').onclick = async () => {
+  try{ const r = await rpc('ai.comfy_free'); toast(r.message || 'VRAM freed'); }catch(e){ toast(e.message); }
+};
+$('btn-search').onclick = loadModels;
+$('mdl-q').onkeydown = e => { if(e.key === 'Enter') loadModels(); };
+$('btn-audit').onclick = runAudit;
+$('audit-q').oninput = renderAudit;
+$('audit-cat').onchange = renderAudit;
+$('btn-sel-all').onclick = () => { document.querySelectorAll('.audit-chk').forEach(c => c.checked = true); updateApplyBtn(); };
+$('btn-sel-none').onclick = () => { document.querySelectorAll('.audit-chk').forEach(c => c.checked = false); updateApplyBtn(); };
+$('btn-apply-sel').onclick = applySelected;
+$('btn-civ-go').onclick = () => { civPage = 1; searchCivitai(); };
+$('civ-q').onkeydown = e => { if(e.key === 'Enter'){ civPage = 1; searchCivitai(); } };
+$('btn-civ-prev').onclick = () => { if(civPage > 1){ civPage--; searchCivitai(); } };
+$('btn-civ-next').onclick = () => { civPage++; searchCivitai(); };
+
+loadMeta();
+pollDownloads();
+setInterval(pollDownloads, 2500);
+const initial = ['local','sorter','civitai'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'local';
+switchView(initial);
+</script>
+</body>
+</html>

@@ -309,29 +309,14 @@ pre.log{
     </div>
 
     <div class="glass card">
-      <h3>Local Models & Smart Sorter</h3>
+      <h3>Unified Model Studio</h3>
+      <div class="sub">Browse local models, review &amp; apply Smart Sorter moves, and search/download from CivitAI in one unified workspace.</div>
       <div class="row">
-        <input id="mdl-q" placeholder="Search local models…" style="flex:1;min-width:160px" />
-        <select id="mdl-cat"><option value="All">All Categories</option><option value="Lora">Lora</option><option value="StableDiffusion">StableDiffusion</option><option value="VAE">VAE</option><option value="Embeddings">Embeddings</option><option value="ESRGAN">ESRGAN</option></select>
-        <select id="mdl-sort"><option value="newest">Newest</option><option value="name">Name</option><option value="size">Size</option></select>
-        <button class="btn primary" onclick="loadModels()">Search</button>
-        <button class="btn" onclick="smartAudit()">Smart Sort Preview</button>
-      </div>
-      <div id="smart-out" class="sub"></div>
-      <div class="grid-models" id="models-grid"></div>
-    </div>
-
-    <div class="glass card">
-      <h3>CivitAI Browser & Downloader</h3>
-      <div class="row">
-        <input id="civ-q" placeholder="Search term or paste civitai.com / .red / .green URL…" style="flex:1;min-width:200px" />
-        <select id="civ-type"><option value="All">All Types</option><option value="LORA">LORA</option><option value="Checkpoint">Checkpoint</option><option value="TextualInversion">Embedding</option><option value="VAE">VAE</option></select>
-        <select id="civ-sort"><option value="Highest Rated">Highest Rated</option><option value="Most Downloaded">Most Downloaded</option><option value="Newest">Newest</option></select>
-        <label class="row" style="flex-direction:row"><input type="checkbox" id="civ-nsfw" /> NSFW</label>
-        <button class="btn primary" onclick="searchCivitai()">Search / Resolve</button>
+        <a class="btn primary" href="/models#local" target="_blank">Open Model Studio ↗</a>
+        <a class="btn" href="/models#sorter" target="_blank">Smart Sorter ↗</a>
+        <a class="btn" href="/models#civitai" target="_blank">CivitAI Browser ↗</a>
       </div>
       <div id="dl-list" class="sub"></div>
-      <div class="grid-models" id="civ-grid"></div>
     </div>
   </section>
 
