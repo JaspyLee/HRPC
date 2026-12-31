@@ -1375,28 +1375,35 @@ function renderMvVersionControls(card){
   const versions = card?.versions || [];
 
   if(versions.length){
+    const matchIdx = mvState.versionId ? versions.findIndex(v => Number(v.id) === Number(mvState.versionId)) : -1;
+    const initIdx = matchIdx >= 0 ? matchIdx : 0;
     const verOpts = versions.map((v, i) => `<option value="${i}">${esc(v.name)} (${esc(v.base_model || '—')})${v.installed ? ' ✓' : ''}</option>`).join('');
     box.innerHTML = `<div class="mv-ctrl-row">
       <select id="mv-ver-sel" class="mv-ctrl-grow">${verOpts}</select>
-      <input id="mv-dl-dest" list="folder-list" value="${esc(defaultDestForType(mtype, versions[0]?.base_model))}" placeholder="Destination folder" class="mv-ctrl-grow" />
+      <input id="mv-dl-dest" list="folder-list" value="${esc(defaultDestForType(mtype, versions[initIdx]?.base_model))}" placeholder="Destination folder" class="mv-ctrl-grow" />
       <button class="btn primary" id="mv-dl-btn" type="button">Download</button>
     </div>`;
+    $('mv-ver-sel').value = String(initIdx);
     const syncVer = () => {
       const idx = Number($('mv-ver-sel').value) || 0;
       mvState.selectedVerIdx = idx;
       const v = versions[idx] || versions[0];
+      if(v?.id) mvState.versionId = v.id;
       const f = v?.files?.[0];
       if($('mv-dl-dest')) $('mv-dl-dest').value = defaultDestForType(mtype, v?.base_model);
       if($('mv-dl-btn')){
         $('mv-dl-btn').disabled = !f;
         $('mv-dl-btn').textContent = f ? `Download (${(f.size_kb / 1024).toFixed(0)} MB)` : 'No File';
       }
+      if($('mv-civ-link') && mvState.modelId){
+        $('mv-civ-link').href = `https://civitai.com/models/${mvState.modelId}${v?.id ? '?modelVersionId=' + v.id : ''}`;
+      }
       if(v?.trained_words?.length && $('mv-trained-words')){
         $('mv-trained-words').innerHTML = v.trained_words.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('');
       }
     };
     syncVer();
-    $('mv-ver-sel').onchange = () => { syncVer(); renderMvImagesGrid(); };
+    $('mv-ver-sel').onchange = () => { syncVer(); renderMvHeader(card); renderMvImagesGrid(); };
     $('mv-dl-btn').onclick = async () => {
       const v = versions[Number($('mv-ver-sel').value)] || versions[0];
       const f = v?.files?.[0];
@@ -1447,15 +1454,44 @@ function renderMvVersionControls(card){
   }
 }
 
-async function openModelViewer({ localItem = null, civitaiCard = null, modelId = null, modelTag = null }){
+function renderMvHeader(card){
+  const localItem = mvState.localItem;
+  const resolvedId = mvState.modelId;
+  const versions = card?.versions || [];
+  const activeVer = versions[mvState.selectedVerIdx] || versions[0] || null;
+  const title = card?.name || localItem?.display_name || mvState.modelTag || (resolvedId ? `CivitAI #${resolvedId}` : 'Model');
+  const mtype = card?.model_type || localItem?.category || '';
+  const base = activeVer?.base_model || localItem?.base_model || localItem?.arch || '';
+  const creator = card?.creator || '';
+  const activeVerId = activeVer?.id || mvState.versionId || null;
+  if($('mv-title')) $('mv-title').textContent = title;
+  if($('mv-sub')) $('mv-sub').textContent = [localItem?.rel_path, creator ? 'by ' + creator : ''].filter(Boolean).join(' • ');
+  if($('mv-civ-link') && resolvedId){
+    $('mv-civ-link').href = `https://civitai.com/models/${resolvedId}${activeVerId ? '?modelVersionId=' + activeVerId : ''}`;
+  }
+  if($('mv-tags-row')){
+    $('mv-tags-row').innerHTML = `
+      ${mtype ? `<span class="tag">${esc(mtype)}</span>` : ''}
+      ${base ? `<span class="tag cyan">${esc(base)}</span>` : ''}
+      ${localItem ? `<span class="tag">${(localItem.size_bytes / 1048576).toFixed(1)} MB</span>` : ''}
+      ${card?.downloads ? `<span class="tag">${Number(card.downloads).toLocaleString()} DL</span>` : ''}
+      ${card?.thumbs_up ? `<span class="tag">👍 ${Number(card.thumbs_up).toLocaleString()}</span>` : ''}
+      ${resolvedId ? `<span class="tag cyan">CivitAI #${resolvedId}</span>` : ''}
+      <span id="mv-upd-tags" class="tags">${localItem?.update_info ? updateBadgeHtml(localItem.update_info) : ''}</span>`;
+  }
+}
+
+async function openModelViewer({ localItem = null, civitaiCard = null, modelId = null, versionId = null, modelTag = null }){
   const resolvedId = localItem?.model_id || civitaiCard?.id || modelId || null;
   if(!localItem && resolvedId){
     const match = localModelsCache.find(m => m.model_id === resolvedId);
     if(match) localItem = match;
   }
+  const initVerId = versionId || localItem?.version_id || civitaiCard?.versions?.[0]?.id || null;
   mvState = {
     modelId: resolvedId,
-    versionId: localItem?.version_id || civitaiCard?.versions?.[0]?.id || null,
+    versionId: initVerId,
+    modelTag: modelTag || '',
     selectedVerIdx: 0,
     localItem,
     card: civitaiCard,
@@ -1474,11 +1510,11 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
     commNsfw: $('civ-nsfw')?.checked ? 'true' : 'false',
   };
 
-  const title = civitaiCard?.name || localItem?.display_name || (resolvedId ? `CivitAI #${resolvedId}` : 'Model');
+  const title = civitaiCard?.name || localItem?.display_name || modelTag || (resolvedId ? `CivitAI #${resolvedId}` : 'Model');
   const mtype = civitaiCard?.model_type || localItem?.category || '';
   const base = civitaiCard?.versions?.[0]?.base_model || localItem?.base_model || localItem?.arch || '';
   const creator = civitaiCard?.creator || '';
-  const civUrl = resolvedId ? `https://civitai.com/models/${resolvedId}` : '';
+  const civUrl = resolvedId ? `https://civitai.com/models/${resolvedId}${initVerId ? '?modelVersionId=' + initVerId : ''}` : '';
   const modPill = (localItem && resolvedId)
     ? `<span class="tag ok">Installed · CivitAI</span>`
     : localItem
@@ -1503,7 +1539,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
       <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">
         <div style="min-width:0;flex:1">
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
-            <span style="font-size:18px;font-weight:750;word-break:break-word">${esc(title)}</span>
+            <span id="mv-title" style="font-size:18px;font-weight:750;word-break:break-word">${esc(title)}</span>
             ${modPill}
           </div>
           <div class="sub" id="mv-sub">${esc(subText)}</div>
@@ -1519,7 +1555,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
         <span id="mv-upd-tags" class="tags">${localItem?.update_info ? updateBadgeHtml(localItem.update_info) : ''}</span>
       </div>
       <div class="row">
-        ${civUrl ? `<a class="btn" target="_blank" rel="noopener" href="${civUrl}">Open on CivitAI ↗</a>` : ''}
+        ${civUrl ? `<a class="btn" id="mv-civ-link" target="_blank" rel="noopener" href="${civUrl}">Open on CivitAI ↗</a>` : ''}
         ${filterTag ? `<button class="btn" id="mv-btn-filter-imgs" type="button">Filter Outputs Gallery</button>` : ''}
       </div>
       <div class="sub" id="mv-status"></div>
@@ -1634,6 +1670,8 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
 
   $('mdl-modal').classList.add('open');
   document.body.style.overflow = 'hidden';
+  const mvScroll = root.querySelector('.mv-scroll');
+  if(mvScroll) mvScroll.scrollTop = 0;
   renderMvDesc();
   renderMvUpdateBanner(localItem);
   renderMvVersionControls(civitaiCard);
@@ -1779,30 +1817,50 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
     }).catch(() => {});
   }
 
-  // Enrich local model with live CivitAI description, trained words & version download controls
-  if(!civitaiCard && resolvedId){
+  // Enrich local/linked model with live CivitAI header, description, trained words & version download controls
+  const fetchCivitaiCard = () => {
+    const box = $('mv-ver-controls');
+    if(box && mvState.modelId === resolvedId && !mvState.card){
+      box.innerHTML = `<div class="sub">Loading CivitAI versions…</div>`;
+    }
     rpc('ai.civitai_by_id', { model_id: resolvedId }).then(r => {
-      if(r?.model && mvState.modelId === resolvedId){
-        mvState.card = r.model;
-        const d = r.model.description || r.model.versions?.[0]?.description || '';
-        if(d){
-          mvState.descOrigHtml = sanitizeHtml(d);
-          mvState.descOrigText = htmlToPlainText(d);
-          renderMvDesc();
+      if(mvState.modelId !== resolvedId) return;
+      if(!r?.model){
+        if(box){
+          box.innerHTML = `<div class="mv-ctrl-row"><span class="sub">CivitAI returned no listing for #${resolvedId}.</span><button class="btn" id="mv-ver-retry" type="button">Retry</button></div>`;
+          if($('mv-ver-retry')) $('mv-ver-retry').onclick = fetchCivitaiCard;
         }
-        const tw = r.model.versions?.[0]?.trained_words || [];
-        if(tw.length && $('mv-trained-words')){
-          $('mv-trained-words').innerHTML = tw.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('');
-        }
-        renderMvVersionControls(r.model);
-        renderMvImagesGrid();
+        return;
       }
-    }).catch(() => {
-      const box = $('mv-ver-controls');
+      mvState.card = r.model;
+      const versions = r.model.versions || [];
+      if(versions.length){
+        const idx = mvState.versionId ? versions.findIndex(v => Number(v.id) === Number(mvState.versionId)) : -1;
+        mvState.selectedVerIdx = idx >= 0 ? idx : 0;
+        if(versions[mvState.selectedVerIdx]?.id) mvState.versionId = versions[mvState.selectedVerIdx].id;
+      }
+      renderMvHeader(r.model);
+      const d = r.model.description || versions[mvState.selectedVerIdx]?.description || '';
+      if(htmlToPlainText(d)){
+        mvState.descOrigHtml = sanitizeHtml(d);
+        mvState.descOrigText = htmlToPlainText(d);
+        renderMvDesc();
+      }
+      const tw = versions[mvState.selectedVerIdx]?.trained_words || [];
+      if(tw.length && $('mv-trained-words')){
+        $('mv-trained-words').innerHTML = tw.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('');
+      }
+      renderMvVersionControls(r.model);
+      renderMvImagesGrid();
+    }).catch(e => {
       if(box && mvState.modelId === resolvedId && !mvState.card){
-        box.innerHTML = `<div class="sub">Could not load CivitAI versions right now.</div>`;
+        box.innerHTML = `<div class="mv-ctrl-row"><span class="sub">Could not load CivitAI listing (${esc(e?.message || 'error')}).</span><button class="btn" id="mv-ver-retry" type="button">Retry</button></div>`;
+        if($('mv-ver-retry')) $('mv-ver-retry').onclick = fetchCivitaiCard;
       }
     });
+  };
+  if(!civitaiCard && resolvedId){
+    fetchCivitaiCard();
   }
 
   if(resolvedId){
@@ -1850,7 +1908,7 @@ async function inspectUsedModel(tag){
   }
   closeImageViewer();
   if(tag.model_id){
-    openModelViewer({ modelId: tag.model_id, modelTag: tag.display_name });
+    openModelViewer({ modelId: tag.model_id, versionId: tag.version_id || null, modelTag: tag.display_name });
   }else{
     switchView('civitai');
     $('civ-q').value = tag.display_name;
@@ -2140,6 +2198,7 @@ function renderIvMeta(sl, detail = null){
         pill.textContent = `${r.model_type || 'Model'}: ${r.model_name}${ver}${w}${r.found_locally ? ' • Local' : ' • CivitAI'}`;
         pill.onclick = () => inspectUsedModel({
           model_id: r.model_id || null,
+          version_id: r.version_id || null,
           display_name: r.model_name,
           raw_name: r.model_name,
           found_locally: Boolean(r.found_locally),
