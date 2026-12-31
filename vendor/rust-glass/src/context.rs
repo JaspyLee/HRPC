@@ -328,6 +328,7 @@ pub struct Context {
     pub(crate) hovered: Option<Id>,
     scroll_target: [Option<Id>; 2],
     pub(crate) active: Option<Id>,
+    pub(crate) active_sense: Option<Sense>,
     pub(crate) focus: Option<Id>,
     focus_by_key: bool,
     focus_list: Vec<Id>,
@@ -419,6 +420,7 @@ impl Context {
             hovered: None,
             scroll_target: [None; 2],
             active: None,
+            active_sense: None,
             focus: None,
             focus_by_key: false,
             focus_list: Vec::new(),
@@ -516,6 +518,7 @@ impl Context {
                 if self.input.pressed {
                     if h.sense != Sense::Hover {
                         self.active = Some(h.id);
+                        self.active_sense = Some(h.sense);
                     }
                     // Raise the clicked window.
                     self.z_top += 1;
@@ -533,6 +536,7 @@ impl Context {
         if self.drag.is_some() && self.input.take_key(Key::Escape) {
             self.drag = None;
             self.active = None;
+            self.active_sense = None;
         }
         if self.input.take_key(Key::Tab) {
             self.move_focus(if self.input.modifiers.shift { -1 } else { 1 });
@@ -564,6 +568,7 @@ impl Context {
         crate::widgets::toast::show_toasts(self);
         if self.input.released || !self.input.down {
             self.active = None;
+            self.active_sense = None;
             if self.drag.take().is_some() {
                 self.repaint = true;
             }
@@ -1008,7 +1013,12 @@ impl Context {
     /// Cancels the active press/hover (used when a touch pan takes over scrolling).
     pub(crate) fn cancel_active(&mut self) {
         self.active = None;
+        self.active_sense = None;
         self.hovered = None;
+    }
+    /// Returns `true` while a draggable widget (`Sense::Drag` or drag-and-drop payload) owns the pointer.
+    pub fn is_dragging_widget(&self) -> bool {
+        self.active_sense == Some(Sense::Drag) || self.drag.is_some()
     }
     /// Returns `true` while any widget is being pressed or dragged.
     pub fn any_active(&self) -> bool {
@@ -1287,6 +1297,7 @@ impl Context {
     pub fn start_drag(&mut self, source: Id, payload: Box<dyn Any>, grab: Vec2, size: Vec2) {
         self.drag = Some(Drag { source, payload, grab, size });
         self.active = Some(source);
+        self.active_sense = Some(Sense::Drag);
         self.repaint = true;
     }
     /// Returns the id of the widget being dragged.

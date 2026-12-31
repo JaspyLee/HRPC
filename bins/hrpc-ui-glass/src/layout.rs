@@ -12,8 +12,8 @@ use rust_glass::animation::Tuning;
 use rust_glass::context::Cursor;
 use rust_glass::prelude::*;
 
-const SNAP_X_RADIUS: f32 = 14.0;
-const SNAP_Y_RADIUS: f32 = 12.0;
+const SNAP_X_RADIUS: f32 = 16.0;
+const SNAP_Y_RADIUS: f32 = 14.0;
 const JUSTIFIED_RATIOS: &[(f32, &str)] = &[
     (0.25, "25%"),
     (1.0 / 3.0, "33%"),
@@ -52,9 +52,18 @@ pub struct SnapResult {
 
 #[derive(Debug, Clone, Copy)]
 struct ResizeDragStart {
-    start_w: f32,
-    start_h: f32,
+    start_rect: Rect,
     start_ptr: Vec2,
+    cur_w: f32,
+    cur_h: f32,
+    moved: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MoveDragState {
+    start_ptr: Vec2,
+    moved: bool,
+    last_target: Option<usize>,
 }
 
 /// Resolves tile order against saved order, skipping unavailable capabilities
@@ -378,26 +387,26 @@ fn paint_card_shell(
 fn paint_move_grabber(ui: &mut Ui, hit: Rect, hovered: bool, held: bool) {
     let dark = ui.surface.darkness() > 0.5;
     let accent = ui.ctx.theme.accent;
-    let pill = Rect::from_center_size(hit.center(), vec2(20.0, 14.0));
+    let pill = Rect::from_center_size(hit.center(), vec2(24.0, 16.0));
     let dot_col = if held {
         accent
     } else if hovered {
         accent.alpha(0.92)
     } else if dark {
-        Color::white(0.34)
+        Color::white(0.38)
     } else {
-        Color::black(0.30)
+        Color::black(0.34)
     };
     let mut p = ui.painter();
     if hovered || held {
-        p.fill(pill, Corner::Capsule, accent.alpha(if held { 0.24 } else { 0.14 }));
-        p.stroke(pill, Corner::Capsule, 1.0, accent.alpha(0.5));
+        p.fill(pill, Corner::Capsule, accent.alpha(if held { 0.28 } else { 0.16 }));
+        p.stroke(pill, Corner::Capsule, 1.0, accent.alpha(0.6));
     }
     let cx = pill.center().x;
     let cy = pill.center().y;
-    for row in [-3.0f32, 3.0] {
-        for col in [-4.5f32, 0.0, 4.5] {
-            let dot = Rect::from_center_size(vec2(cx + col, cy + row), vec2(2.4, 2.4));
+    for row in [-3.2f32, 3.2] {
+        for col in [-5.0f32, 0.0, 5.0] {
+            let dot = Rect::from_center_size(vec2(cx + col, cy + row), vec2(2.6, 2.6));
             p.fill(dot, Corner::Capsule, dot_col);
         }
     }
@@ -411,15 +420,15 @@ fn paint_resize_tab(ui: &mut Ui, card_r: Rect, hovered: bool, held: bool) {
     } else if hovered {
         accent.alpha(0.95)
     } else if dark {
-        Color::white(0.38)
+        Color::white(0.42)
     } else {
-        Color::black(0.34)
+        Color::black(0.36)
     };
     let mut p = ui.painter();
     let corner_r = card_r.max - vec2(6.0, 6.0);
     if hovered || held {
-        let glow = Rect::from_center_size(card_r.max - vec2(11.0, 11.0), vec2(18.0, 18.0));
-        p.fill(glow, 6.0, accent.alpha(if held { 0.26 } else { 0.15 }));
+        let glow = Rect::from_center_size(card_r.max - vec2(12.0, 12.0), vec2(24.0, 24.0));
+        p.fill(glow, 8.0, accent.alpha(if held { 0.30 } else { 0.18 }));
     }
     // Crisp stepped L-curve corner indicator (two diagonal grip bars)
     for (len, off) in [(9.0f32, 0.0f32), (5.0f32, 4.0f32)] {
@@ -462,12 +471,15 @@ pub fn render_modular_grid<F>(
     let ordered = resolve_tile_order(specs, &saved.order);
     let single_col = ctx.form.kind == FormFactor::Handheld || avail_w < 540.0;
     let interactive = !single_col;
-    let handle_sz = if ctx.form.kind == FormFactor::Tablet
+    let touch_ui = ui.ctx.theme.is_touch_layout() || ui.ctx.input.is_touch;
+    let handle_sz = if touch_ui {
+        46.0
+    } else if ctx.form.kind == FormFactor::Tablet
         || ctx.display.density == EffectiveDensity::Spacious
     {
-        34.0
+        38.0
     } else {
-        26.0
+        28.0
     };
 
     let (pad_x, pad_y) = if ui.ctx.theme.spacing <= 7.5 {
@@ -517,10 +529,10 @@ pub fn render_modular_grid<F>(
         let resize_id = tile_id.with("resize_tab");
 
         let move_hit = rect(
-            tile.rect.max.x - handle_sz - 4.0,
-            tile.rect.min.y + 4.0,
+            tile.rect.max.x - handle_sz - 2.0,
+            tile.rect.min.y + 2.0,
             handle_sz,
-            (handle_sz * 0.85).max(22.0),
+            handle_sz.max(32.0),
         );
         let resize_hit = rect(
             tile.rect.max.x - handle_sz,
@@ -529,39 +541,16 @@ pub fn render_modular_grid<F>(
             handle_sz,
         );
 
-        let (move_resp, resize_resp) = if interactive {
-            (
-                Some(ui.interact(move_id, move_hit, Sense::Drag)),
-                Some(ui.interact(resize_id, resize_hit, Sense::Drag)),
-            )
+        let is_active_tile =
+            interactive && (ui.ctx.is_active(move_id) || ui.ctx.is_active(resize_id));
+        paint_card_shell(ui, tile_id, tile.rect, is_active_tile, false);
+
+        // Give top content a right inset on interactive cards so badges clear the grabber
+        let top_right_inset = if interactive {
+            if touch_ui { 36.0 } else { 22.0 }
         } else {
-            (None, None)
+            0.0
         };
-
-        let is_moving = move_resp.is_some_and(|r| r.held);
-        let is_resizing = resize_resp.is_some_and(|r| r.held);
-        let pointer_over_drop = move_resp.and_then(|r| {
-            if r.held
-                && let Some(p) = r.pointer
-            {
-                placed
-                    .iter()
-                    .enumerate()
-                    .find(|(j, other)| *j != idx && other.rect.contains(p))
-                    .map(|(j, other)| (j, other.rect))
-            } else {
-                None
-            }
-        });
-        if let Some((j, dr)) = pointer_over_drop {
-            drop_target_rect = Some(dr);
-            reorder_swap = Some((idx, j));
-        }
-
-        paint_card_shell(ui, tile_id, tile.rect, is_moving || is_resizing, false);
-
-        // Give top content a subtle right inset on interactive cards so badges clear the grabber
-        let top_right_inset = if interactive { 18.0 } else { 0.0 };
         let inner = Rect {
             min: tile.rect.min + vec2(pad_x, pad_y),
             max: vec2(
@@ -576,9 +565,87 @@ pub fn render_modular_grid<F>(
         let mem_id = Id::new(("tile_content_h", panel_id, spec.id));
         ui.ctx.set(mem_id, measured_h);
 
+        // Register move & resize handles AFTER tile body so they stay on top for hit-testing.
+        let (move_resp, resize_resp) = if interactive {
+            (
+                Some(ui.interact(move_id, move_hit, Sense::Drag)),
+                Some(ui.interact(resize_id, resize_hit, Sense::Drag)),
+            )
+        } else {
+            (None, None)
+        };
+
         if let Some(mr) = move_resp {
             if mr.hovered || mr.held {
                 ui.ctx.cursor = Cursor::Grab;
+            }
+            let move_mem = move_id.with("move_state");
+            if mr.pressed
+                && let Some(p) = mr.pointer
+            {
+                ui.ctx.set(
+                    move_mem,
+                    MoveDragState {
+                        start_ptr: p,
+                        moved: false,
+                        last_target: None,
+                    },
+                );
+            }
+            if mr.held
+                && let Some(p) = mr.pointer
+                && let Some(mut st) = ui.ctx.try_get::<MoveDragState>(move_mem)
+            {
+                if !st.moved && (p - st.start_ptr).length() >= 6.0 {
+                    st.moved = true;
+                }
+                if st.moved {
+                    let target = placed
+                        .iter()
+                        .enumerate()
+                        .find(|(j, other)| *j != idx && other.rect.contains(p))
+                        .map(|(j, other)| (j, other.rect));
+                    st.last_target = target.map(|(j, _)| j);
+                    if let Some((_, dr)) = target {
+                        drop_target_rect = Some(dr);
+                        active_snap_label =
+                            Some((p + vec2(14.0, -28.0), "Drop to swap".to_string()));
+                    } else {
+                        active_snap_label =
+                            Some((p + vec2(14.0, -28.0), "Drag onto a pane".to_string()));
+                    }
+                    ui.ctx.request_repaint();
+                }
+                ui.ctx.set(move_mem, st);
+            }
+            if mr.released
+                && let Some(st) = ui.ctx.try_get::<MoveDragState>(move_mem)
+            {
+                if st.moved {
+                    let final_target = mr
+                        .pointer
+                        .and_then(|p| {
+                            placed
+                                .iter()
+                                .enumerate()
+                                .find(|(j, other)| *j != idx && other.rect.contains(p))
+                                .map(|(j, _)| j)
+                        })
+                        .or(st.last_target);
+                    if let Some(j) = final_target
+                        && j != idx
+                    {
+                        reorder_swap = Some((idx, j));
+                    }
+                }
+                ui.ctx.set(
+                    move_mem,
+                    MoveDragState {
+                        start_ptr: st.start_ptr,
+                        moved: false,
+                        last_target: None,
+                    },
+                );
             }
             paint_move_grabber(ui, move_hit, mr.hovered, mr.held);
         }
@@ -603,47 +670,65 @@ pub fn render_modular_grid<F>(
                     ui.ctx.set(
                         start_mem,
                         ResizeDragStart {
-                            start_w: tile.rect.width(),
-                            start_h: tile.rect.height(),
+                            start_rect: tile.rect,
                             start_ptr: p,
+                            cur_w: tile.rect.width(),
+                            cur_h: tile.rect.height(),
+                            moved: false,
                         },
                     );
                 }
                 if rr.held
                     && let Some(p) = rr.pointer
-                    && let Some(start) = ui.ctx.try_get::<ResizeDragStart>(start_mem)
+                    && let Some(mut start) = ui.ctx.try_get::<ResizeDragStart>(start_mem)
                 {
-                    let others: Vec<Rect> = placed
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, _)| *j != idx)
-                        .map(|(_, o)| o.rect)
-                        .collect();
-                    let raw_w = start.start_w + (p.x - start.start_ptr.x);
-                    let raw_h = start.start_h + (p.y - start.start_ptr.y);
-                    let snapped = snap_tile_resize(
-                        tile.rect,
-                        origin,
-                        avail_w,
-                        gap,
-                        spec.min_width_pt,
-                        measured_h,
-                        raw_w,
-                        raw_h,
-                        &others,
-                    );
-                    active_snap_x = snapped.snap_x;
-                    active_snap_y = snapped.snap_y;
-                    if let Some(lbl) = snapped.snap_label {
-                        active_snap_label = Some((tile.rect.max + vec2(-58.0, 6.0), lbl));
+                    if !start.moved && (p - start.start_ptr).length() >= 5.0 {
+                        start.moved = true;
                     }
-                    layout_update = Some((
-                        spec.id,
-                        CardTileLayout {
-                            width_frac: snapped.width_frac,
-                            min_height: snapped.min_height,
-                        },
-                    ));
+                    if start.moved {
+                        let others: Vec<Rect> = placed
+                            .iter()
+                            .enumerate()
+                            .filter(|(j, _)| *j != idx)
+                            .map(|(_, o)| o.rect)
+                            .collect();
+                        let desired_w = start.start_rect.width() + (p.x - start.start_ptr.x);
+                        let desired_h = start.start_rect.height() + (p.y - start.start_ptr.y);
+                        let alpha = (1.0 - (-ui.ctx.dt * 22.0).exp()).clamp(0.18, 0.55);
+                        start.cur_w += (desired_w - start.cur_w) * alpha;
+                        start.cur_h += (desired_h - start.cur_h) * alpha;
+                        if (desired_w - start.cur_w).abs() > 0.5
+                            || (desired_h - start.cur_h).abs() > 0.5
+                        {
+                            ui.ctx.request_repaint();
+                        }
+                        let snapped = snap_tile_resize(
+                            start.start_rect,
+                            origin,
+                            avail_w,
+                            gap,
+                            spec.min_width_pt,
+                            measured_h,
+                            start.cur_w,
+                            start.cur_h,
+                            &others,
+                        );
+                        active_snap_x = snapped.snap_x;
+                        active_snap_y = snapped.snap_y;
+                        let badge_text = snapped
+                            .snap_label
+                            .unwrap_or_else(|| format!("{:.0}×{:.0}", snapped.width, snapped.height));
+                        active_snap_label =
+                            Some((tile.rect.max + vec2(-78.0, 6.0), badge_text));
+                        layout_update = Some((
+                            spec.id,
+                            CardTileLayout {
+                                width_frac: snapped.width_frac,
+                                min_height: snapped.min_height,
+                            },
+                        ));
+                    }
+                    ui.ctx.set(start_mem, start);
                 }
             }
             paint_resize_tab(ui, tile.rect, rr.hovered, rr.held);
@@ -803,5 +888,25 @@ mod tests {
         assert_eq!(s_sib.snap_x, Some(610.0));
         assert_eq!(s_sib.snap_y, Some(230.0));
         assert!(s_sib.snap_label.unwrap().contains("Align Edge"));
+    }
+
+    #[test]
+    fn touch_snap_radii_match_expected_bounds() {
+        let tile = rect(0.0, 0.0, 480.0, 180.0);
+        // 15pt off 50% target (495 -> 480) and 13pt off sibling bottom (230 -> 217) should snap.
+        let sibling = rect(0.0, 0.0, 610.0, 230.0);
+        let s = snap_tile_resize(
+            tile,
+            vec2(0.0, 0.0),
+            1000.0,
+            10.0,
+            220.0,
+            140.0,
+            480.0,
+            217.0,
+            &[sibling],
+        );
+        assert_eq!(s.snap_x, Some(495.0));
+        assert_eq!(s.snap_y, Some(230.0));
     }
 }

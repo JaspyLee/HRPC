@@ -190,10 +190,11 @@ impl ScrollArea {
         let wheel = [wheel.x, wheel.y];
         let limit = if ui.ctx.theme.reduce_motion { 0.5 } else { 46.0 };
 
-        // Native finger-drag scrolling with axis discrimination & inertia.
+        // Native finger-drag scrolling with widget drag priority, axis discrimination, and gentle inertia.
         let touch_mode = ui.ctx.input.is_touch || ui.ctx.theme.is_touch_layout();
         if touch_mode && !ui.ctx.input.cancelled {
             if ui.ctx.input.pressed
+                && !ui.ctx.is_dragging_widget()
                 && let Some(p) = ui.ctx.input.pointer
                 && view_vis.contains(p)
             {
@@ -203,6 +204,9 @@ impl ScrollArea {
                 s.pan_origin = p;
                 s.pan_last = p;
             }
+            if s.pan_armed && !s.touch_pan && ui.ctx.is_dragging_widget() {
+                s.pan_armed = false;
+            }
             if s.pan_armed
                 && ui.ctx.input.down
                 && let Some(p) = ui.ctx.input.pointer
@@ -211,26 +215,31 @@ impl ScrollArea {
                 let step = p - s.pan_last;
                 if !s.touch_pan {
                     let want_y =
-                        self.y && max[1] > 1.0 && total.y.abs() > 10.0 && total.y.abs() > total.x.abs() * 1.35;
+                        self.y && max[1] > 1.0 && total.y.abs() > 16.0 && total.y.abs() > total.x.abs() * 1.45;
                     let want_x = self.x
                         && !self.y
                         && max[0] > 1.0
-                        && total.x.abs() > 10.0
-                        && total.x.abs() > total.y.abs() * 1.35;
+                        && total.x.abs() > 16.0
+                        && total.x.abs() > total.y.abs() * 1.45;
                     if want_y || want_x {
                         s.touch_pan = true;
                         ui.ctx.cancel_active();
                     }
                 }
                 if s.touch_pan {
+                    const PAN_GAIN: f32 = 0.82;
                     let step_a = [step.x, step.y];
                     let denom = dt.max(0.004);
                     for a in 0..2 {
                         if on[a] && max[a] > 1.0 {
-                            s.axes[a].target -= step_a[a];
-                            s.axes[a].offset.set(s.axes[a].target);
-                            let inst_v = step_a[a] / denom;
-                            s.vel[a] = s.vel[a] * 0.5 + inst_v * 0.5;
+                            let scaled = step_a[a] * PAN_GAIN;
+                            s.axes[a].target -= scaled;
+                            if step_a[a].abs() < 0.5 {
+                                s.vel[a] *= 0.65;
+                            } else {
+                                let inst_v = scaled / denom;
+                                s.vel[a] = (s.vel[a] * 0.72 + inst_v * 0.28).clamp(-900.0, 900.0);
+                            }
                         }
                     }
                     s.last_move = ui.ctx.time;
@@ -261,10 +270,10 @@ impl ScrollArea {
                 s.last_move = ui.ctx.time;
                 ui.ctx.add_scroll_energy(wheel[a] * 0.004);
             }
-            // Apply exponential inertia fling after finger release.
-            if !s.touch_pan && s.vel[a].abs() > 12.0 {
+            // Apply gentle, fast-settling inertia fling after finger release.
+            if !s.touch_pan && s.vel[a].abs() > 24.0 {
                 ax.target -= s.vel[a] * dt;
-                s.vel[a] *= (-dt * 4.8).exp();
+                s.vel[a] *= (-dt * 7.5).exp();
                 if ax.target <= 0.0 || ax.target >= max[a] {
                     s.vel[a] = 0.0;
                 }
@@ -282,7 +291,7 @@ impl ScrollArea {
                 ax.target = ax.target.clamp(0.0, max[a]) + if o.abs() < 0.4 { 0.0 } else { o * back };
                 ui.ctx.request_repaint();
             }
-            if ax.offset.step_within(ax.target, Tuning::new(0.17, 1.0), dt, POINTS) {
+            if ax.offset.step_within(ax.target, Tuning::new(0.14, 1.0), dt, POINTS) {
                 s.last_move = ui.ctx.time;
                 ui.ctx.request_repaint();
             }
@@ -559,5 +568,43 @@ mod tests {
         step(0.12, &[Event::TouchMove(vec2(100.0, 110.0))]);
         step(0.14, &[Event::TouchUp(vec2(100.0, 90.0))]);
         assert!(off > 40.0, "expected vertical finger drag to scroll, got {off}");
+    }
+
+    #[test]
+    fn sense_drag_widget_blocks_touch_pan_scroll() {
+        use crate::input::Event;
+        let mut ctx = Context::new();
+        ctx.theme.touch_target = 46.0;
+        let mut held = false;
+        let mut off = 0.0f32;
+        let mut run = |t: f64, ev: &[Event]| {
+            ctx.begin_frame(vec2(400.0, 200.0), 1.0, t, ev);
+            region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 200.0), |ui| {
+                ScrollArea::new().height(200.0).show(ui, |ui| {
+                    let drag = ui.interact(
+                        Id::new("drag_handle"),
+                        rect(20.0, 20.0, 60.0, 48.0),
+                        Sense::Drag,
+                    );
+                    held = drag.held;
+                    for _ in 0..20 {
+                        ui.button("Item");
+                    }
+                });
+                off = scroll_offset(ui, "scroll").y;
+            });
+            ctx.end_frame();
+        };
+        for i in 0..3 {
+            run(i as f64 / 60.0, &[]);
+        }
+        run(0.10, &[Event::TouchDown(vec2(40.0, 40.0))]);
+        run(0.14, &[Event::TouchMove(vec2(40.0, 120.0))]);
+        run(0.18, &[Event::TouchMove(vec2(40.0, 170.0))]);
+        assert!(held, "drag handle must keep owning the pointer");
+        assert!(
+            off.abs() < 0.01,
+            "dragging a Sense::Drag widget must not scroll ScrollArea, got {off}"
+        );
     }
 }

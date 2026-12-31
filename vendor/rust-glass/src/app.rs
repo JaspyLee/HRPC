@@ -771,7 +771,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => vec2(x, y) * 56.0,
+                    MouseScrollDelta::LineDelta(x, y) => vec2(x, y) * 42.0,
                     MouseScrollDelta::PixelDelta(p) => {
                         let p = p.to_logical::<f32>(ppp);
                         vec2(p.x, p.y)
