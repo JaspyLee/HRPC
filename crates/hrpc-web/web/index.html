@@ -6,8 +6,9 @@
 <title>HRPC — Liquid Glass Control</title>
 <style>
 :root{
-  --bg0:#060913;--bg1:#0d1426;--glass:rgba(255,255,255,.065);--glass-hi:rgba(255,255,255,.11);
-  --border:rgba(255,255,255,.14);--txt:#eef2ff;--muted:rgba(218,228,255,.62);
+  color-scheme:dark;
+  --bg0:#060913;--bg1:#0d1426;--glass:rgba(255,255,255,.075);--glass-hi:rgba(255,255,255,.13);
+  --border:rgba(255,255,255,.20);--txt:#f1f5f9;--muted:rgba(226,232,240,.78);
   --cyan:#38bdf8;--violet:#a78bfa;--emerald:#34d399;--amber:#fbbf24;--rose:#fb7185;
   --r:18px;
 }
@@ -40,8 +41,8 @@ header{
 }
 .pills{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px}
 .pill{
-  padding:5px 10px;border-radius:999px;background:rgba(255,255,255,.07);
-  border:1px solid rgba(255,255,255,.12);color:var(--txt);white-space:nowrap;
+  padding:5px 10px;border-radius:999px;background:rgba(255,255,255,.10);
+  border:1px solid rgba(255,255,255,.22);color:#f1f5f9;white-space:nowrap;
 }
 .pill.ok{border-color:rgba(52,211,153,.45);color:#a7f3d0}
 .pill.warn{border-color:rgba(251,191,36,.45);color:#fde68a}
@@ -67,17 +68,20 @@ nav button.active{
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .col{display:flex;flex-direction:column;gap:6px}
 .btn{
-  padding:7px 12px;border-radius:11px;border:1px solid rgba(255,255,255,.16);cursor:pointer;
-  background:rgba(255,255,255,.08);color:var(--txt);font-weight:600;font-size:12.5px;transition:.14s;
+  padding:7px 13px;border-radius:11px;border:1px solid rgba(255,255,255,.26);cursor:pointer;
+  background:rgba(255,255,255,.12);color:#f8fafc;font-weight:600;font-size:12.5px;transition:.14s;
+  min-height:36px;box-shadow:inset 0 1px 0 rgba(255,255,255,.16);
 }
-.btn:hover{background:rgba(255,255,255,.15)}
-.btn.primary{background:linear-gradient(135deg,rgba(56,189,248,.38),rgba(139,92,246,.36));border-color:rgba(125,211,252,.5)}
-.btn.good{background:rgba(52,211,153,.20);border-color:rgba(52,211,153,.45);color:#a7f3d0}
-.btn.danger{background:rgba(251,113,133,.18);border-color:rgba(251,113,133,.45);color:#fecdd3}
+.btn:hover{background:rgba(255,255,255,.20)}
+.btn.primary{background:linear-gradient(135deg,rgba(56,189,248,.48),rgba(139,92,246,.46));border-color:rgba(125,211,252,.68)}
+.btn.good{background:rgba(52,211,153,.24);border-color:rgba(52,211,153,.58);color:#bbf7d0}
+.btn.danger{background:rgba(251,113,133,.24);border-color:rgba(251,113,133,.58);color:#fecdd3}
 input,select{
-  padding:7px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.16);
-  background:rgba(8,12,24,.7);color:var(--txt);font-size:13px;outline:none;
+  padding:8px 11px;border-radius:10px;border:1px solid rgba(148,163,184,.38);
+  background:rgba(15,23,42,.90);color:#f8fafc;font-size:13px;outline:none;min-height:38px;
 }
+input::placeholder{color:rgba(203,213,225,.60)}
+input:focus,select:focus{border-color:var(--cyan);box-shadow:0 0 0 2px rgba(56,189,248,.22)}
 input[type=range]{padding:0;accent-color:var(--cyan);width:100%}
 label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
 .kv{display:grid;grid-template-columns:1fr auto;gap:4px 10px;font-size:12.5px}
@@ -403,16 +407,18 @@ pre.log{
         <a class="btn" id="lnk-studio-civitai" href="/models#civitai" style="text-decoration:none">CivitAI Browser ↗</a>
         <a class="btn" id="lnk-studio-images" href="/models#images" style="text-decoration:none">Outputs Gallery ↗</a>
       </div>
-      <div class="row" style="border-top:1px solid rgba(255,255,255,.08);padding-top:8px;justify-content:space-between">
-        <span class="sub">CivitAI API Key</span>
-        <span class="badge stopped" id="ai-civ-badge">—</span>
-      </div>
-      <div class="row">
-        <input id="ai-civ-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste CivitAI API key (required for downloads)…" style="flex:1;min-width:200px" onkeydown="if(event.key==='Enter')saveCivitaiKey()" />
-        <button class="btn good" onclick="saveCivitaiKey()">Save Key</button>
-        <button class="btn danger hidden" id="btn-ai-civ-clear" onclick="clearCivitaiKey()">Clear</button>
-        <a class="btn" href="https://civitai.com/user/account" target="_blank" rel="noopener" style="text-decoration:none">Get Key ↗</a>
-      </div>
+      <details id="ai-civ-settings" style="border-top:1px solid rgba(255,255,255,.12);padding-top:8px">
+        <summary class="row" style="cursor:pointer;justify-content:space-between;list-style:none">
+          <span class="sub">⚙ CivitAI API Key Settings</span>
+          <span class="badge stopped" id="ai-civ-badge">—</span>
+        </summary>
+        <div class="row" style="margin-top:8px">
+          <input id="ai-civ-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste CivitAI API key (required for downloads)…" style="flex:1;min-width:200px" onkeydown="if(event.key==='Enter')saveCivitaiKey()" />
+          <button class="btn good" onclick="saveCivitaiKey()">Save Key</button>
+          <button class="btn danger hidden" id="btn-ai-civ-clear" onclick="clearCivitaiKey()">Clear</button>
+          <a class="btn" href="https://civitai.com/user/account" target="_blank" rel="noopener" style="text-decoration:none">Get Key ↗</a>
+        </div>
+      </details>
       <div id="dl-list" class="sub"></div>
     </div>
   </section>

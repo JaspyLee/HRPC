@@ -874,6 +874,7 @@ mod tests {
             nsfw: false,
             downloads: 500,
             rating: 4.9,
+            thumbs_up: 0,
             tags: vec!["style".into()],
             installed: true,
             thumb_url: None,

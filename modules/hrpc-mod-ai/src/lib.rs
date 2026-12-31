@@ -628,6 +628,7 @@ impl HrpcModule for AiModule {
                 }
                 Ok(json!({ "applied": applied, "errors": errors }))
             }
+            "ai.civitai_enums" => Ok(self.rt.block_on(civitai::fetch_enums(&cfg.civitai_api_key))),
             "ai.civitai_search" => {
                 let q = params.get("q").and_then(|v| v.as_str()).map(|s| s.to_string());
                 let mt = params.get("model_type").and_then(|v| v.as_str()).map(|s| s.to_string());

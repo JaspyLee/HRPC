@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +44,8 @@ pub struct CivitaiCard {
     pub nsfw: bool,
     pub downloads: u64,
     pub rating: f64,
+    #[serde(default)]
+    pub thumbs_up: u64,
     pub tags: Vec<String>,
     pub installed: bool,
     pub thumb_url: Option<String>,
@@ -202,6 +204,10 @@ fn parse_model_card(
         .pointer("/stats/rating")
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
+    let thumbs_up = item
+        .pointer("/stats/thumbsUpCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     let tags = item
         .get("tags")
         .and_then(|v| v.as_array())
@@ -289,6 +295,7 @@ fn parse_model_card(
         nsfw,
         downloads,
         rating,
+        thumbs_up,
         tags,
         installed: installed_models.contains(&id),
         thumb_url,
@@ -366,6 +373,167 @@ fn redact_key(msg: String, api_key: &str) -> String {
         out = out.replace(&encoded, "[REDACTED]");
     }
     out
+}
+
+pub(crate) fn fallback_enums() -> Value {
+    let active_base_models = vec![
+        "Illustrious",
+        "NoobAI",
+        "Pony",
+        "Pony V7",
+        "Anima",
+        "Anima Turbo",
+        "Krea 2",
+        "Krea 2 Turbo",
+        "Krea 3",
+        "ZImageTurbo",
+        "ZImageBase",
+        "Flux.1 D",
+        "Flux.1 S",
+        "Flux.1 Krea",
+        "Flux.1 Kontext",
+        "Flux.2 D",
+        "Flux.2 Klein 9B",
+        "Flux.2 Klein 9B-base",
+        "Flux.2 Klein 4B",
+        "Flux.2 Klein 4B-base",
+        "Flux.3",
+        "Flux.3 Klein",
+        "Flux 3 Video",
+        "SDXL 1.0",
+        "SDXL Lightning",
+        "SDXL Hyper",
+        "SDXL Turbo",
+        "SD 1.5",
+        "SD 1.5 LCM",
+        "SD 1.5 Hyper",
+        "SD 2.1",
+        "SD 3",
+        "SD 3.5 Large",
+        "SD 3.5 Large Turbo",
+        "SD 3.5 Medium",
+        "Chroma",
+        "HiDream",
+        "HiDream-O1",
+        "Qwen",
+        "Qwen 2",
+        "Qwen 2.1",
+        "Qwen 2.1 Turbo",
+        "Qwen 3",
+        "AuraFlow",
+        "Lumina",
+        "Kolors",
+        "PixArt a",
+        "PixArt E",
+        "Ernie",
+        "Ernie Turbo",
+        "Wan Video",
+        "Wan Video 1.3B t2v",
+        "Wan Video 14B t2v",
+        "Wan Video 14B i2v 480p",
+        "Wan Video 14B i2v 720p",
+        "Wan Video 2.2 TI2V-5B",
+        "Wan Video 2.2 I2V-A14B",
+        "Wan Video 2.2 T2V-A14B",
+        "Wan Video 2.5 T2V",
+        "Wan Video 2.5 I2V",
+        "Wan Image 2.7",
+        "Wan Video 2.7",
+        "Wan Video 3.0",
+        "LTXV",
+        "LTXV2",
+        "LTXV 2.3",
+        "LTXV 2.5",
+        "Hunyuan 1",
+        "Hunyuan Video",
+        "Mochi",
+        "CogVideoX",
+        "SVD",
+        "SVD XT",
+        "ACE Audio",
+        "Hunyuan3D",
+        "Trellis.2",
+        "Upscaler",
+        "Other",
+    ];
+    let model_types = vec![
+        "Checkpoint",
+        "LORA",
+        "LoCon",
+        "DoRA",
+        "TextualInversion",
+        "VAE",
+        "Controlnet",
+        "Upscaler",
+        "TextEncoder",
+        "UNet",
+        "CLIPVision",
+        "MotionModule",
+        "Workflows",
+        "ComfyWorkflows",
+        "Wildcards",
+        "Poses",
+        "Detection",
+        "Hypernetwork",
+        "Other",
+    ];
+    json!({
+        "source": "fallback",
+        "active_base_models": active_base_models,
+        "base_models": active_base_models,
+        "model_types": model_types,
+    })
+}
+
+fn enums_cache() -> &'static Mutex<Option<(Instant, Value)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Value)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn extract_string_array(v: &Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|it| it.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub async fn fetch_enums(api_key: &str) -> Value {
+    const TTL: Duration = Duration::from_secs(6 * 3600);
+    if let Some((ts, val)) = enums_cache().lock().as_ref()
+        && ts.elapsed() < TTL
+    {
+        return val.clone();
+    }
+
+    if let Ok(client) = http_client(api_key)
+        && let Ok(resp) = client
+            .get("https://civitai.com/api/v1/enums")
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await
+        && resp.status().is_success()
+        && let Ok(body) = resp.json::<Value>().await
+    {
+        let active_base = extract_string_array(&body, "ActiveBaseModel");
+        let all_base = extract_string_array(&body, "BaseModel");
+        let model_types = extract_string_array(&body, "ModelType");
+        if !all_base.is_empty() || !active_base.is_empty() {
+            let val = json!({
+                "source": "live",
+                "active_base_models": if active_base.is_empty() { all_base.clone() } else { active_base },
+                "base_models": if all_base.is_empty() { extract_string_array(&body, "ActiveBaseModel") } else { all_base },
+                "model_types": if model_types.is_empty() { fallback_enums()["model_types"].clone() } else { json!(model_types) },
+            });
+            *enums_cache().lock() = Some((Instant::now(), val.clone()));
+            return val;
+        }
+    }
+
+    fallback_enums()
 }
 
 pub async fn search_models(
@@ -815,5 +983,29 @@ mod tests {
         );
         assert!(!enc.contains("abc%2B123%2Fxyz"));
         assert!(enc.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn fallback_enums_contains_modern_base_models() {
+        let val = fallback_enums();
+        let list: Vec<&str> = val["base_models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for expected in [
+            "Illustrious",
+            "Anima",
+            "Krea 2",
+            "ZImageTurbo",
+            "Flux.2 D",
+            "Wan Video 2.2 T2V-A14B",
+            "Chroma",
+            "Qwen",
+            "HiDream",
+        ] {
+            assert!(list.contains(&expected), "missing base model {expected}");
+        }
     }
 }

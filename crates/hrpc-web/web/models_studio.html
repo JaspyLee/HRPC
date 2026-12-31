@@ -6,8 +6,9 @@
 <title>HRPC Model Studio — Local, Outputs, Smart Sorter, CivitAI &amp; ComfyUI</title>
 <style>
 :root{
-  --bg0:#060913;--bg1:#0d1426;--glass:rgba(255,255,255,.065);--glass-hi:rgba(255,255,255,.11);
-  --border:rgba(255,255,255,.14);--txt:#eef2ff;--muted:rgba(218,228,255,.64);
+  color-scheme:dark;
+  --bg0:#060913;--bg1:#0d1426;--glass:rgba(255,255,255,.075);--glass-hi:rgba(255,255,255,.13);
+  --border:rgba(255,255,255,.20);--txt:#f1f5f9;--muted:rgba(226,232,240,.78);
   --cyan:#38bdf8;--violet:#a78bfa;--emerald:#34d399;--amber:#fbbf24;--rose:#fb7185;
   --r:18px;--card-w:225px;
 }
@@ -19,58 +20,96 @@ body{
     radial-gradient(800px 600px at 88% 8%, rgba(167,139,250,.20), transparent 58%),
     radial-gradient(700px 500px at 50% 105%, rgba(52,211,153,.14), transparent 60%),
     linear-gradient(160deg,var(--bg0),var(--bg1));
-  min-height:100vh;padding:14px;line-height:1.4;
+  min-height:100vh;
+  padding:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(22px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+  line-height:1.4;
 }
-.shell{max-width:1460px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.shell{max-width:1460px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
 .glass{
   background:var(--glass);backdrop-filter:blur(22px) saturate(150%);-webkit-backdrop-filter:blur(22px) saturate(150%);
   border:1px solid var(--border);border-radius:var(--r);
-  box-shadow:0 12px 36px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.14);
+  box-shadow:0 12px 36px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.16);
 }
-header{
-  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
-  padding:12px 16px;position:sticky;top:10px;z-index:20;
+header.hdr{
+  display:flex;flex-direction:column;gap:10px;
+  padding:12px 14px;position:relative;z-index:20;
 }
-.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.3px}
+@media(min-width:1025px){
+  header.hdr{position:sticky;top:10px}
+}
+.hdr-top{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+}
+.hdr-top-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.hdr-bar{
+  display:flex;flex-wrap:wrap;align-items:center;gap:8px;
+  border-top:1px solid rgba(255,255,255,.10);padding-top:9px;
+}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.2px;min-width:0;flex:1 1 220px}
+.brand-text{min-width:0;flex:1}
+.brand-text .sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .logo{
-  width:34px;height:34px;border-radius:10px;
+  width:34px;height:34px;border-radius:10px;flex-shrink:0;
   background:linear-gradient(135deg,#38bdf8,#8b5cf6);
   display:grid;place-items:center;font-size:13px;font-weight:800;color:#fff;
   box-shadow:0 4px 16px rgba(56,189,248,.35);
 }
 .sub{font-size:12.5px;color:var(--muted)}
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.filter-grid{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;width:100%;
+}
+.filter-grid select{width:100%;min-width:0}
 .pill{
-  padding:5px 10px;border-radius:999px;background:rgba(255,255,255,.07);
-  border:1px solid rgba(255,255,255,.12);color:var(--txt);font-size:12px;white-space:nowrap;
+  padding:5px 10px;border-radius:999px;background:rgba(255,255,255,.10);
+  border:1px solid rgba(255,255,255,.22);color:#f1f5f9;font-size:12px;white-space:nowrap;
+  display:inline-flex;align-items:center;gap:6px;
 }
-.pill.ok{border-color:rgba(52,211,153,.45);color:#a7f3d0}
-.pill.warn{border-color:rgba(251,191,36,.45);color:#fde68a}
+.pill.ok{border-color:rgba(52,211,153,.55);color:#bbf7d0;background:rgba(52,211,153,.14)}
+.pill.warn{border-color:rgba(251,191,36,.55);color:#fef08a;background:rgba(251,191,36,.14)}
+.dot-warn{width:8px;height:8px;border-radius:50%;background:var(--amber);display:inline-block;box-shadow:0 0 8px var(--amber)}
 .btn,a.btn{
-  display:inline-flex;align-items:center;gap:6px;text-decoration:none;
-  padding:7px 12px;border-radius:11px;border:1px solid rgba(255,255,255,.16);cursor:pointer;
-  background:rgba(255,255,255,.08);color:var(--txt);font-weight:600;font-size:12.5px;transition:.14s;
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;
+  padding:7px 13px;border-radius:11px;border:1px solid rgba(255,255,255,.26);cursor:pointer;
+  background:rgba(255,255,255,.12);color:#f8fafc;font-weight:600;font-size:12.5px;transition:.14s;
+  min-height:36px;white-space:nowrap;box-shadow:inset 0 1px 0 rgba(255,255,255,.16);
 }
-.btn:hover,a.btn:hover{background:rgba(255,255,255,.16)}
-.btn.primary{background:linear-gradient(135deg,rgba(56,189,248,.38),rgba(139,92,246,.36));border-color:rgba(125,211,252,.5)}
-.btn.good{background:rgba(52,211,153,.20);border-color:rgba(52,211,153,.45);color:#a7f3d0}
-.btn.warn{background:rgba(251,191,36,.20);border-color:rgba(251,191,36,.45);color:#fde68a}
-.btn.danger{background:rgba(251,113,133,.18);border-color:rgba(251,113,133,.45);color:#fecdd3}
+.btn:hover,a.btn:hover{background:rgba(255,255,255,.20)}
+.btn.primary{background:linear-gradient(135deg,rgba(56,189,248,.48),rgba(139,92,246,.46));border-color:rgba(125,211,252,.68);color:#fff}
+.btn.good{background:rgba(52,211,153,.24);border-color:rgba(52,211,153,.58);color:#bbf7d0}
+.btn.warn{background:rgba(251,191,36,.24);border-color:rgba(251,191,36,.58);color:#fef08a}
+.btn.danger{background:rgba(251,113,133,.24);border-color:rgba(251,113,133,.58);color:#fecdd3}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 input,select,textarea{
-  padding:7px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.16);
-  background:rgba(8,12,24,.75);color:var(--txt);font-size:13px;outline:none;
+  padding:8px 11px;border-radius:10px;border:1px solid rgba(148,163,184,.38);
+  background:rgba(15,23,42,.90);color:#f8fafc;font-size:13px;outline:none;min-height:38px;
 }
-input[type=range]{padding:0;accent-color:var(--cyan);width:110px}
-nav{display:flex;flex-wrap:wrap;gap:6px;padding:6px;border-radius:16px}
+input::placeholder,textarea::placeholder{color:rgba(203,213,225,.60)}
+input:focus,select:focus,textarea:focus{border-color:var(--cyan);box-shadow:0 0 0 2px rgba(56,189,248,.22)}
+input[type=range]{padding:0;accent-color:var(--cyan);width:105px;min-height:24px;background:transparent;border:none;box-shadow:none}
+.chk-pill{
+  display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:10px;min-height:38px;
+  border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.10);color:#f8fafc;
+  font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;
+}
+.chk-pill input[type=checkbox]{min-height:16px;width:16px;height:16px;padding:0;accent-color:var(--cyan)}
+.card-size-wrap{margin-left:auto}
+@media(max-width:520px){
+  .card-size-wrap{display:none}
+}
+nav{
+  display:flex;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;
+  scrollbar-width:none;gap:6px;padding:6px;border-radius:16px;
+}
+nav::-webkit-scrollbar{display:none}
 nav button{
-  flex:1 1 135px;padding:9px 12px;border:none;border-radius:12px;cursor:pointer;
-  background:transparent;color:var(--muted);font-weight:650;font-size:13px;transition:.16s;
+  flex:0 0 auto;white-space:nowrap;padding:9px 14px;border:1px solid transparent;border-radius:12px;cursor:pointer;
+  background:transparent;color:rgba(226,232,240,.82);font-weight:650;font-size:13px;transition:.16s;min-height:38px;
 }
-nav button:hover{color:var(--txt);background:rgba(255,255,255,.06)}
+nav button:hover{color:#fff;background:rgba(255,255,255,.10)}
 nav button.active{
-  color:#fff;background:linear-gradient(135deg,rgba(56,189,248,.30),rgba(167,139,250,.28));
-  border:1px solid rgba(255,255,255,.22);box-shadow:inset 0 1px 0 rgba(255,255,255,.22);
+  color:#fff;background:linear-gradient(135deg,rgba(56,189,248,.36),rgba(167,139,250,.34));
+  border:1px solid rgba(125,211,252,.42);box-shadow:inset 0 1px 0 rgba(255,255,255,.25);
 }
 .view{display:none;flex-direction:column;gap:14px}
 .view.active{display:flex}
@@ -91,13 +130,18 @@ nav button.active{
 .pbar{height:7px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;display:none}
 .pbar>div{height:100%;width:0;background:linear-gradient(90deg,#38bdf8,#34d399);transition:width .15s}
 .grid-models{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--card-w),1fr));gap:12px}
-.mcard{overflow:hidden;border-radius:14px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.11);display:flex;flex-direction:column;position:relative}
+@media(max-width:640px){
+  .grid-models{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .mcard img{height:175px}
+}
+.mcard{overflow:hidden;border-radius:14px;background:rgba(255,255,255,.075);border:1px solid rgba(255,255,255,.18);display:flex;flex-direction:column;position:relative}
 .mcard img{width:100%;height:200px;object-fit:cover;background:rgba(0,0,0,.35);cursor:pointer}
 .no-prev{height:130px;display:grid;place-items:center;color:var(--muted);background:rgba(0,0,0,.22);font-size:12px}
-.mcard .mb{padding:10px;display:flex;flex-direction:column;gap:7px;font-size:12.5px;flex:1}
+.mcard .mb{padding:10px;display:flex;flex-direction:column;gap:7px;font-size:12.5px;flex:1;min-width:0}
+.mcard .mb select,.mcard .mb input,.mcard .mb .btn{width:100%;min-width:0}
 .mcard .mt{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tags{display:flex;flex-wrap:wrap;gap:4px}
-.tag{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);color:var(--txt)}
+.tag{font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(255,255,255,.11);border:1px solid rgba(255,255,255,.20);color:var(--txt)}
 .tag.ok{border-color:rgba(52,211,153,.45);color:#a7f3d0;background:rgba(52,211,153,.14)}
 .tag.warn{border-color:rgba(251,191,36,.5);color:#fde68a;background:rgba(251,191,36,.15)}
 .tag.cyan{border-color:rgba(56,189,248,.48);color:#bae6fd;background:rgba(56,189,248,.14)}
@@ -143,26 +187,31 @@ nav button.active{
 </head>
 <body>
 <div class="shell">
-  <header class="glass">
-    <div class="brand">
-      <div class="logo">MS</div>
-      <div>
-        <div>HRPC Model Studio</div>
-        <div class="sub" id="hdr-dir">Loading AI configuration…</div>
+  <header class="glass hdr">
+    <div class="hdr-top">
+      <div class="brand">
+        <div class="logo">MS</div>
+        <div class="brand-text">
+          <div style="font-size:16px">HRPC Model Studio</div>
+          <div class="sub" id="hdr-dir">Loading AI configuration…</div>
+        </div>
+      </div>
+      <div class="hdr-top-actions">
+        <button class="btn" id="btn-open-settings" type="button">⚙ Settings <span class="dot-warn" id="settings-key-dot" style="display:none"></span></button>
+        <a class="btn" href="/#ai">← Dashboard</a>
       </div>
     </div>
-    <div class="row">
-      <select id="target-sel" aria-label="AI Host" style="min-width:145px"></select>
+    <div class="hdr-bar">
+      <select id="target-sel" aria-label="AI Host" style="min-width:155px"></select>
       <span class="pill" id="pill-comfy">ComfyUI: —</span>
       <a class="btn primary" id="btn-open-comfy" href="#" target="_blank" rel="noopener" style="display:none">Open ComfyUI ↗</a>
       <button class="btn good" id="btn-launch-comfy">Launch ComfyUI</button>
       <button class="btn danger" id="btn-stop-comfy" style="display:none">Stop ComfyUI</button>
+      <button class="btn" id="btn-free-vram">Free VRAM</button>
       <span class="pill" id="pill-dls">Downloads: 0</span>
-      <label class="row sub" style="gap:6px">Card Size
+      <label class="row sub card-size-wrap" style="gap:6px">Card Size
         <input type="range" id="card-size" min="175" max="340" step="5" value="225" />
       </label>
-      <button class="btn" id="btn-free-vram">Free VRAM</button>
-      <a class="btn" href="/#ai">← HRPC Dashboard</a>
     </div>
   </header>
 
@@ -197,11 +246,23 @@ nav button.active{
           <option value="illustrious">Illustrious</option>
           <option value="noobai">NoobAI</option>
           <option value="pony">Pony</option>
-          <option value="flux">Flux</option>
-          <option value="sdxl">SDXL</option>
-          <option value="sd15">SD 1.5</option>
-          <option value="wan">Wan</option>
           <option value="anima">Anima</option>
+          <option value="krea2">Krea 2</option>
+          <option value="zimage">ZImage</option>
+          <option value="flux">Flux</option>
+          <option value="wan">Wan</option>
+          <option value="chroma">Chroma</option>
+          <option value="hidream">HiDream</option>
+          <option value="qwen">Qwen</option>
+          <option value="ltxv">LTXV</option>
+          <option value="hunyuan">Hunyuan</option>
+          <option value="auraflow">AuraFlow</option>
+          <option value="lumina">Lumina</option>
+          <option value="sdxl">SDXL</option>
+          <option value="sd3">SD 3 / 3.5</option>
+          <option value="sd21">SD 2.1</option>
+          <option value="sd15">SD 1.5</option>
+          <option value="other">Other</option>
         </select>
         <select id="mdl-ufilter">
           <option value="all">All Update States</option>
@@ -284,57 +345,54 @@ nav button.active{
   <section class="view" id="view-civitai">
     <div class="glass card">
       <div class="row">
-        <input id="civ-q" placeholder="Search CivitAI or paste civitai.com / .red / .green URL or ID…" style="flex:1;min-width:220px" />
-        <select id="civ-type">
+        <input id="civ-q" placeholder="Search CivitAI or paste URL / model ID…" style="flex:1 1 240px;min-width:190px" />
+        <label class="chk-pill"><input type="checkbox" id="civ-nsfw" /> NSFW</label>
+        <button class="btn primary" id="btn-civ-go">Search / Resolve</button>
+      </div>
+      <div class="filter-grid">
+        <select id="civ-type" aria-label="Model Type">
           <option value="All">All Types</option>
-          <option value="LORA">LORA</option>
           <option value="Checkpoint">Checkpoint</option>
+          <option value="LORA">LORA</option>
+          <option value="LoCon">LoCon</option>
+          <option value="DoRA">DoRA</option>
           <option value="TextualInversion">Embedding</option>
           <option value="VAE">VAE</option>
+          <option value="Controlnet">ControlNet</option>
+          <option value="Upscaler">Upscaler</option>
         </select>
-        <select id="civ-base">
+        <select id="civ-base" aria-label="Base Model">
           <option value="All">All Base Models</option>
-          <option value="Illustrious">Illustrious</option>
-          <option value="NoobAI">NoobAI</option>
-          <option value="Pony">Pony</option>
-          <option value="Flux.1 D">Flux.1 D</option>
-          <option value="SDXL 1.0">SDXL 1.0</option>
-          <option value="SD 1.5">SD 1.5</option>
         </select>
-        <select id="civ-sort">
+        <select id="civ-sort" aria-label="Sort">
           <option value="Highest Rated">Highest Rated</option>
           <option value="Most Downloaded">Most Downloaded</option>
           <option value="Newest">Newest</option>
         </select>
-        <select id="civ-period">
+        <select id="civ-period" aria-label="Time Period">
           <option value="AllTime">All Time</option>
           <option value="Month">Month</option>
           <option value="Week">Week</option>
+          <option value="Day">Day</option>
         </select>
-        <label class="row sub" style="gap:5px"><input type="checkbox" id="civ-nsfw" /> NSFW</label>
-        <button class="btn primary" id="btn-civ-go">Search / Resolve</button>
       </div>
-      <div class="row" style="justify-content:space-between">
-        <div class="sub" id="civ-summary">Search CivitAI or paste a direct model URL / ID above.</div>
+      <div class="row" style="border-top:1px solid rgba(255,255,255,.10);padding-top:8px">
+        <select id="civ-presets" style="min-width:160px"><option value="">Saved Presets…</option></select>
+        <button class="btn" id="btn-civ-preset-save">Save Preset</button>
+        <button class="btn danger" id="btn-civ-preset-del">Del Preset</button>
+        <input id="civ-lookup" placeholder="Quick ID or SHA256/AutoV2 hash…" style="flex:1 1 200px;min-width:170px" />
+        <button class="btn" id="btn-civ-lookup">Lookup ID / Hash</button>
+      </div>
+      <div class="row" style="justify-content:space-between;border-top:1px solid rgba(255,255,255,.08);padding-top:8px">
+        <div class="row">
+          <div class="sub" id="civ-summary">Search CivitAI or paste a direct model URL / ID above.</div>
+          <button class="btn warn" id="btn-civ-key-banner" type="button" style="display:none;padding:4px 10px;min-height:30px;font-size:12px">CivitAI API key missing — Open Settings</button>
+        </div>
         <div class="row">
           <button class="btn" id="btn-civ-prev">← Prev</button>
           <span class="sub" id="civ-page-lbl">Page 1</span>
           <button class="btn" id="btn-civ-next">Next →</button>
         </div>
-      </div>
-      <div class="row" style="border-top:1px solid rgba(255,255,255,.08);padding-top:8px">
-        <select id="civ-presets" style="min-width:170px"><option value="">Saved Presets…</option></select>
-        <button class="btn" id="btn-civ-preset-save">Save Preset</button>
-        <button class="btn danger" id="btn-civ-preset-del">Del Preset</button>
-        <input id="civ-lookup" placeholder="Quick ID or SHA256/AutoV2 hash…" style="flex:1;min-width:180px" />
-        <button class="btn" id="btn-civ-lookup">Lookup ID / Hash</button>
-      </div>
-      <div class="row" style="border-top:1px solid rgba(255,255,255,.08);padding-top:8px">
-        <span class="pill warn" id="pill-civ-key">CivitAI Key: Checking…</span>
-        <input id="civ-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste CivitAI API key (required for downloads)…" style="flex:1;min-width:210px" />
-        <button class="btn good" id="btn-civ-key-save">Save Key</button>
-        <button class="btn danger" id="btn-civ-key-clear" style="display:none">Clear Key</button>
-        <a class="btn" href="https://civitai.com/user/account" target="_blank" rel="noopener">Get Key ↗</a>
       </div>
     </div>
     <div class="grid-models" id="civ-grid"></div>
@@ -433,6 +491,36 @@ nav button.active{
 <!-- MODEL INSPECTOR MODAL -->
 <div class="modal-bg" id="mdl-modal">
   <div class="glass modal single" id="mdl-modal-card"></div>
+</div>
+
+<!-- SETTINGS MODAL -->
+<div class="modal-bg" id="settings-modal">
+  <div class="glass modal single" id="settings-modal-card">
+    <div class="row" style="justify-content:space-between">
+      <div style="font-weight:700;font-size:16px">Model Studio Settings</div>
+      <button class="btn" id="btn-close-settings" type="button">Close</button>
+    </div>
+    <div class="glass card" style="gap:6px">
+      <div style="font-weight:650;font-size:13.5px">Active AI Host</div>
+      <div class="sub" id="set-host">—</div>
+      <div class="sub" id="set-models-dir">Models: —</div>
+      <div class="sub" id="set-images-dir">Images: —</div>
+      <div class="sub" id="set-comfy-url">ComfyUI URL: —</div>
+    </div>
+    <div class="glass card" style="gap:10px">
+      <div class="row" style="justify-content:space-between">
+        <div style="font-weight:650;font-size:13.5px">CivitAI API Key</div>
+        <span class="pill warn" id="pill-civ-key">Checking…</span>
+      </div>
+      <div class="sub">Required to download authenticated CivitAI checkpoints, LoRAs, and early-access models onto the selected AI host. Keys are saved on the host and never displayed again.</div>
+      <div class="row">
+        <input id="civ-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste CivitAI API key…" style="flex:1 1 220px;min-width:190px" />
+        <button class="btn good" id="btn-civ-key-save" type="button">Save Key</button>
+        <button class="btn danger" id="btn-civ-key-clear" type="button" style="display:none">Clear Key</button>
+        <a class="btn" href="https://civitai.com/user/account" target="_blank" rel="noopener">Get Key ↗</a>
+      </div>
+    </div>
+  </div>
 </div>
 
 <datalist id="folder-list"></datalist>
@@ -571,15 +659,25 @@ async function loadMeta(){
 
     const keyPill = $('pill-civ-key');
     const clearBtn = $('btn-civ-key-clear');
+    const keyDot = $('settings-key-dot');
+    const keyBanner = $('btn-civ-key-banner');
     if(st.has_civitai_api_key){
-      keyPill.textContent = 'CivitAI Key: Configured';
+      keyPill.textContent = 'Configured';
       keyPill.className = 'pill ok';
       clearBtn.style.display = 'inline-flex';
+      keyDot.style.display = 'none';
+      keyBanner.style.display = 'none';
     }else{
-      keyPill.textContent = 'CivitAI Key: Missing (needed for downloads)';
+      keyPill.textContent = 'Missing (needed for downloads)';
       keyPill.className = 'pill warn';
       clearBtn.style.display = 'none';
+      keyDot.style.display = 'inline-block';
+      keyBanner.style.display = 'inline-flex';
     }
+    $('set-host').textContent = `Host: ${TARGET}`;
+    $('set-models-dir').textContent = `Models: ${st.models_dir || 'Unconfigured'}`;
+    $('set-images-dir').textContent = `Images: ${st.images_dir || 'Unconfigured'}`;
+    $('set-comfy-url').textContent = `ComfyUI URL: ${st.fleet_comfy_url || st.comfy_url || '—'}`;
 
     const [mf, imf] = await Promise.all([rpc('ai.models_folders'), rpc('ai.images_folders')]);
     $('folder-list').innerHTML = (mf.folders || []).map(x => `<option value="${esc(x)}"></option>`).join('');
@@ -1372,20 +1470,92 @@ async function applySelected(){
   setTimeout(()=>{ bar.style.display = 'none'; }, 1000);
 }
 
+const CIV_BASE_GROUPS = [
+  ['Popular / Anime & SDXL', ['Illustrious','NoobAI','Pony','Pony V7','SDXL 1.0','SDXL Lightning','SDXL Hyper','SDXL Turbo']],
+  ['Anima, Krea & ZImage', ['Anima','Anima Turbo','Krea 2','Krea 2 Turbo','Krea 3','ZImageTurbo','ZImageBase']],
+  ['Flux Family', ['Flux.1 D','Flux.1 S','Flux.1 Krea','Flux.1 Kontext','Flux.2 D','Flux.2 Klein 9B','Flux.2 Klein 9B-base','Flux.2 Klein 4B','Flux.2 Klein 4B-base','Flux.3','Flux.3 Klein','Flux 3 Video']],
+  ['Video (Wan / LTXV / Hunyuan)', ['Wan Video','Wan Video 1.3B t2v','Wan Video 14B t2v','Wan Video 14B i2v 480p','Wan Video 14B i2v 720p','Wan Video 2.2 TI2V-5B','Wan Video 2.2 I2V-A14B','Wan Video 2.2 T2V-A14B','Wan Video 2.5 T2V','Wan Video 2.5 I2V','Wan Image 2.7','Wan Video 2.7','Wan Video 3.0','LTXV','LTXV2','LTXV 2.3','LTXV 2.5','Hunyuan Video','Mochi','CogVideoX','SVD','SVD XT']],
+  ['Chroma, Qwen, HiDream & Emerging', ['Chroma','HiDream','HiDream-O1','Qwen','Qwen 2','Qwen 2.1','Qwen 2.1 Turbo','Qwen 3','AuraFlow','Lumina','Kolors','PixArt a','PixArt E','Ernie','Ernie Turbo']],
+  ['SD Classic & SD 3.x', ['SD 1.5','SD 1.5 LCM','SD 1.5 Hyper','SD 2.1','SD 3','SD 3.5 Large','SD 3.5 Large Turbo','SD 3.5 Medium','Stable Cascade']],
+];
+const CIV_TYPE_LABELS = {
+  TextualInversion: 'Embedding',
+  Controlnet: 'ControlNet',
+  ComfyWorkflows: 'ComfyUI Workflows',
+  MotionModule: 'Motion Module',
+  TextEncoder: 'Text Encoder',
+  CLIPVision: 'CLIP Vision',
+};
+const CIV_DEFAULT_TYPES = ['Checkpoint','LORA','LoCon','DoRA','TextualInversion','VAE','Controlnet','Upscaler','TextEncoder','UNet','CLIPVision','MotionModule','Workflows','ComfyWorkflows','Wildcards','Poses','Detection','Hypernetwork','Other'];
+
+function populateCivitaiEnums(enums){
+  const baseSel = $('civ-base');
+  const prevBase = baseSel.value || 'All';
+  const liveAll = Array.isArray(enums?.base_models) ? enums.base_models : [];
+  const used = new Set();
+  let html = '<option value="All">All Base Models</option>';
+  for(const [label, items] of CIV_BASE_GROUPS){
+    const groupItems = items.filter(x => {
+      if(used.has(x)) return false;
+      used.add(x);
+      return true;
+    });
+    if(groupItems.length){
+      html += `<optgroup label="${esc(label)}">` + groupItems.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('') + '</optgroup>';
+    }
+  }
+  const extras = liveAll.filter(x => x && !used.has(x)).sort((a, b) => a.localeCompare(b));
+  if(extras.length){
+    html += `<optgroup label="All Other CivitAI Base Models">` + extras.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('') + '</optgroup>';
+  }
+  baseSel.innerHTML = html;
+  baseSel.value = Array.from(baseSel.options).some(o => o.value === prevBase) ? prevBase : 'All';
+
+  const typeSel = $('civ-type');
+  const prevType = typeSel.value || 'All';
+  const types = Array.isArray(enums?.model_types) && enums.model_types.length ? enums.model_types : CIV_DEFAULT_TYPES;
+  typeSel.innerHTML = '<option value="All">All Types</option>' + types.map(t => `<option value="${esc(t)}">${esc(CIV_TYPE_LABELS[t] || t)}</option>`).join('');
+  typeSel.value = Array.from(typeSel.options).some(o => o.value === prevType) ? prevType : 'All';
+}
+
+async function loadCivitaiEnums(){
+  try{
+    const enums = await rpc('ai.civitai_enums');
+    populateCivitaiEnums(enums);
+  }catch{}
+}
+
 function defaultDestForType(mtype, base){
   const root = mtype === 'Checkpoint' ? 'StableDiffusion'
     : mtype === 'VAE' ? 'VAE'
     : mtype === 'TextualInversion' ? 'Embeddings'
+    : mtype === 'Controlnet' ? 'ControlNet'
+    : mtype === 'Upscaler' ? 'ESRGAN'
+    : mtype === 'TextEncoder' ? 'TextEncoders'
+    : mtype === 'UNet' ? 'DiffusionModels'
     : 'Lora';
   const b = (base || '').toLowerCase();
   const arch = b.includes('illustrious') ? 'Illustrious'
     : b.includes('noob') ? 'NoobAI'
     : b.includes('pony') ? 'Pony'
+    : (b.includes('zimage') || b.includes('z-image')) ? 'ZImage'
+    : b.includes('anima') ? 'Anima'
+    : (b.includes('krea 2') || b.includes('krea2') || b.includes('krea 3')) ? 'Krea 2'
     : b.includes('flux') ? 'Flux'
+    : b.includes('chroma') ? 'Chroma'
+    : b.includes('hidream') ? 'HiDream'
+    : b.includes('qwen') ? 'Qwen'
+    : b.includes('wan') ? 'Wan'
+    : b.includes('ltxv') ? 'LTXV'
+    : b.includes('hunyuan') ? 'Hunyuan'
+    : b.includes('auraflow') ? 'AuraFlow'
+    : b.includes('lumina') ? 'Lumina'
     : b.includes('sdxl') ? 'SDXL'
+    : b.includes('sd 3') ? 'SD3'
+    : b.includes('sd 2') ? 'SD 2.1'
     : b.includes('sd 1') ? 'SD 1.5'
     : '';
-  return arch && (root === 'Lora' || root === 'StableDiffusion') ? `${root}/${arch}` : root;
+  return arch && (root === 'Lora' || root === 'StableDiffusion' || root === 'VAE' || root === 'Embeddings') ? `${root}/${arch}` : root;
 }
 
 async function searchCivitai(){
@@ -1445,7 +1615,10 @@ async function searchCivitai(){
 
       const tags = document.createElement('div');
       tags.className = 'tags';
-      tags.innerHTML = `<span class="tag">${esc(it.model_type)}</span><span class="tag">★ ${(it.rating || 0).toFixed(1)}</span><span class="tag">${(it.downloads || 0).toLocaleString()} DL</span>${it.installed ? '<span class="tag ok">Installed</span>' : ''}`;
+      const scoreBadge = it.thumbs_up
+        ? `<span class="tag">👍 ${Number(it.thumbs_up).toLocaleString()}</span>`
+        : (it.rating > 0 ? `<span class="tag">★ ${it.rating.toFixed(1)}</span>` : '');
+      tags.innerHTML = `<span class="tag">${esc(it.model_type)}</span>${scoreBadge}<span class="tag">${(it.downloads || 0).toLocaleString()} DL</span>${it.installed ? '<span class="tag ok">Installed</span>' : ''}`;
 
       const versions = it.versions || [];
       const verSel = document.createElement('select');
@@ -1655,6 +1828,10 @@ document.querySelectorAll('#nav button').forEach(btn => {
 
 $('img-modal').onclick = e => { if(e.target === $('img-modal')) $('img-modal').classList.remove('open'); };
 $('mdl-modal').onclick = e => { if(e.target === $('mdl-modal')) $('mdl-modal').classList.remove('open'); };
+$('settings-modal').onclick = e => { if(e.target === $('settings-modal')) $('settings-modal').classList.remove('open'); };
+$('btn-open-settings').onclick = () => $('settings-modal').classList.add('open');
+$('btn-close-settings').onclick = () => $('settings-modal').classList.remove('open');
+$('btn-civ-key-banner').onclick = () => $('settings-modal').classList.add('open');
 
 $('btn-free-vram').onclick = async () => {
   try{ const r = await rpc('ai.comfy_free'); toast(r.message || 'VRAM freed'); }catch(e){ toast(e.message); }
@@ -1862,8 +2039,10 @@ $('btn-civ-key-clear').onclick = async () => {
 };
 
 (async function boot(){
+  populateCivitaiEnums(null);
   await initAiHosts();
   loadMeta();
+  loadCivitaiEnums();
   pollDownloads();
   setInterval(pollDownloads, 2500);
   const initial = ['local','images','sorter','civitai','comfy','workflows','trainer'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'local';
