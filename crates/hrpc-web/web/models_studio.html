@@ -228,6 +228,115 @@ nav button.active{
 .fs-nav.prev{left:max(10px,env(safe-area-inset-left))}
 .fs-nav.next{right:max(10px,env(safe-area-inset-right))}
 .fs-nav:disabled{opacity:.25;cursor:default}
+
+/* Compact Outputs Gallery cards + easy tap-anywhere selection */
+.mcard.img-card{cursor:pointer;transition:transform .12s,border-color .14s,box-shadow .14s}
+.mcard.img-card:hover{border-color:rgba(125,211,252,.45)}
+.mcard.img-card.selected{
+  border-color:var(--cyan);
+  box-shadow:0 0 0 2px rgba(56,189,248,.65),0 10px 26px rgba(0,0,0,.45);
+}
+.mcard.img-card .mb{padding:8px 10px;gap:2px}
+.mcard.img-card .mt{font-size:12px}
+.mcard.img-card .sub{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sel-check{
+  position:absolute;top:8px;left:8px;width:24px;height:24px;border-radius:999px;
+  border:2px solid rgba(255,255,255,.7);background:rgba(8,12,24,.68);color:#fff;
+  display:none;place-items:center;font-size:13px;font-weight:800;z-index:4;pointer-events:none;
+}
+.sel-mode-active .sel-check{display:grid}
+.mcard.img-card.selected .sel-check{background:var(--cyan);border-color:#e0f2fe;color:#020617}
+
+/* Full-viewport panes with small border + upper-right X */
+.full-pane-bg{
+  position:fixed;inset:0;z-index:110;background:rgba(2,5,12,.76);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  display:none;padding:8px;
+}
+.full-pane-bg.open{display:flex}
+.full-pane{
+  position:relative;width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;
+  background:rgba(7,12,24,.97);border:1px solid rgba(255,255,255,.22);border-radius:16px;
+  box-shadow:0 18px 50px rgba(0,0,0,.65);
+}
+.pane-close{
+  position:absolute;top:10px;right:10px;width:32px;height:32px;border-radius:999px;z-index:30;
+  border:1px solid rgba(255,255,255,.28);background:rgba(15,23,42,.85);color:#f8fafc;
+  font-size:16px;line-height:1;cursor:pointer;display:grid;place-items:center;
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+}
+.pane-close:hover{background:rgba(251,113,133,.35);border-color:rgba(251,113,133,.7)}
+
+/* Unified Image Viewer */
+.iv-body{flex:1;min-height:0;display:flex;overflow:hidden;position:relative}
+.iv-stage{
+  flex:1;min-width:0;min-height:0;position:relative;overflow:hidden;display:grid;place-items:center;
+  background:#020611;touch-action:none;user-select:none;-webkit-user-select:none;
+}
+.iv-img{
+  max-width:100%;max-height:100%;object-fit:contain;transform-origin:center center;
+  will-change:transform;cursor:zoom-in;-webkit-user-drag:none;pointer-events:none;
+}
+.iv-nav{
+  position:absolute;top:50%;transform:translateY(-50%);width:44px;height:68px;border-radius:14px;
+  border:1px solid rgba(255,255,255,.24);background:rgba(8,12,24,.72);color:#f8fafc;
+  font-size:28px;line-height:1;cursor:pointer;display:grid;place-items:center;z-index:8;
+  opacity:0;pointer-events:none;transition:opacity .26s ease,background .15s;
+}
+.iv-stage.nav-visible .iv-nav{opacity:1;pointer-events:auto}
+.iv-nav:hover{background:rgba(56,189,248,.34)}
+.iv-nav:disabled{opacity:0!important;pointer-events:none!important}
+.iv-nav.prev{left:10px}
+.iv-nav.next{right:10px}
+.iv-hud{
+  position:absolute;top:10px;left:10px;right:52px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+  z-index:8;opacity:0;pointer-events:none;transition:opacity .26s ease;
+}
+.iv-stage.nav-visible .iv-hud{opacity:1;pointer-events:auto}
+.iv-meta{
+  width:380px;max-width:92vw;border-left:1px solid rgba(255,255,255,.14);
+  background:rgba(9,14,28,.96);overflow-y:auto;padding:52px 14px 16px;
+  display:flex;flex-direction:column;gap:12px;flex-shrink:0;
+}
+.iv-meta.hidden{display:none}
+@media(max-width:980px){
+  .iv-meta{
+    position:absolute;top:0;right:0;bottom:0;z-index:20;width:min(380px,92vw);
+    box-shadow:-12px 0 36px rgba(0,0,0,.6);
+  }
+}
+.meta-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;font-size:12px}
+.meta-cell{padding:6px 8px;border-radius:9px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.10)}
+.meta-cell .k{font-size:10.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.35px}
+.meta-cell .v{font-weight:600;word-break:break-word}
+.wire-cat-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:8px;background:rgba(255,255,255,.05);font-size:11.5px}
+
+/* Unified Model Viewer */
+.mv-hdr{padding:12px 52px 10px 16px;border-bottom:1px solid rgba(255,255,255,.12);display:flex;flex-direction:column;gap:8px;flex-shrink:0}
+.mv-scroll{flex:1;min-height:0;overflow-y:auto;padding:12px 16px 24px;display:flex;flex-direction:column;gap:14px}
+.mv-desc-box{
+  position:relative;padding:10px 12px;border-radius:12px;background:rgba(15,23,42,.72);
+  border:1px solid rgba(148,163,184,.28);display:flex;flex-direction:column;gap:8px;
+}
+.mv-desc-body{
+  font-size:13px;line-height:1.5;color:#e2e8f0;max-height:112px;overflow:hidden;position:relative;
+  word-break:break-word;
+}
+.mv-desc-body.expanded{max-height:none;overflow:visible}
+.mv-desc-body:not(.expanded)::after{
+  content:'';position:absolute;left:0;right:0;bottom:0;height:36px;
+  background:linear-gradient(transparent,rgba(15,23,42,.96));pointer-events:none;
+}
+.mv-desc-body a{color:#7dd3fc}
+.mv-desc-body p,.mv-desc-body ul,.mv-desc-body ol{margin-bottom:6px}
+.mv-desc-body ul,.mv-desc-body ol{padding-left:20px}
+.mv-desc-body h1,.mv-desc-body h2,.mv-desc-body h3,.mv-desc-body h4{margin:6px 0 4px;font-size:14px}
+.mv-sec-hdr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid rgba(255,255,255,.10);padding-bottom:6px}
+.origin-badge{
+  position:absolute;top:7px;left:7px;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;
+  background:rgba(14,165,233,.86);color:#fff;z-index:2;
+}
+.origin-badge.comm{background:rgba(15,23,42,.78);border:1px solid rgba(255,255,255,.22);color:#e2e8f0}
 </style>
 </head>
 <body>
@@ -263,17 +372,17 @@ nav button.active{
   <div class="glass dl-strip" id="dl-strip"></div>
 
   <nav class="glass" id="nav">
-    <button class="active" data-view="local">Local Library</button>
-    <button data-view="images">Outputs Gallery</button>
-    <button data-view="sorter">Smart Sorter</button>
+    <button class="active" data-view="images">Outputs Gallery</button>
+    <button data-view="local">Local Models</button>
     <button data-view="civitai">CivitAI Browser</button>
+    <button data-view="sorter">Smart Sorter</button>
     <button data-view="comfy">ComfyUI Updater</button>
     <button data-view="workflows">Workflows</button>
     <button data-view="trainer">LoRA Trainer</button>
   </nav>
 
-  <!-- VIEW 1: LOCAL LIBRARY -->
-  <section class="view active" id="view-local">
+  <!-- VIEW 1: LOCAL MODELS -->
+  <section class="view" id="view-local">
     <div class="glass card">
       <div class="row">
         <input id="mdl-q" placeholder="Search local models…" style="flex:1;min-width:180px" />
@@ -332,10 +441,10 @@ nav button.active{
   </section>
 
   <!-- VIEW 2: OUTPUTS GALLERY -->
-  <section class="view" id="view-images">
+  <section class="view active" id="view-images">
     <div class="glass card">
       <div class="row">
-        <input id="img-q" placeholder="Search prompts, filenames, tags, or models…" style="flex:1;min-width:200px" />
+        <input id="img-q" placeholder="Search prompts, filenames, wiring family, tags, or models…" style="flex:1;min-width:200px" />
         <select id="img-folder"><option value="All">All Folders</option></select>
         <select id="img-sort">
           <option value="newest">Newest</option>
@@ -343,11 +452,15 @@ nav button.active{
           <option value="name">Name</option>
           <option value="size">Size</option>
         </select>
-        <label class="row sub" style="gap:5px"><input type="checkbox" id="img-starred" /> Starred Only</label>
-        <label class="row sub" style="gap:5px"><input type="checkbox" id="img-sel-mode" /> Select Mode</label>
-        <button class="btn" id="btn-img-sel-all" style="display:none">Select All</button>
-        <button class="btn danger" id="btn-img-del-sel" style="display:none">Delete Selected (0)</button>
+        <label class="chk-pill"><input type="checkbox" id="img-starred" /> Starred</label>
+        <label class="chk-pill"><input type="checkbox" id="img-sel-mode" /> Select Mode</label>
         <button class="btn primary" id="btn-img-go">Refresh</button>
+      </div>
+      <div class="row" id="img-batch-bar" style="display:none;border-top:1px solid rgba(255,255,255,.10);padding-top:8px">
+        <button class="btn" id="btn-img-sel-all" type="button">Select All</button>
+        <button class="btn" id="btn-img-sel-clear" type="button">Clear</button>
+        <label class="chk-pill" title="Bypass Recycle Bin / Trash and unlink permanently"><input type="checkbox" id="img-batch-perm" /> Permanent (skip Recycle Bin)</label>
+        <button class="btn danger" id="btn-img-del-sel" type="button" disabled>Delete Selected (0)</button>
       </div>
       <div class="row" style="justify-content:space-between">
         <div class="row">
@@ -539,14 +652,34 @@ nav button.active{
   </section>
 </div>
 
-<!-- IMAGE LIGHTBOX MODAL -->
-<div class="modal-bg" id="img-modal">
-  <div class="glass modal" id="img-modal-card"></div>
+<!-- UNIFIED FULL-VIEWPORT IMAGE VIEWER -->
+<div class="full-pane-bg" id="img-viewer" role="dialog" aria-modal="true" aria-label="Image Viewer">
+  <div class="full-pane">
+    <button class="pane-close" id="iv-close" type="button" title="Close (Esc)" aria-label="Close">✕</button>
+    <div class="iv-body">
+      <div class="iv-stage nav-visible" id="iv-stage">
+        <div class="iv-hud" id="iv-hud">
+          <span class="pill" id="iv-counter">1 / 1</span>
+          <button class="btn" id="iv-zoom-reset" type="button" style="min-height:32px;padding:4px 10px">Fit</button>
+          <button class="btn warn" id="iv-star" type="button" style="min-height:32px;padding:4px 10px;display:none">☆ Star</button>
+          <button class="btn primary" id="iv-meta-toggle" type="button" style="min-height:32px;padding:4px 10px">ℹ Metadata</button>
+          <button class="btn danger" id="iv-del-hud" type="button" style="min-height:32px;padding:4px 10px;display:none">🗑 Delete</button>
+        </div>
+        <button class="iv-nav prev" id="iv-prev" type="button" aria-label="Previous">‹</button>
+        <img class="iv-img" id="iv-img" alt="" />
+        <button class="iv-nav next" id="iv-next" type="button" aria-label="Next">›</button>
+      </div>
+      <aside class="iv-meta" id="iv-meta"></aside>
+    </div>
+  </div>
 </div>
 
-<!-- MODEL INSPECTOR MODAL -->
-<div class="modal-bg" id="mdl-modal">
-  <div class="glass modal single" id="mdl-modal-card"></div>
+<!-- UNIFIED FULL-VIEWPORT MODEL VIEWER -->
+<div class="full-pane-bg" id="mdl-modal" role="dialog" aria-modal="true" aria-label="Model Viewer">
+  <div class="full-pane">
+    <button class="pane-close" id="mv-close" type="button" title="Close (Esc)" aria-label="Close">✕</button>
+    <div id="mdl-modal-card" style="display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden"></div>
+  </div>
 </div>
 
 <!-- SETTINGS MODAL -->
@@ -579,32 +712,6 @@ nav button.active{
   </div>
 </div>
 
-<!-- FULLSCREEN IMAGE VIEWER -->
-<div id="fs-viewer" role="dialog" aria-modal="true" aria-label="Fullscreen Image Viewer">
-  <div class="fs-bar">
-    <div class="row" style="min-width:0;flex:1">
-      <span class="fs-title" id="fs-title">Image</span>
-      <span class="pill" id="fs-counter">1 / 1</span>
-    </div>
-    <div class="row">
-      <button class="btn" id="fs-zoom" type="button">Fit</button>
-      <button class="btn warn" id="fs-star" type="button" style="display:none">☆ Star</button>
-      <button class="btn" id="fs-info" type="button" style="display:none">ℹ Details</button>
-      <button class="btn danger" id="fs-del" type="button" style="display:none">🗑 Delete</button>
-      <button class="btn primary" id="fs-close" type="button">✕ Close</button>
-    </div>
-  </div>
-  <div class="fs-stage" id="fs-stage">
-    <button class="fs-nav prev" id="fs-prev" type="button" aria-label="Previous">‹</button>
-    <img class="fs-img" id="fs-img" alt="" />
-    <button class="fs-nav next" id="fs-next" type="button" aria-label="Next">›</button>
-  </div>
-  <div class="fs-bar bottom">
-    <div class="sub" id="fs-sub">—</div>
-    <div class="sub">Swipe or ←/→ • Tap image to cycle Fit / Fill / 1:1</div>
-  </div>
-</div>
-
 <datalist id="folder-list"></datalist>
 <datalist id="img-folder-list"></datalist>
 <div id="toast"></div>
@@ -614,7 +721,12 @@ const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 let TARGET = params.get('target') || 'local';
 let AI_HOSTS = [];
-let currentActiveView = 'local';
+let currentActiveView = 'images';
+let selectedImageRels = new Set();
+let ivState = { slides: [], index: 0, mode: 'gallery', metaOpen: window.innerWidth >= 1000 };
+let ivZoom = { scale: 1, x: 0, y: 0 };
+let ivHideTimer = null;
+let mvState = { modelId: null, versionId: null, localItem: null, card: null, descOrigHtml: '', descOrigText: '', descTranslated: '', descLang: '', showingTranslated: false, descExpanded: false, userImages: [], commImages: [], commCursor: '', commHasNext: false, commSort: 'Most Reactions', commPeriod: 'AllTime', commNsfw: '' };
 const toastedErrDownloads = new Set();
 
 function syncTargetUrl(){
@@ -682,7 +794,6 @@ let auditRan = false;
 let civPage = 1;
 let civCursors = [''];
 let civHasNext = false;
-let fsState = { slides: [], index: 0, mode: 'gallery', fitMode: 'fit' };
 let lastActiveDownloads = 0;
 let imgOffset = 0;
 let imgTotal = 0;
@@ -978,99 +1089,451 @@ async function loadModels(){
   }
 }
 
-async function openModelInspector(it){
-  const card = $('mdl-modal-card');
-  const civUrl = it.model_id ? `https://civitai.com/models/${it.model_id}` : '';
-  card.innerHTML = `
-    <div class="row" style="justify-content:space-between">
-      <div>
-        <div style="font-size:17px;font-weight:700">${esc(it.display_name)}</div>
-        <div class="sub">${esc(it.rel_path)}</div>
-      </div>
-      <button class="btn" onclick="$('mdl-modal').classList.remove('open')">Close</button>
-    </div>
-    <div class="tags">
-      <span class="tag">${esc(it.category)}</span>
-      <span class="tag">${esc(it.base_model || it.arch)}</span>
-      <span class="tag">${(it.size_bytes / 1048576).toFixed(1)} MB</span>
-      ${it.model_id ? `<span class="tag cyan">CivitAI #${it.model_id}</span>` : ''}
-      ${updateBadgeHtml(it.update_info)}
-    </div>
-    ${(it.tags || []).length ? `<div class="tags">${it.tags.slice(0, 12).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}
-    <div class="row">
-      <button class="btn primary" id="mi-imgs">View Outputs Using This Model</button>
-      ${it.model_id ? `<button class="btn warn" id="mi-chk">Check CivitAI Update</button>` : ''}
-      ${civUrl ? `<a class="btn" target="_blank" rel="noopener" href="${civUrl}">Open on CivitAI ↗</a>` : ''}
-    </div>
-    <div class="card" style="padding:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);border-radius:12px">
-      <div class="sub" style="font-weight:650">Sidecar Metadata</div>
-      <div class="row">
-        <input id="mi-name" placeholder="Display Name" value="${esc(it.display_name)}" style="flex:1" />
-        <input id="mi-base" placeholder="Base Model" value="${esc(it.base_model || '')}" style="width:160px" />
-      </div>
-      <input id="mi-tags" placeholder="Tags (comma-separated)" value="${esc((it.tags || []).join(', '))}" />
-      <textarea id="mi-notes" rows="2" placeholder="Notes / trigger words…"></textarea>
-      <div class="row">
-        <button class="btn good" id="mi-save-meta">Save Metadata</button>
-        <button class="btn" id="mi-translate">Translate Notes</button>
-      </div>
-    </div>
-    <div class="sub" id="mi-status"></div>
-    <div class="grid-models" id="mi-img-preview" style="--card-w:150px"></div>
-  `;
-  $('mdl-modal').classList.add('open');
+function sanitizeHtml(raw){
+  if(!raw) return '';
+  try{
+    const doc = new DOMParser().parseFromString(String(raw), 'text/html');
+    const ALLOWED = new Set(['P','BR','B','STRONG','I','EM','U','S','UL','OL','LI','H1','H2','H3','H4','BLOCKQUOTE','CODE','PRE','A','HR','SPAN','DIV']);
+    const walk = node => {
+      for(const ch of Array.from(node.childNodes)){
+        if(ch.nodeType === 3) continue;
+        if(ch.nodeType !== 1){ ch.remove(); continue; }
+        if(ch.tagName === 'SCRIPT' || ch.tagName === 'STYLE' || ch.tagName === 'IFRAME' || ch.tagName === 'OBJECT'){
+          ch.remove(); continue;
+        }
+        if(!ALLOWED.has(ch.tagName)){
+          while(ch.firstChild) node.insertBefore(ch.firstChild, ch);
+          ch.remove();
+          continue;
+        }
+        for(const attr of Array.from(ch.attributes)){
+          if(ch.tagName === 'A' && attr.name.toLowerCase() === 'href'){
+            const val = attr.value.trim();
+            if(!/^https?:\/\//i.test(val)) ch.removeAttribute('href');
+            else { ch.setAttribute('target', '_blank'); ch.setAttribute('rel', 'noopener noreferrer'); }
+          }else{
+            ch.removeAttribute(attr.name);
+          }
+        }
+        walk(ch);
+      }
+    };
+    walk(doc.body);
+    return doc.body.innerHTML;
+  }catch{
+    return esc(raw);
+  }
+}
 
-  $('mi-save-meta').onclick = async () => {
-    try{
-      const tags = $('mi-tags').value.split(',').map(s=>s.trim()).filter(Boolean);
-      await rpc('ai.models_set_meta', {
-        rel_path: it.rel_path,
-        display_name: $('mi-name').value.trim(),
-        base_model: $('mi-base').value.trim(),
-        tags,
-        notes: $('mi-notes').value
+function htmlToPlainText(raw){
+  if(!raw) return '';
+  try{
+    const doc = new DOMParser().parseFromString(String(raw), 'text/html');
+    doc.querySelectorAll('br').forEach(b => b.replaceWith('\n'));
+    doc.querySelectorAll('p,div,li,h1,h2,h3,h4,blockquote,pre').forEach(el => el.append('\n'));
+    return (doc.body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+  }catch{
+    return String(raw).replace(/<[^>]+>/g, ' ').trim();
+  }
+}
+
+function renderMvDesc(){
+  const body = $('mv-desc-body');
+  const badge = $('mv-trans-badge');
+  const trBtn = $('mv-btn-translate');
+  if(!body) return;
+  if(mvState.showingTranslated && mvState.descTranslated){
+    body.innerHTML = esc(mvState.descTranslated).replace(/\n/g, '<br>');
+    if(badge){ badge.textContent = mvState.descLang ? `Translated from ${mvState.descLang}` : 'Translated'; badge.style.display = 'inline-flex'; }
+    if(trBtn) trBtn.textContent = 'Show Original';
+  }else{
+    body.innerHTML = mvState.descOrigHtml || '<span class="sub">No description provided.</span>';
+    if(badge) badge.style.display = 'none';
+    if(trBtn) trBtn.textContent = '🌐 Translate';
+  }
+  body.classList.toggle('expanded', !!mvState.descExpanded);
+  const expBtn = $('mv-btn-expand');
+  if(expBtn) expBtn.textContent = mvState.descExpanded ? 'Collapse ▴' : 'Expand ▾';
+}
+
+function buildMvAllSlides(){
+  const out = [];
+  for(const im of mvState.userImages){
+    out.push({
+      mode: 'gallery',
+      src: mediaUrl(im.image_url),
+      title: im.filename,
+      sub: im.rel_path,
+      rel_path: im.rel_path,
+      starred: !!im.starred,
+      localItem: im,
+    });
+  }
+  for(const im of mvState.commImages){
+    out.push({
+      mode: 'community',
+      src: im.url,
+      title: im.username ? `by ${im.username}` : `CivitAI #${im.id}`,
+      sub: `${im.width || '?'}×${im.height || '?'}`,
+      commItem: im,
+    });
+  }
+  return out;
+}
+
+function renderMvImagesGrid(){
+  const userGrid = $('mv-user-grid');
+  const commGrid = $('mv-comm-grid');
+  const userSec = $('mv-user-sec');
+  if(userSec && userGrid){
+    userSec.style.display = mvState.userImages.length ? 'flex' : 'none';
+    userGrid.innerHTML = '';
+    mvState.userImages.forEach((im, idx) => {
+      const card = document.createElement('div');
+      card.className = 'mcard img-card';
+      card.innerHTML = `<div class="img-wrap"><span class="origin-badge">Yours</span><img loading="lazy" src="${esc(mediaUrl(im.image_url))}" alt="${esc(im.filename)}" /></div><div class="mb"><div class="mt">${esc(im.filename)}</div><div class="sub">${esc(im.folder || 'Root')}</div></div>`;
+      card.onclick = () => openImageViewer(buildMvAllSlides(), idx);
+      userGrid.appendChild(card);
+    });
+  }
+  if(commGrid){
+    commGrid.innerHTML = '';
+    if(!mvState.commImages.length){
+      commGrid.innerHTML = '<div class="sub">' + (mvState.modelId ? 'No community images found for current filters.' : 'No CivitAI model ID linked for community images.') + '</div>';
+    }else{
+      const offset = mvState.userImages.length;
+      mvState.commImages.forEach((im, idx) => {
+        const reacts = (im.stats?.heartCount || 0) + (im.stats?.likeCount || 0);
+        const card = document.createElement('div');
+        card.className = 'mcard img-card';
+        card.innerHTML = `<div class="img-wrap"><span class="origin-badge comm">${reacts ? '❤ ' + reacts : 'CivitAI'}</span><img loading="lazy" src="${esc(im.url)}" alt="" /></div><div class="mb"><div class="mt">${esc(im.username || 'Community')}</div><div class="sub">${im.width || '?'}×${im.height || '?'}</div></div>`;
+        card.onclick = () => openImageViewer(buildMvAllSlides(), offset + idx);
+        commGrid.appendChild(card);
       });
-      toast('Model metadata saved');
-      loadModels();
-    }catch(e){ toast('Save metadata failed: ' + e.message); }
-  };
-  $('mi-translate').onclick = async () => {
-    const txt = $('mi-notes').value.trim();
-    if(!txt) return toast('Enter notes to translate');
-    try{
-      const r = await rpc('ai.translate', { text: txt, target_lang: 'en' });
-      $('mi-notes').value = r.translated || txt;
-      toast('Translated');
-    }catch(e){ toast('Translate failed: ' + e.message); }
+    }
+  }
+  const moreBtn = $('mv-comm-more');
+  if(moreBtn) moreBtn.style.display = mvState.commHasNext ? 'inline-flex' : 'none';
+}
+
+async function loadMvCommunityImages(append = false){
+  if(!mvState.modelId) return;
+  if(!append){ mvState.commImages = []; mvState.commCursor = ''; mvState.commHasNext = false; }
+  const sum = $('mv-comm-summary');
+  if(sum) sum.textContent = 'Loading community images…';
+  try{
+    const r = await rpc('ai.civitai_model_images', {
+      model_id: mvState.modelId,
+      sort: mvState.commSort,
+      period: mvState.commPeriod,
+      nsfw: mvState.commNsfw || undefined,
+      cursor: mvState.commCursor || undefined,
+      limit: 24,
+    });
+    const batch = r.items || [];
+    mvState.commImages.push(...batch);
+    mvState.commCursor = r.next_cursor || '';
+    mvState.commHasNext = Boolean(mvState.commCursor);
+    if(sum) sum.textContent = `${mvState.commImages.length} community image(s)`;
+    renderMvImagesGrid();
+  }catch(e){
+    if(sum) sum.textContent = 'Community images error: ' + e.message;
+  }
+}
+
+async function openModelViewer({ localItem = null, civitaiCard = null, modelId = null, modelTag = null }){
+  const resolvedId = localItem?.model_id || civitaiCard?.id || modelId || null;
+  mvState = {
+    modelId: resolvedId,
+    versionId: localItem?.version_id || civitaiCard?.versions?.[0]?.id || null,
+    localItem,
+    card: civitaiCard,
+    descOrigHtml: '',
+    descOrigText: '',
+    descTranslated: '',
+    descLang: '',
+    showingTranslated: false,
+    descExpanded: false,
+    userImages: [],
+    commImages: [],
+    commCursor: '',
+    commHasNext: false,
+    commSort: 'Most Reactions',
+    commPeriod: 'AllTime',
+    commNsfw: $('civ-nsfw')?.checked ? 'true' : 'false',
   };
 
-  $('mi-imgs').onclick = () => {
-    $('mdl-modal').classList.remove('open');
-    filterImagesByModel(it.name);
+  const title = civitaiCard?.name || localItem?.display_name || (resolvedId ? `CivitAI #${resolvedId}` : 'Model');
+  const mtype = civitaiCard?.model_type || localItem?.category || '';
+  const base = civitaiCard?.versions?.[0]?.base_model || localItem?.base_model || localItem?.arch || '';
+  const creator = civitaiCard?.creator || '';
+  const civUrl = resolvedId ? `https://civitai.com/models/${resolvedId}` : '';
+
+  const initDesc = civitaiCard?.description || civitaiCard?.versions?.[0]?.description || localItem?.description || '';
+  mvState.descOrigHtml = sanitizeHtml(initDesc);
+  mvState.descOrigText = htmlToPlainText(initDesc);
+
+  const root = $('mdl-modal-card');
+  const versions = civitaiCard?.versions || [];
+  const verOpts = versions.map((v, i) => `<option value="${i}">${esc(v.name)} (${esc(v.base_model || '—')})${v.installed ? ' ✓' : ''}</option>`).join('');
+  const trained = civitaiCard?.versions?.[0]?.trained_words || localItem?.trained_words || [];
+
+  root.innerHTML = `
+    <div class="mv-hdr">
+      <div class="row" style="justify-content:space-between;align-items:flex-start">
+        <div style="min-width:0;flex:1">
+          <div style="font-size:18px;font-weight:750;word-break:break-word">${esc(title)}</div>
+          <div class="sub">${esc(localItem?.rel_path || (creator ? 'by ' + creator : ''))}</div>
+        </div>
+      </div>
+      <div class="row">
+        ${mtype ? `<span class="tag">${esc(mtype)}</span>` : ''}
+        ${base ? `<span class="tag cyan">${esc(base)}</span>` : ''}
+        ${localItem ? `<span class="tag">${(localItem.size_bytes / 1048576).toFixed(1)} MB</span>` : ''}
+        ${civitaiCard?.downloads ? `<span class="tag">${Number(civitaiCard.downloads).toLocaleString()} DL</span>` : ''}
+        ${civitaiCard?.thumbs_up ? `<span class="tag">👍 ${Number(civitaiCard.thumbs_up).toLocaleString()}</span>` : ''}
+        ${resolvedId ? `<span class="tag cyan">CivitAI #${resolvedId}</span>` : ''}
+        ${localItem?.update_info ? updateBadgeHtml(localItem.update_info) : ''}
+        ${civUrl ? `<a class="btn" target="_blank" rel="noopener" href="${civUrl}">Open on CivitAI ↗</a>` : ''}
+        ${localItem && resolvedId ? `<button class="btn warn" id="mv-chk-upd" type="button">Check Update</button>` : ''}
+      </div>
+      ${versions.length ? `<div class="row">
+        <select id="mv-ver-sel" style="min-width:170px">${verOpts}</select>
+        <input id="mv-dl-dest" list="folder-list" value="${esc(defaultDestForType(mtype, base))}" style="width:190px" />
+        <button class="btn primary" id="mv-dl-btn" type="button">Download</button>
+      </div>` : ''}
+      <div class="sub" id="mv-status"></div>
+    </div>
+    <div class="mv-scroll">
+      <div class="mv-desc-box">
+        <div class="row" style="justify-content:space-between">
+          <div class="row">
+            <span style="font-weight:650;font-size:12.5px">Model Description</span>
+            <span class="tag ok" id="mv-trans-badge" style="display:none"></span>
+          </div>
+          <div class="row">
+            <button class="btn" id="mv-btn-translate" type="button" style="min-height:30px;padding:4px 10px;font-size:12px">🌐 Translate</button>
+            <button class="btn" id="mv-btn-expand" type="button" style="min-height:30px;padding:4px 10px;font-size:12px">Expand ▾</button>
+          </div>
+        </div>
+        <div class="mv-desc-body" id="mv-desc-body"></div>
+        <div class="tags" id="mv-trained-words">${trained.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('')}</div>
+      </div>
+
+      ${localItem ? `<details style="border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:8px 12px;background:rgba(255,255,255,.04)">
+        <summary class="sub" style="cursor:pointer;font-weight:650">Edit Local Sidecar Metadata</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+          <div class="row">
+            <input id="mi-name" placeholder="Display Name" value="${esc(localItem.display_name)}" style="flex:1" />
+            <input id="mi-base" placeholder="Base Model" value="${esc(localItem.base_model || '')}" style="width:160px" />
+          </div>
+          <input id="mi-tags" placeholder="Tags (comma-separated)" value="${esc((localItem.tags || []).join(', '))}" />
+          <div class="row">
+            <button class="btn good" id="mi-save-meta" type="button">Save Metadata</button>
+            <button class="btn danger" id="mi-del-model" type="button">Delete Model</button>
+          </div>
+        </div>
+      </details>` : ''}
+
+      <section id="mv-user-sec" style="display:none;flex-direction:column;gap:10px">
+        <div class="mv-sec-hdr">
+          <div style="font-weight:700;font-size:14px">Your Created Images</div>
+          <span class="sub" id="mv-user-summary"></span>
+        </div>
+        <div class="grid-models" id="mv-user-grid"></div>
+      </section>
+
+      <section style="display:flex;flex-direction:column;gap:10px">
+        <div class="mv-sec-hdr">
+          <div class="row">
+            <div style="font-weight:700;font-size:14px">Community Images</div>
+            <span class="sub" id="mv-comm-summary">—</span>
+          </div>
+          <div class="row">
+            <select id="mv-comm-sort" style="min-height:32px;padding:4px 8px">
+              <option value="Most Reactions">Most Reactions</option>
+              <option value="Most Comments">Most Comments</option>
+              <option value="Newest">Newest</option>
+            </select>
+            <select id="mv-comm-period" style="min-height:32px;padding:4px 8px">
+              <option value="AllTime">All Time</option>
+              <option value="Month">Month</option>
+              <option value="Week">Week</option>
+              <option value="Day">Day</option>
+            </select>
+            <label class="chk-pill" style="min-height:32px;padding:3px 9px;font-size:12px"><input type="checkbox" id="mv-comm-nsfw" ${mvState.commNsfw === 'true' ? 'checked' : ''} /> NSFW</label>
+          </div>
+        </div>
+        <div class="grid-models" id="mv-comm-grid"></div>
+        <div class="row" style="justify-content:center">
+          <button class="btn primary" id="mv-comm-more" type="button" style="display:none">Load More Community Images</button>
+        </div>
+      </section>
+    </div>
+  `;
+
+  $('mdl-modal').classList.add('open');
+  document.body.style.overflow = 'hidden';
+  renderMvDesc();
+
+  $('mv-btn-expand').onclick = () => { mvState.descExpanded = !mvState.descExpanded; renderMvDesc(); };
+  $('mv-btn-translate').onclick = async () => {
+    if(mvState.showingTranslated){
+      mvState.showingTranslated = false;
+      renderMvDesc();
+      return;
+    }
+    if(mvState.descTranslated){
+      mvState.showingTranslated = true;
+      renderMvDesc();
+      return;
+    }
+    if(!mvState.descOrigText){ toast('No description text to translate'); return; }
+    $('mv-btn-translate').disabled = true;
+    $('mv-btn-translate').textContent = 'Translating…';
+    try{
+      const r = await rpc('ai.translate', { text: mvState.descOrigText, target_lang: 'en' });
+      mvState.descTranslated = r.translated || mvState.descOrigText;
+      mvState.descLang = r.detected_lang || '';
+      mvState.showingTranslated = true;
+      mvState.descExpanded = true;
+      renderMvDesc();
+    }catch(e){
+      toast('Translate failed: ' + e.message);
+      $('mv-btn-translate').textContent = '🌐 Translate';
+    }finally{
+      $('mv-btn-translate').disabled = false;
+    }
   };
-  if($('mi-chk')){
-    $('mi-chk').onclick = async () => {
-      $('mi-status').textContent = 'Checking CivitAI…';
+
+  if($('mv-ver-sel')){
+    const syncVer = () => {
+      const v = versions[Number($('mv-ver-sel').value)] || versions[0];
+      const f = v?.files?.[0];
+      if($('mv-dl-dest')) $('mv-dl-dest').value = defaultDestForType(mtype, v?.base_model);
+      if($('mv-dl-btn')){
+        $('mv-dl-btn').disabled = !f;
+        $('mv-dl-btn').textContent = f ? `Download (${(f.size_kb / 1024).toFixed(0)} MB)` : 'No File';
+      }
+      if(v?.trained_words?.length && $('mv-trained-words')){
+        $('mv-trained-words').innerHTML = v.trained_words.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('');
+      }
+    };
+    syncVer();
+    $('mv-ver-sel').onchange = syncVer;
+    $('mv-dl-btn').onclick = async () => {
+      const v = versions[Number($('mv-ver-sel').value)] || versions[0];
+      const f = v?.files?.[0];
+      if(!f) return;
+      $('mv-dl-btn').disabled = true;
       try{
-        const r = await rpc('ai.models_check_updates', { rel_path: it.rel_path, limit: 1 });
-        const info = (r.items || [])[0];
-        $('mi-status').textContent = info
-          ? `Latest: ${info.latest_version_name} (${info.latest_base_model || '—'}) • ${(info.update_types || []).join(', ')}`
-          : 'No update metadata returned.';
-        loadModels();
-      }catch(e){ $('mi-status').textContent = 'Check failed: ' + e.message; }
+        await rpc('ai.civitai_download', {
+          download_url: f.download_url,
+          filename: f.name,
+          dest_folder: $('mv-dl-dest').value.trim() || 'Lora',
+          model_id: civitaiCard.id,
+          version_id: v.id,
+          model_name: civitaiCard.name,
+          base_model: v.base_model,
+          preview_url: v.preview_url,
+          tags: (civitaiCard.tags || []).slice(0, 8),
+          nsfw: !!civitaiCard.nsfw,
+          description: civitaiCard.description || v.description || '',
+          trained_words: v.trained_words || [],
+        });
+        toast('Download started: ' + f.name);
+        pollDownloads();
+      }catch(e){ toast('Download error: ' + e.message); }
+      finally{ $('mv-dl-btn').disabled = false; }
     };
   }
-  try{
-    const r = await rpc('ai.images_list', { model_tag: it.name, limit: 6, offset: 0 });
-    const prev = $('mi-img-preview');
-    const imgs = r.items || [];
-    if(!imgs.length){
-      prev.innerHTML = '<div class="sub">No output images matched this model yet.</div>';
-    }else{
-      prev.innerHTML = imgs.map(im => `<div class="mcard"><img src="${esc(mediaUrl(im.image_url))}" style="height:130px" onclick="$('mdl-modal').classList.remove('open');openImageModal('${esc(im.rel_path)}')" /><div class="mb"><div class="sub">${esc(im.filename)}</div></div></div>`).join('');
-    }
-  }catch{}
+
+  if($('mi-save-meta')){
+    $('mi-save-meta').onclick = async () => {
+      try{
+        const tags = $('mi-tags').value.split(',').map(s=>s.trim()).filter(Boolean);
+        await rpc('ai.models_set_meta', {
+          rel_path: localItem.rel_path,
+          display_name: $('mi-name').value.trim(),
+          base_model: $('mi-base').value.trim(),
+          tags,
+        });
+        toast('Model metadata saved');
+        loadModels();
+      }catch(e){ toast('Save failed: ' + e.message); }
+    };
+  }
+  if($('mi-del-model')){
+    $('mi-del-model').onclick = async () => {
+      if(!confirm(`Delete "${localItem.display_name}" and its sidecars?`)) return;
+      try{
+        await rpc('ai.models_delete', { rel_path: localItem.rel_path });
+        toast('Deleted ' + localItem.display_name);
+        closeModelViewer();
+        loadModels();
+      }catch(e){ toast('Delete failed: ' + e.message); }
+    };
+  }
+  if($('mv-chk-upd')){
+    $('mv-chk-upd').onclick = async () => {
+      $('mv-status').textContent = 'Checking CivitAI…';
+      try{
+        const r = await rpc('ai.models_check_updates', { rel_path: localItem.rel_path, limit: 1 });
+        const info = (r.items || [])[0];
+        $('mv-status').textContent = info ? `Latest: ${info.latest_version_name} (${info.latest_base_model || '—'})` : 'Up to date.';
+        loadModels();
+      }catch(e){ $('mv-status').textContent = 'Check failed: ' + e.message; }
+    };
+  }
+
+  $('mv-comm-sort').onchange = e => { mvState.commSort = e.target.value; loadMvCommunityImages(false); };
+  $('mv-comm-period').onchange = e => { mvState.commPeriod = e.target.value; loadMvCommunityImages(false); };
+  $('mv-comm-nsfw').onchange = e => { mvState.commNsfw = e.target.checked ? 'true' : 'false'; loadMvCommunityImages(false); };
+  $('mv-comm-more').onclick = () => loadMvCommunityImages(true);
+
+  // Load user-created images first (if we have a model tag/name)
+  const tagQuery = localItem?.name || modelTag || civitaiCard?.name || '';
+  if(tagQuery){
+    rpc('ai.images_list', { model_tag: tagQuery, limit: 24, offset: 0 }).then(r => {
+      mvState.userImages = r.items || [];
+      if($('mv-user-summary')) $('mv-user-summary').textContent = `${mvState.userImages.length} image(s)`;
+      renderMvImagesGrid();
+    }).catch(() => {});
+  }
+
+  // Enrich local model with live CivitAI description & trained words if model_id exists
+  if(!civitaiCard && resolvedId){
+    rpc('ai.civitai_by_id', { model_id: resolvedId }).then(r => {
+      if(r?.model && mvState.modelId === resolvedId){
+        mvState.card = r.model;
+        const d = r.model.description || r.model.versions?.[0]?.description || '';
+        if(d){
+          mvState.descOrigHtml = sanitizeHtml(d);
+          mvState.descOrigText = htmlToPlainText(d);
+          renderMvDesc();
+        }
+        const tw = r.model.versions?.[0]?.trained_words || [];
+        if(tw.length && $('mv-trained-words')){
+          $('mv-trained-words').innerHTML = tw.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('');
+        }
+      }
+    }).catch(() => {});
+  }
+
+  if(resolvedId){
+    loadMvCommunityImages(false);
+  }else{
+    renderMvImagesGrid();
+  }
+}
+
+function closeModelViewer(){
+  $('mdl-modal').classList.remove('open');
+  if(!$('img-viewer').classList.contains('open')) document.body.style.overflow = '';
+}
+
+async function openModelInspector(it){
+  return openModelViewer({ localItem: it });
 }
 
 function modelTagClass(role){
@@ -1095,24 +1558,41 @@ async function inspectUsedModel(tag){
       }catch{}
     }
     if(found){
-      $('img-modal').classList.remove('open');
-      switchView('local');
-      openModelInspector(found);
+      closeImageViewer();
+      openModelViewer({ localItem: found });
       return;
     }
   }
-  $('img-modal').classList.remove('open');
-  switchView('civitai');
-  $('civ-q').value = tag.model_id ? String(tag.model_id) : tag.display_name;
-  civPage = 1;
-  searchCivitai();
+  closeImageViewer();
+  if(tag.model_id){
+    openModelViewer({ modelId: tag.model_id, modelTag: tag.display_name });
+  }else{
+    switchView('civitai');
+    $('civ-q').value = tag.display_name;
+    resetCivitaiAndSearch();
+  }
+}
+
+function syncBatchBar(){
+  const on = $('img-sel-mode').checked;
+  $('img-batch-bar').style.display = on ? 'flex' : 'none';
+  $('images-grid').classList.toggle('sel-mode-active', on);
+  const n = selectedImageRels.size;
+  const delBtn = $('btn-img-del-sel');
+  if(delBtn){
+    const perm = $('img-batch-perm')?.checked;
+    delBtn.textContent = perm ? `Permanently Delete (${n})` : `Delete Selected (${n})`;
+    delBtn.disabled = n === 0;
+  }
 }
 
 async function loadImages(append = false){
   if(!append){
     imgOffset = 0;
     imgItems = [];
+    selectedImageRels.clear();
     $('images-grid').innerHTML = '';
+    syncBatchBar();
   }
   const chip = $('img-mtag-chip');
   if(activeModelTag){
@@ -1130,7 +1610,7 @@ async function loadImages(append = false){
       model_tag: activeModelTag,
       starred_only: $('img-starred').checked,
       sort: $('img-sort').value,
-      limit: 48,
+      limit: 60,
       offset: imgOffset
     });
     imgTotal = r.total || 0;
@@ -1147,57 +1627,27 @@ async function loadImages(append = false){
     }
     for(const im of batch){
       const card = document.createElement('div');
-      card.className = 'mcard';
+      card.className = 'mcard img-card';
+      card.dataset.rel = im.rel_path;
+      if(selectedImageRels.has(im.rel_path)) card.classList.add('selected');
 
       const wrap = document.createElement('div');
       wrap.className = 'img-wrap';
+
+      const chk = document.createElement('div');
+      chk.className = 'sel-check';
+      chk.textContent = '✓';
+      wrap.appendChild(chk);
 
       const img = document.createElement('img');
       img.loading = 'lazy';
       img.src = mediaUrl(im.image_url);
       img.alt = im.filename;
-      img.onclick = () => openImageModal(im.rel_path);
       wrap.appendChild(img);
-
-      const fsBtn = document.createElement('button');
-      fsBtn.className = 'fs-open-btn';
-      fsBtn.type = 'button';
-      fsBtn.title = 'Full screen';
-      fsBtn.textContent = '⛶';
-      fsBtn.onclick = e => {
-        e.stopPropagation();
-        const slides = imgItems.map(x => ({
-          src: mediaUrl(x.image_url),
-          title: x.filename,
-          sub: `${x.rel_path} • ${x.width || '?'}×${x.height || '?'} • ${(x.size_bytes / 1048576).toFixed(2)} MB`,
-          rel_path: x.rel_path,
-          starred: !!x.starred,
-        }));
-        const idx = Math.max(0, imgItems.findIndex(x => x.rel_path === im.rel_path));
-        openFullscreenViewer(slides, idx, 'gallery');
-      };
-      wrap.appendChild(fsBtn);
-
-      card.appendChild(wrap);
-
-      if(im.width && im.height){
-        const db = document.createElement('span');
-        db.className = 'dim-badge';
-        db.textContent = `${im.width}×${im.height}`;
-        card.appendChild(db);
-      }
-      if($('img-sel-mode').checked){
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.className = 'img-batch-chk';
-        cb.dataset.rel = im.rel_path;
-        cb.style.cssText = 'position:absolute;bottom:10px;right:10px;width:18px;height:18px;z-index:4;cursor:pointer';
-        cb.onclick = e => { e.stopPropagation(); updateImgBatchBtn(); };
-        card.appendChild(cb);
-      }
 
       const star = document.createElement('button');
       star.className = 'star-btn';
+      star.type = 'button';
       star.textContent = im.starred ? '★' : '☆';
       star.onclick = async e => {
         e.stopPropagation();
@@ -1207,40 +1657,45 @@ async function loadImages(append = false){
           star.textContent = im.starred ? '★' : '☆';
         }catch(err){ toast(err.message); }
       };
-      card.appendChild(star);
+      wrap.appendChild(star);
 
       const body = document.createElement('div');
       body.className = 'mb';
-
       const title = document.createElement('div');
       title.className = 'mt';
-      title.title = im.rel_path;
+      title.title = im.filename;
       title.textContent = im.filename;
+      const loc = document.createElement('div');
+      loc.className = 'sub';
+      loc.title = im.folder || 'Root';
+      loc.textContent = im.folder || 'Root';
+      body.append(title, loc);
 
-      const tags = document.createElement('div');
-      tags.className = 'tags';
-      for(const m of (im.models || []).slice(0, 6)){
-        const pill = document.createElement('span');
-        pill.className = `tag click ${modelTagClass(m.role)}`;
-        const w = m.strength != null ? ` ${m.strength.toFixed(2)}` : '';
-        pill.textContent = `${m.role}: ${m.display_name}${w}`;
-        pill.title = m.found_locally ? `Inspect local model (${m.local_rel_path})` : 'Search on CivitAI';
-        pill.onclick = e => { e.stopPropagation(); inspectUsedModel(m); };
-        tags.appendChild(pill);
-      }
-      for(const ut of (im.user_tags || [])){
-        const t = document.createElement('span');
-        t.className = 'tag';
-        t.textContent = `#${ut}`;
-        tags.appendChild(t);
-      }
-
-      const sub = document.createElement('div');
-      sub.className = 'sub';
-      sub.textContent = im.folder ? `${im.folder} • ${(im.size_bytes / 1024).toFixed(0)} KB` : `${(im.size_bytes / 1024).toFixed(0)} KB`;
-
-      body.append(title, tags, sub);
-      card.appendChild(body);
+      card.append(wrap, body);
+      card.onclick = () => {
+        if($('img-sel-mode').checked){
+          if(selectedImageRels.has(im.rel_path)){
+            selectedImageRels.delete(im.rel_path);
+            card.classList.remove('selected');
+          }else{
+            selectedImageRels.add(im.rel_path);
+            card.classList.add('selected');
+          }
+          syncBatchBar();
+        }else{
+          const slides = imgItems.map(x => ({
+            mode: 'gallery',
+            src: mediaUrl(x.image_url),
+            title: x.filename,
+            sub: x.rel_path,
+            rel_path: x.rel_path,
+            starred: !!x.starred,
+            localItem: x,
+          }));
+          const idx = Math.max(0, imgItems.findIndex(x => x.rel_path === im.rel_path));
+          openImageViewer(slides, idx);
+        }
+      };
       grid.appendChild(card);
     }
   }catch(e){
@@ -1248,129 +1703,351 @@ async function loadImages(append = false){
   }
 }
 
-async function openImageModal(relPath){
-  try{
-    const detail = await rpc('ai.images_detail', { rel_path: relPath });
-    const im = detail.item;
-    const card = $('img-modal-card');
-    card.innerHTML = `
+function showIvHud(){
+  const st = $('iv-stage');
+  st.classList.add('nav-visible');
+  clearTimeout(ivHideTimer);
+  ivHideTimer = setTimeout(() => st.classList.remove('nav-visible'), 2200);
+}
+
+function applyIvZoom(){
+  const img = $('iv-img');
+  if(!img) return;
+  const maxScale = 5;
+  ivZoom.scale = Math.max(1, Math.min(maxScale, ivZoom.scale));
+  if(ivZoom.scale <= 1.01){
+    ivZoom = { scale: 1, x: 0, y: 0 };
+  }
+  img.style.transform = `translate3d(${ivZoom.x}px, ${ivZoom.y}px, 0) scale(${ivZoom.scale})`;
+  $('iv-zoom-reset').textContent = ivZoom.scale > 1.02 ? `${ivZoom.scale.toFixed(1)}×` : 'Fit';
+}
+
+function renderIvMeta(sl, detail = null){
+  const pane = $('iv-meta');
+  pane.classList.toggle('hidden', !ivState.metaOpen);
+  if(sl.mode === 'community'){
+    const cm = sl.commItem || {};
+    const m = cm.meta || {};
+    const reacts = (cm.stats?.heartCount || 0) + (cm.stats?.likeCount || 0);
+    pane.innerHTML = `
       <div>
-        <img class="hero" id="im-hero" src="${esc(mediaUrl(im.image_url))}" alt="${esc(im.filename)}" style="cursor:zoom-in" title="Click for full screen" />
+        <div style="font-weight:700;font-size:15px">${esc(cm.username || 'Community Image')}</div>
+        <div class="sub">${cm.width || '?'}×${cm.height || '?'} • CivitAI #${cm.id || ''}${reacts ? ' • ❤ ' + reacts : ''}</div>
       </div>
-      <div style="display:flex;flex-direction:column;gap:10px">
-        <div class="row" style="justify-content:space-between">
-          <div>
-            <div style="font-weight:700;font-size:15px">${esc(im.filename)}</div>
-            <div class="sub">${esc(im.rel_path)} • ${im.width || '?'}×${im.height || '?'} • ${(im.size_bytes / 1048576).toFixed(2)} MB</div>
-          </div>
-          <div class="row">
-            <button class="btn primary" id="im-full">⛶ Fill Screen</button>
-            <button class="btn warn" id="im-star">${im.starred ? '★ Starred' : '☆ Star'}</button>
-            <button class="btn danger" id="im-del-top">🗑 Delete</button>
-            <button class="btn" onclick="$('img-modal').classList.remove('open')">Close</button>
-          </div>
-        </div>
-        <div>
-          <div class="sub" style="margin-bottom:4px">Models Used (click to inspect)</div>
-          <div class="tags" id="im-models"></div>
-        </div>
-        <div class="row">
-          <input id="im-tags" value="${esc((im.user_tags || []).join(', '))}" placeholder="Custom text tags (comma separated)…" style="flex:1" />
-          <button class="btn primary" id="im-save-tags">Save Tags</button>
-        </div>
-        <div class="row">
-          <input id="im-dest" value="${esc(im.folder)}" list="img-folder-list" placeholder="Move to folder…" style="flex:1" />
-          <button class="btn" id="im-move">Move</button>
-          <button class="btn danger" id="im-del">Delete</button>
-        </div>
-        ${(im.seed != null || im.steps != null || im.sampler) ? `<div class="tags">
-          ${im.sampler ? `<span class="tag">${esc(im.sampler)} ${esc(im.scheduler || '')}</span>` : ''}
-          ${im.steps != null ? `<span class="tag">Steps: ${im.steps}</span>` : ''}
-          ${im.cfg != null ? `<span class="tag">CFG: ${im.cfg}</span>` : ''}
-          ${im.seed != null ? `<span class="tag">Seed: ${im.seed}</span>` : ''}
-        </div>` : ''}
-        ${im.positive_prompt ? `<div><div class="sub">Positive Prompt</div><div class="log-box" style="max-height:110px">${esc(im.positive_prompt)}</div></div>` : ''}
-        ${im.negative_prompt ? `<div><div class="sub">Negative Prompt</div><div class="log-box" style="max-height:80px">${esc(im.negative_prompt)}</div></div>` : ''}
-        <div class="row">
-          ${im.positive_prompt ? `<button class="btn" id="im-copy-prompt">Copy Prompt</button>` : ''}
-          ${(detail.workflow_json || detail.prompt_json) ? `<button class="btn" id="im-copy-wf">Copy Workflow JSON</button>` : ''}
-        </div>
+      ${(m.sampler || m.steps != null || m.cfg != null || m.seed != null || m.model) ? `<div class="meta-kv">
+        ${m.model ? `<div class="meta-cell" style="grid-column:1/-1"><div class="k">Model</div><div class="v">${esc(m.model)}</div></div>` : ''}
+        ${m.sampler ? `<div class="meta-cell"><div class="k">Sampler</div><div class="v">${esc(m.sampler)}</div></div>` : ''}
+        ${m.steps != null ? `<div class="meta-cell"><div class="k">Steps</div><div class="v">${esc(m.steps)}</div></div>` : ''}
+        ${m.cfg != null ? `<div class="meta-cell"><div class="k">CFG</div><div class="v">${esc(m.cfg)}</div></div>` : ''}
+        ${m.seed != null ? `<div class="meta-cell"><div class="k">Seed</div><div class="v">${esc(m.seed)}</div></div>` : ''}
+      </div>` : '<div class="sub">No embedded generation metadata provided.</div>'}
+      ${m.prompt ? `<div><div class="sub">Positive Prompt</div><div class="log-box" style="max-height:140px">${esc(m.prompt)}</div></div>` : ''}
+      ${m.negative_prompt ? `<div><div class="sub">Negative Prompt</div><div class="log-box" style="max-height:100px">${esc(m.negative_prompt)}</div></div>` : ''}
+      <div class="row">
+        ${m.prompt ? `<button class="btn" id="iv-copy-prompt" type="button">Copy Prompt</button>` : ''}
+        <a class="btn" href="${esc(sl.src)}" target="_blank" rel="noopener">Open Original ↗</a>
       </div>
     `;
-    const mbox = $('im-models');
-    if(!(im.models || []).length){
-      mbox.innerHTML = '<span class="sub">No embedded ComfyUI model metadata found.</span>';
-    }else{
-      for(const m of im.models){
-        const btn = document.createElement('span');
-        btn.className = `tag click ${modelTagClass(m.role)}`;
-        const w = m.strength != null ? ` (${m.strength.toFixed(2)})` : '';
-        btn.textContent = `${m.role}: ${m.display_name}${w} ${m.found_locally ? '• Inspect' : '• CivitAI'}`;
-        btn.onclick = () => inspectUsedModel(m);
-        mbox.appendChild(btn);
+    if($('iv-copy-prompt')) $('iv-copy-prompt').onclick = () => { navigator.clipboard.writeText(m.prompt); toast('Copied prompt'); };
+    return;
+  }
+
+  const im = detail?.item || sl.localItem || {};
+  const cs = im.comfy_settings || {};
+  const wl = im.wiring_layout || null;
+  const settingsPairs = [];
+  if(im.sampler) settingsPairs.push(['Sampler', im.sampler]);
+  if(im.scheduler) settingsPairs.push(['Scheduler', im.scheduler]);
+  if(im.steps != null) settingsPairs.push(['Steps', im.steps]);
+  if(im.cfg != null) settingsPairs.push(['CFG', im.cfg]);
+  if(cs.guidance != null) settingsPairs.push(['Guidance', cs.guidance]);
+  if(cs.denoise != null) settingsPairs.push(['Denoise', cs.denoise]);
+  if(im.seed != null) settingsPairs.push(['Seed', im.seed]);
+  if(cs.clip_skip != null) settingsPairs.push(['CLIP Skip', cs.clip_skip]);
+  if(cs.shift != null) settingsPairs.push(['Shift', cs.shift]);
+  if(cs.latent_width && cs.latent_height) settingsPairs.push(['Latent', `${cs.latent_width}×${cs.latent_height}${cs.batch_size > 1 ? ' ×' + cs.batch_size : ''}`]);
+  if(cs.upscaler) settingsPairs.push(['Upscaler', cs.upscaler]);
+  if(cs.scale_by != null) settingsPairs.push(['Scale', `${cs.scale_by}×`]);
+  if(cs.upscale_method) settingsPairs.push(['Method', cs.upscale_method]);
+
+  const catHtml = (wl?.categories || []).map(c =>
+    `<div class="wire-cat-row" title="${esc((c.nodes || []).join(', '))}"><span>${esc(c.category)}</span><span class="tag">${c.count}</span></div>`
+  ).join('');
+
+  pane.innerHTML = `
+    <div>
+      <div style="font-weight:700;font-size:15px;word-break:break-word">${esc(im.filename || sl.title)}</div>
+      <div class="sub">${esc(im.rel_path || sl.rel_path)} • ${im.width || '?'}×${im.height || '?'} • ${((im.size_bytes || 0) / 1048576).toFixed(2)} MB</div>
+    </div>
+    <div class="glass card" style="padding:10px;gap:8px">
+      <div class="row" style="justify-content:space-between">
+        <button class="btn warn" id="iv-meta-star" type="button">${im.starred ? '★ Starred' : '☆ Star'}</button>
+        <button class="btn danger" id="iv-del" type="button">🗑 Delete</button>
+      </div>
+      <label class="chk-pill" style="min-height:32px;font-size:12px"><input type="checkbox" id="iv-perm" /> Permanent delete (skip Recycle Bin)</label>
+    </div>
+    <div>
+      <div class="sub" style="margin-bottom:5px;font-weight:650">Linked Models (tap to open)</div>
+      <div class="tags" id="iv-models"></div>
+    </div>
+    ${wl ? `<div class="glass card" style="padding:10px;gap:8px">
+      <div class="row" style="justify-content:space-between">
+        <span class="sub" style="font-weight:650">Wiring Layout</span>
+        <span class="tag cyan">${esc(wl.family)}</span>
+      </div>
+      <div class="sub">${wl.node_count} nodes • ${wl.link_count} links • ${wl.sampler_passes} pass(es)</div>
+      ${(wl.subfamilies || []).length ? `<div class="tags">${wl.subfamilies.map(sf => `<span class="tag violet">${esc(sf)}</span>`).join('')}</div>` : ''}
+      ${catHtml ? `<details><summary class="sub" style="cursor:pointer">Node Category Breakdown</summary><div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">${catHtml}</div></details>` : ''}
+    </div>` : ''}
+    ${settingsPairs.length ? `<div>
+      <div class="sub" style="margin-bottom:5px;font-weight:650">ComfyUI Settings</div>
+      <div class="meta-kv">${settingsPairs.map(([k, v]) => `<div class="meta-cell"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('')}</div>
+    </div>` : ''}
+    <div class="row">
+      <input id="iv-tags" value="${esc((im.user_tags || []).join(', '))}" placeholder="Custom tags (comma separated)…" style="flex:1;min-width:140px" />
+      <button class="btn primary" id="iv-save-tags" type="button">Save</button>
+    </div>
+    <div class="row">
+      <input id="iv-dest" value="${esc(im.folder || '')}" list="img-folder-list" placeholder="Move to folder…" style="flex:1;min-width:140px" />
+      <button class="btn" id="iv-move" type="button">Move</button>
+    </div>
+    ${im.positive_prompt ? `<div><div class="sub">Positive Prompt</div><div class="log-box" style="max-height:130px">${esc(im.positive_prompt)}</div></div>` : ''}
+    ${im.negative_prompt ? `<div><div class="sub">Negative Prompt</div><div class="log-box" style="max-height:90px">${esc(im.negative_prompt)}</div></div>` : ''}
+    <div class="row">
+      ${im.positive_prompt ? `<button class="btn" id="iv-copy-prompt" type="button">Copy Prompt</button>` : ''}
+      ${(detail?.workflow_json || detail?.prompt_json) ? `<button class="btn" id="iv-copy-wf" type="button">Copy Workflow JSON</button>` : ''}
+    </div>
+  `;
+
+  const mbox = $('iv-models');
+  if(!(im.models || []).length){
+    mbox.innerHTML = '<span class="sub">No embedded ComfyUI model metadata found.</span>';
+  }else{
+    for(const m of im.models){
+      const pill = document.createElement('span');
+      pill.className = `tag click ${modelTagClass(m.role)}`;
+      const w = m.strength != null ? ` (${m.strength.toFixed(2)})` : '';
+      pill.textContent = `${m.role}: ${m.display_name}${w} ${m.found_locally ? '• Local' : '• CivitAI'}`;
+      pill.onclick = () => inspectUsedModel(m);
+      mbox.appendChild(pill);
+    }
+  }
+  $('iv-meta-star').onclick = () => $('iv-star').click();
+  $('iv-del').onclick = () => deleteCurrentIvSlide();
+  $('iv-save-tags').onclick = async () => {
+    const list = $('iv-tags').value.split(',').map(s => s.trim()).filter(Boolean);
+    await rpc('ai.images_set_meta', { rel_path: im.rel_path, tags: list });
+    toast('Saved image tags');
+    loadImages(false);
+  };
+  $('iv-move').onclick = async () => {
+    const r = await rpc('ai.images_move', { rel_path: im.rel_path, dest_folder: $('iv-dest').value.trim() });
+    toast('Moved to ' + r.new_rel_path);
+    closeImageViewer();
+    loadMeta();
+    loadImages(false);
+  };
+  if($('iv-copy-prompt')) $('iv-copy-prompt').onclick = () => { navigator.clipboard.writeText(im.positive_prompt); toast('Copied prompt'); };
+  if($('iv-copy-wf')) $('iv-copy-wf').onclick = () => { navigator.clipboard.writeText(detail.workflow_json || detail.prompt_json || ''); toast('Copied workflow JSON'); };
+}
+
+async function renderIvSlide(){
+  if(!ivState.slides.length){ closeImageViewer(); return; }
+  ivState.index = Math.max(0, Math.min(ivState.slides.length - 1, ivState.index));
+  const sl = ivState.slides[ivState.index];
+  ivZoom = { scale: 1, x: 0, y: 0 };
+  applyIvZoom();
+  $('iv-img').src = sl.src;
+  $('iv-counter').textContent = `${ivState.index + 1} / ${ivState.slides.length}`;
+  $('iv-prev').disabled = ivState.index <= 0;
+  $('iv-next').disabled = ivState.index >= ivState.slides.length - 1;
+  const isGal = sl.mode === 'gallery';
+  $('iv-star').style.display = isGal ? 'inline-flex' : 'none';
+  $('iv-del-hud').style.display = isGal ? 'inline-flex' : 'none';
+  if(isGal) $('iv-star').textContent = sl.starred ? '★ Starred' : '☆ Star';
+  renderIvMeta(sl, null);
+  showIvHud();
+
+  if(isGal && sl.rel_path){
+    const wantIdx = ivState.index;
+    try{
+      const detail = await rpc('ai.images_detail', { rel_path: sl.rel_path });
+      if($('img-viewer').classList.contains('open') && ivState.index === wantIdx){
+        sl.localItem = detail.item;
+        sl.starred = !!detail.item?.starred;
+        $('iv-star').textContent = sl.starred ? '★ Starred' : '☆ Star';
+        renderIvMeta(sl, detail);
       }
-    }
-
-    const openThisFullscreen = () => {
-      const list = imgItems.length ? imgItems : [im];
-      const slides = list.map(x => ({
-        src: mediaUrl(x.image_url),
-        title: x.filename,
-        sub: `${x.rel_path} • ${x.width || '?'}×${x.height || '?'} • ${(x.size_bytes / 1048576).toFixed(2)} MB`,
-        rel_path: x.rel_path,
-        starred: !!x.starred,
-      }));
-      const idx = Math.max(0, slides.findIndex(x => x.rel_path === im.rel_path));
-      openFullscreenViewer(slides, idx, 'gallery');
-    };
-    $('im-hero').onclick = openThisFullscreen;
-    $('im-full').onclick = openThisFullscreen;
-    $('im-del-top').onclick = () => $('im-del').click();
-
-    $('im-star').onclick = async () => {
-      const res = await rpc('ai.images_set_meta', { rel_path: im.rel_path, starred: !im.starred });
-      im.starred = !!res.meta?.starred;
-      $('im-star').textContent = im.starred ? '★ Starred' : '☆ Star';
-      loadImages(false);
-    };
-    $('im-save-tags').onclick = async () => {
-      const list = $('im-tags').value.split(',').map(s => s.trim()).filter(Boolean);
-      await rpc('ai.images_set_meta', { rel_path: im.rel_path, tags: list });
-      toast('Saved image tags');
-      loadImages(false);
-    };
-    $('im-move').onclick = async () => {
-      const r = await rpc('ai.images_move', { rel_path: im.rel_path, dest_folder: $('im-dest').value.trim() });
-      toast('Moved to ' + r.new_rel_path);
-      $('img-modal').classList.remove('open');
-      loadMeta();
-      loadImages(false);
-    };
-    $('im-del').onclick = async () => {
-      if(!confirm(`Delete "${im.filename}"?`)) return;
-      await rpc('ai.images_delete', { rel_path: im.rel_path });
-      toast('Deleted ' + im.filename);
-      $('img-modal').classList.remove('open');
-      loadImages(false);
-    };
-    if($('im-copy-prompt')){
-      $('im-copy-prompt').onclick = () => {
-        navigator.clipboard.writeText(im.positive_prompt);
-        toast('Copied prompt');
-      };
-    }
-    if($('im-copy-wf')){
-      $('im-copy-wf').onclick = () => {
-        navigator.clipboard.writeText(detail.workflow_json || detail.prompt_json || '');
-        toast('Copied workflow JSON');
-      };
-    }
-
-    $('img-modal').classList.add('open');
-  }catch(e){
-    toast('Inspect failed: ' + e.message);
+    }catch{}
   }
 }
+
+function openImageViewer(slides, startIndex = 0){
+  if(!slides || !slides.length) return;
+  ivState = { slides, index: startIndex, mode: slides[startIndex]?.mode || 'gallery', metaOpen: window.innerWidth >= 1000 };
+  $('img-viewer').classList.add('open');
+  document.body.style.overflow = 'hidden';
+  renderIvSlide();
+}
+
+function closeImageViewer(){
+  $('img-viewer').classList.remove('open');
+  clearTimeout(ivHideTimer);
+  if(!$('mdl-modal').classList.contains('open')) document.body.style.overflow = '';
+}
+
+function stepIvSlide(delta){
+  const next = ivState.index + delta;
+  if(next < 0 || next >= ivState.slides.length) return;
+  ivState.index = next;
+  renderIvSlide();
+}
+
+async function deleteCurrentIvSlide(){
+  const sl = ivState.slides[ivState.index];
+  if(!sl || sl.mode !== 'gallery' || !sl.rel_path) return;
+  const permanent = Boolean($('iv-perm')?.checked);
+  const label = permanent ? `PERMANENTLY delete "${sl.title}" (bypasses Recycle Bin)?` : `Move "${sl.title}" to Recycle Bin / Trash?`;
+  if(!confirm(label)) return;
+  try{
+    await rpc('ai.images_delete', { rel_path: sl.rel_path, permanent });
+    toast(permanent ? `Permanently deleted ${sl.title}` : `Moved ${sl.title} to Recycle Bin`);
+    ivState.slides.splice(ivState.index, 1);
+    imgItems = imgItems.filter(x => x.rel_path !== sl.rel_path);
+    if(!ivState.slides.length) closeImageViewer();
+    else { if(ivState.index >= ivState.slides.length) ivState.index = ivState.slides.length - 1; renderIvSlide(); }
+    loadImages(false);
+  }catch(e){ toast('Delete failed: ' + e.message); }
+}
+
+$('iv-close').onclick = closeImageViewer;
+$('iv-prev').onclick = e => { e.stopPropagation(); stepIvSlide(-1); };
+$('iv-next').onclick = e => { e.stopPropagation(); stepIvSlide(1); };
+$('iv-zoom-reset').onclick = e => {
+  e.stopPropagation();
+  ivZoom = ivZoom.scale > 1.02 ? { scale: 1, x: 0, y: 0 } : { scale: 2.2, x: 0, y: 0 };
+  applyIvZoom();
+  showIvHud();
+};
+$('iv-meta-toggle').onclick = e => {
+  e.stopPropagation();
+  ivState.metaOpen = !ivState.metaOpen;
+  $('iv-meta').classList.toggle('hidden', !ivState.metaOpen);
+  showIvHud();
+};
+$('iv-star').onclick = async e => {
+  e.stopPropagation();
+  const sl = ivState.slides[ivState.index];
+  if(!sl || !sl.rel_path) return;
+  try{
+    const res = await rpc('ai.images_set_meta', { rel_path: sl.rel_path, starred: !sl.starred });
+    sl.starred = !!res.meta?.starred;
+    if(sl.localItem) sl.localItem.starred = sl.starred;
+    $('iv-star').textContent = sl.starred ? '★ Starred' : '☆ Star';
+    if($('iv-meta-star')) $('iv-meta-star').textContent = sl.starred ? '★ Starred' : '☆ Star';
+    loadImages(false);
+  }catch(err){ toast(err.message); }
+};
+$('iv-del-hud').onclick = e => { e.stopPropagation(); deleteCurrentIvSlide(); };
+
+// Pinch-to-zoom, pan, double-tap, wheel zoom, swipe navigation & auto-hide arrows
+(function wireIvGestures(){
+  const stage = $('iv-stage');
+  let pinchStartDist = 0;
+  let pinchStartScale = 1;
+  let dragStart = null;
+  let swipeStart = null;
+  let lastTapAt = 0;
+
+  stage.addEventListener('pointermove', () => showIvHud());
+  stage.addEventListener('pointerdown', e => {
+    if(e.target.closest('button')) return;
+    showIvHud();
+    if(e.pointerType === 'mouse' && ivZoom.scale > 1.02){
+      dragStart = { x: e.clientX - ivZoom.x, y: e.clientY - ivZoom.y };
+    }
+  });
+  stage.addEventListener('pointermove', e => {
+    if(dragStart && e.pointerType === 'mouse'){
+      ivZoom.x = e.clientX - dragStart.x;
+      ivZoom.y = e.clientY - dragStart.y;
+      applyIvZoom();
+    }
+  });
+  stage.addEventListener('pointerup', () => { dragStart = null; });
+  stage.addEventListener('wheel', e => {
+    e.preventDefault();
+    showIvHud();
+    const factor = e.deltaY < 0 ? 1.18 : 0.85;
+    ivZoom.scale *= factor;
+    applyIvZoom();
+  }, { passive: false });
+
+  stage.addEventListener('touchstart', e => {
+    if(e.target.closest('button')) return;
+    showIvHud();
+    if(e.touches.length === 2){
+      const dx = e.touches[1].clientX - e.touches[0].clientX;
+      const dy = e.touches[1].clientY - e.touches[0].clientY;
+      pinchStartDist = Math.hypot(dx, dy);
+      pinchStartScale = ivZoom.scale;
+      swipeStart = null;
+      dragStart = null;
+    }else if(e.touches.length === 1){
+      const now = Date.now();
+      if(now - lastTapAt < 280){
+        ivZoom = ivZoom.scale > 1.1 ? { scale: 1, x: 0, y: 0 } : { scale: 2.2, x: 0, y: 0 };
+        applyIvZoom();
+      }
+      lastTapAt = now;
+      if(ivZoom.scale > 1.02){
+        dragStart = { x: e.touches[0].clientX - ivZoom.x, y: e.touches[0].clientY - ivZoom.y };
+        swipeStart = null;
+      }else{
+        swipeStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        dragStart = null;
+      }
+    }
+  }, { passive: true });
+
+  stage.addEventListener('touchmove', e => {
+    if(e.touches.length === 2 && pinchStartDist > 0){
+      e.preventDefault();
+      const dx = e.touches[1].clientX - e.touches[0].clientX;
+      const dy = e.touches[1].clientY - e.touches[0].clientY;
+      ivZoom.scale = pinchStartScale * (Math.hypot(dx, dy) / pinchStartDist);
+      applyIvZoom();
+    }else if(e.touches.length === 1 && dragStart){
+      e.preventDefault();
+      ivZoom.x = e.touches[0].clientX - dragStart.x;
+      ivZoom.y = e.touches[0].clientY - dragStart.y;
+      applyIvZoom();
+    }
+  }, { passive: false });
+
+  stage.addEventListener('touchend', e => {
+    if(e.touches.length < 2) pinchStartDist = 0;
+    if(swipeStart && e.changedTouches.length && ivZoom.scale <= 1.02){
+      const dx = e.changedTouches[0].clientX - swipeStart.x;
+      const dy = e.changedTouches[0].clientY - swipeStart.y;
+      if(Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.2){
+        stepIvSlide(dx < 0 ? 1 : -1);
+      }
+    }
+    if(e.touches.length === 0){ dragStart = null; swipeStart = null; }
+  }, { passive: true });
+})();
+
+document.addEventListener('keydown', e => {
+  if($('img-viewer').classList.contains('open')){
+    if(e.key === 'Escape') closeImageViewer();
+    else if(e.key === 'ArrowLeft') stepIvSlide(-1);
+    else if(e.key === 'ArrowRight') stepIvSlide(1);
+    else if(e.key === 'Delete' && ivState.slides[ivState.index]?.mode === 'gallery') deleteCurrentIvSlide();
+  }else if($('mdl-modal').classList.contains('open') && e.key === 'Escape'){
+    closeModelViewer();
+  }
+});
 
 async function loadComfyComponents(checkRemote = false){
   $('comfy-summary').textContent = checkRemote ? 'Fetching remote git tags & updates…' : 'Inspecting ComfyUI components…';
@@ -1771,27 +2448,16 @@ async function searchCivitai(scrollToTop = false){
         img.loading = 'lazy';
         img.src = it.thumb_url;
         img.alt = it.name || '';
-        img.title = 'Click to view full screen';
-        img.onclick = () => {
-          const urls = [];
-          const pushUrl = u => { if(u && !urls.includes(u)) urls.push(u); };
-          pushUrl(it.thumb_url);
-          for(const v of (it.versions || [])){
-            for(const u of (v.preview_urls || [])) pushUrl(u);
-            pushUrl(v.preview_url);
-          }
-          const slides = urls.map((u, idx) => ({
-            src: u,
-            title: it.name || 'CivitAI Preview',
-            sub: `${it.model_type || ''}${it.creator ? ' • by ' + it.creator : ''} • Image ${idx + 1}/${urls.length}`,
-          }));
-          openFullscreenViewer(slides, 0, 'civitai');
-        };
+        img.style.cursor = 'pointer';
+        img.title = 'Open model viewer';
+        img.onclick = () => openModelViewer({ civitaiCard: it });
         card.appendChild(img);
       }else{
         const np = document.createElement('div');
         np.className = 'no-prev';
         np.textContent = 'No Preview';
+        np.style.cursor = 'pointer';
+        np.onclick = () => openModelViewer({ civitaiCard: it });
         card.appendChild(np);
       }
 
@@ -1800,8 +2466,10 @@ async function searchCivitai(scrollToTop = false){
 
       const title = document.createElement('div');
       title.className = 'mt';
+      title.style.cursor = 'pointer';
       title.title = it.name;
       title.textContent = it.name;
+      title.onclick = () => openModelViewer({ civitaiCard: it });
 
       const tags = document.createElement('div');
       tags.className = 'tags';
@@ -1857,7 +2525,9 @@ async function searchCivitai(scrollToTop = false){
             base_model: v.base_model,
             preview_url: v.preview_url,
             tags: (it.tags || []).slice(0, 8),
-            nsfw: !!it.nsfw
+            nsfw: !!it.nsfw,
+            description: it.description || v.description || '',
+            trained_words: v.trained_words || [],
           });
           toast('Download started: ' + f.name);
           pollDownloads();
@@ -1880,136 +2550,6 @@ async function searchCivitai(scrollToTop = false){
     $('civ-summary').textContent = 'CivitAI error: ' + e.message;
   }
 }
-
-function applyFsFitMode(){
-  const stage = $('fs-stage');
-  const zBtn = $('fs-zoom');
-  stage.classList.remove('fill', 'zoomed');
-  if(fsState.fitMode === 'fill'){
-    stage.classList.add('fill');
-    zBtn.textContent = 'Fill';
-  }else if(fsState.fitMode === 'zoom'){
-    stage.classList.add('zoomed');
-    zBtn.textContent = '1:1';
-  }else{
-    zBtn.textContent = 'Fit';
-  }
-}
-
-function renderFsSlide(){
-  if(!fsState.slides.length){
-    closeFullscreenViewer();
-    return;
-  }
-  fsState.index = Math.max(0, Math.min(fsState.slides.length - 1, fsState.index));
-  const sl = fsState.slides[fsState.index];
-  $('fs-img').src = sl.src;
-  $('fs-title').textContent = sl.title || 'Image';
-  $('fs-sub').textContent = sl.sub || '';
-  $('fs-counter').textContent = `${fsState.index + 1} / ${fsState.slides.length}`;
-  $('fs-prev').disabled = fsState.index <= 0;
-  $('fs-next').disabled = fsState.index >= fsState.slides.length - 1;
-  const isGal = fsState.mode === 'gallery';
-  $('fs-star').style.display = isGal ? 'inline-flex' : 'none';
-  $('fs-info').style.display = isGal ? 'inline-flex' : 'none';
-  $('fs-del').style.display = isGal ? 'inline-flex' : 'none';
-  if(isGal){
-    $('fs-star').textContent = sl.starred ? '★ Starred' : '☆ Star';
-  }
-  applyFsFitMode();
-}
-
-function openFullscreenViewer(slides, startIndex = 0, mode = 'gallery'){
-  if(!slides || !slides.length) return;
-  fsState = { slides, index: startIndex, mode, fitMode: 'fit' };
-  $('fs-viewer').classList.add('open');
-  document.body.style.overflow = 'hidden';
-  renderFsSlide();
-}
-
-function closeFullscreenViewer(){
-  $('fs-viewer').classList.remove('open');
-  document.body.style.overflow = '';
-}
-
-function stepFsSlide(delta){
-  const next = fsState.index + delta;
-  if(next < 0 || next >= fsState.slides.length) return;
-  fsState.index = next;
-  fsState.fitMode = 'fit';
-  renderFsSlide();
-}
-
-$('fs-close').onclick = closeFullscreenViewer;
-$('fs-prev').onclick = () => stepFsSlide(-1);
-$('fs-next').onclick = () => stepFsSlide(1);
-const cycleFsFit = () => {
-  fsState.fitMode = fsState.fitMode === 'fit' ? 'fill' : (fsState.fitMode === 'fill' ? 'zoom' : 'fit');
-  applyFsFitMode();
-};
-$('fs-zoom').onclick = cycleFsFit;
-$('fs-img').onclick = cycleFsFit;
-
-$('fs-star').onclick = async () => {
-  const sl = fsState.slides[fsState.index];
-  if(!sl || !sl.rel_path) return;
-  try{
-    const res = await rpc('ai.images_set_meta', { rel_path: sl.rel_path, starred: !sl.starred });
-    sl.starred = !!res.meta?.starred;
-    const item = imgItems.find(x => x.rel_path === sl.rel_path);
-    if(item) item.starred = sl.starred;
-    renderFsSlide();
-    loadImages(false);
-  }catch(e){ toast(e.message); }
-};
-
-$('fs-info').onclick = () => {
-  const sl = fsState.slides[fsState.index];
-  closeFullscreenViewer();
-  if(sl?.rel_path) openImageModal(sl.rel_path);
-};
-
-$('fs-del').onclick = async () => {
-  const sl = fsState.slides[fsState.index];
-  if(!sl || !sl.rel_path) return;
-  if(!confirm(`Delete "${sl.title}"?`)) return;
-  try{
-    await rpc('ai.images_delete', { rel_path: sl.rel_path });
-    toast('Deleted ' + sl.title);
-    fsState.slides.splice(fsState.index, 1);
-    imgItems = imgItems.filter(x => x.rel_path !== sl.rel_path);
-    if($('img-modal').classList.contains('open')) $('img-modal').classList.remove('open');
-    if(!fsState.slides.length){
-      closeFullscreenViewer();
-    }else{
-      if(fsState.index >= fsState.slides.length) fsState.index = fsState.slides.length - 1;
-      renderFsSlide();
-    }
-    loadImages(false);
-  }catch(e){ toast('Delete failed: ' + e.message); }
-};
-
-let fsTouchX = null;
-$('fs-stage').addEventListener('touchstart', e => {
-  if(fsState.fitMode === 'zoom' || e.touches.length !== 1){ fsTouchX = null; return; }
-  fsTouchX = e.touches[0].clientX;
-}, { passive: true });
-$('fs-stage').addEventListener('touchend', e => {
-  if(fsTouchX == null || !e.changedTouches.length) return;
-  const dx = e.changedTouches[0].clientX - fsTouchX;
-  fsTouchX = null;
-  if(Math.abs(dx) > 55){
-    stepFsSlide(dx < 0 ? 1 : -1);
-  }
-}, { passive: true });
-
-document.addEventListener('keydown', e => {
-  if(!$('fs-viewer').classList.contains('open')) return;
-  if(e.key === 'Escape') closeFullscreenViewer();
-  else if(e.key === 'ArrowLeft') stepFsSlide(-1);
-  else if(e.key === 'ArrowRight') stepFsSlide(1);
-  else if(e.key === 'Delete' && fsState.mode === 'gallery') $('fs-del').click();
-});
 
 function switchView(view, force = false){
   currentActiveView = view;
@@ -2149,8 +2689,9 @@ document.querySelectorAll('#nav button').forEach(btn => {
   btn.onclick = () => switchView(btn.dataset.view);
 });
 
-$('img-modal').onclick = e => { if(e.target === $('img-modal')) $('img-modal').classList.remove('open'); };
-$('mdl-modal').onclick = e => { if(e.target === $('mdl-modal')) $('mdl-modal').classList.remove('open'); };
+$('mv-close').onclick = closeModelViewer;
+$('img-viewer').onclick = e => { if(e.target === $('img-viewer')) closeImageViewer(); };
+$('mdl-modal').onclick = e => { if(e.target === $('mdl-modal')) closeModelViewer(); };
 $('settings-modal').onclick = e => { if(e.target === $('settings-modal')) $('settings-modal').classList.remove('open'); };
 $('btn-open-settings').onclick = () => $('settings-modal').classList.add('open');
 $('btn-close-settings').onclick = () => $('settings-modal').classList.remove('open');
@@ -2222,18 +2763,33 @@ $('civ-page-sel-top').onchange = e => civJump(e.target);
 $('civ-page-sel-bot').onchange = e => civJump(e.target);
 
 $('img-sel-mode').onchange = () => {
-  const on = $('img-sel-mode').checked;
-  $('btn-img-sel-all').style.display = on ? 'inline-flex' : 'none';
-  $('btn-img-del-sel').style.display = on ? 'inline-flex' : 'none';
-  loadImages(false);
+  if(!$('img-sel-mode').checked) selectedImageRels.clear();
+  document.querySelectorAll('.img-card').forEach(c => c.classList.toggle('selected', selectedImageRels.has(c.dataset.rel)));
+  syncBatchBar();
 };
-$('btn-img-sel-all').onclick = () => { document.querySelectorAll('.img-batch-chk').forEach(c => c.checked = true); updateImgBatchBtn(); };
+$('img-batch-perm').onchange = syncBatchBar;
+$('btn-img-sel-all').onclick = () => {
+  imgItems.forEach(x => selectedImageRels.add(x.rel_path));
+  document.querySelectorAll('.img-card').forEach(c => c.classList.add('selected'));
+  syncBatchBar();
+};
+$('btn-img-sel-clear').onclick = () => {
+  selectedImageRels.clear();
+  document.querySelectorAll('.img-card').forEach(c => c.classList.remove('selected'));
+  syncBatchBar();
+};
 $('btn-img-del-sel').onclick = async () => {
-  const rel_paths = Array.from(document.querySelectorAll('.img-batch-chk:checked')).map(c => c.dataset.rel);
-  if(!rel_paths.length || !confirm(`Delete ${rel_paths.length} selected output image(s)?`)) return;
+  const rel_paths = Array.from(selectedImageRels);
+  const permanent = Boolean($('img-batch-perm').checked);
+  if(!rel_paths.length) return;
+  const msg = permanent
+    ? `PERMANENTLY delete ${rel_paths.length} image(s)? This bypasses Recycle Bin / Trash!`
+    : `Move ${rel_paths.length} image(s) to Recycle Bin / Trash?`;
+  if(!confirm(msg)) return;
   try{
-    const r = await rpc('ai.images_batch_delete', { rel_paths });
-    toast(`Deleted ${r.deleted} image(s)`);
+    const r = await rpc('ai.images_batch_delete', { rel_paths, permanent });
+    toast(permanent ? `Permanently deleted ${r.deleted} image(s)` : `Moved ${r.deleted} image(s) to Recycle Bin`);
+    selectedImageRels.clear();
     loadImages(false);
   }catch(e){ toast('Batch delete failed: ' + e.message); }
 };
@@ -2387,7 +2943,7 @@ $('btn-civ-key-clear').onclick = async () => {
   loadCivitaiEnums();
   pollDownloads();
   setInterval(pollDownloads, 2500);
-  const initial = ['local','images','sorter','civitai','comfy','workflows','trainer'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'local';
+  const initial = ['images','local','civitai','sorter','comfy','workflows','trainer'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'images';
   switchView(initial);
 })();
 </script>

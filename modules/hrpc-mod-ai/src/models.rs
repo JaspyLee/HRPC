@@ -145,6 +145,10 @@ pub struct LocalModelItem {
     pub version_id: Option<u64>,
     pub tags: Vec<String>,
     pub nsfw: bool,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub trained_words: Vec<String>,
 }
 
 fn find_sidecar_json(model_path: &Path) -> Option<Value> {
@@ -341,6 +345,27 @@ pub fn list_models(
             .and_then(|s| s.get("Nsfw").or_else(|| s.get("nsfw")))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let description = sidecar
+            .as_ref()
+            .and_then(|s| {
+                s.get("ModelDescription")
+                    .or_else(|| s.get("description"))
+                    .or_else(|| s.get("Description"))
+                    .or_else(|| s.get("notes"))
+                    .and_then(|v| v.as_str())
+            })
+            .unwrap_or("")
+            .to_string();
+        let trained_words: Vec<String> = sidecar
+            .as_ref()
+            .and_then(|s| s.get("TrainedWords").or_else(|| s.get("trainedWords")))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         items.push(LocalModelItem {
             rel_path: rel_posix,
@@ -356,6 +381,8 @@ pub fn list_models(
             version_id,
             tags,
             nsfw,
+            description,
+            trained_words,
         });
     }
 
@@ -634,6 +661,8 @@ mod tests {
             version_id: None,
             tags: vec![],
             nsfw: false,
+            description: String::new(),
+            trained_words: vec![],
         };
         assert_eq!(classify_theme(&lora), "Quality Modifiers");
     }

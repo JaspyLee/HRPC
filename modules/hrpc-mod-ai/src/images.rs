@@ -34,6 +34,38 @@ pub struct UsedModelTag {
     pub found_locally: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ComfySettingsSummary {
+    pub denoise: Option<f64>,
+    pub clip_skip: Option<i64>,
+    pub guidance: Option<f64>,
+    pub shift: Option<f64>,
+    pub latent_width: Option<u64>,
+    pub latent_height: Option<u64>,
+    pub batch_size: Option<u64>,
+    pub upscaler: Option<String>,
+    pub scale_by: Option<f64>,
+    pub upscale_method: Option<String>,
+    pub sampler_passes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WiringCategoryCount {
+    pub category: String,
+    pub count: usize,
+    pub nodes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WiringLayoutSummary {
+    pub family: String,
+    pub subfamilies: Vec<String>,
+    pub node_count: usize,
+    pub link_count: usize,
+    pub sampler_passes: usize,
+    pub categories: Vec<WiringCategoryCount>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageItem {
     pub rel_path: String,
@@ -55,6 +87,14 @@ pub struct ImageItem {
     pub has_workflow: bool,
     pub starred: bool,
     pub user_tags: Vec<String>,
+    #[serde(default)]
+    pub comfy_settings: ComfySettingsSummary,
+    #[serde(default)]
+    pub wiring_layout: Option<WiringLayoutSummary>,
+    #[serde(default)]
+    pub wiring_family: String,
+    #[serde(default)]
+    pub wiring_subfamilies: Vec<String>,
 }
 
 fn meta_store_path() -> PathBuf {
@@ -196,6 +236,7 @@ struct ParsedMeta {
     cfg: Option<f64>,
     sampler: Option<String>,
     scheduler: Option<String>,
+    settings: ComfySettingsSummary,
 }
 
 fn push_unique_model(
@@ -320,6 +361,71 @@ fn extract_from_prompt_json(prompt: &Value, parsed: &mut ParsedMeta) {
         {
             parsed.seed = Some(sd);
         }
+        if parsed.settings.denoise.is_none()
+            && let Some(dn) = inputs.get("denoise").and_then(|v| v.as_f64())
+        {
+            parsed.settings.denoise = Some(dn);
+        }
+        if parsed.settings.clip_skip.is_none()
+            && let Some(cs) = inputs.get("stop_at_clip_layer").and_then(|v| v.as_i64())
+        {
+            parsed.settings.clip_skip = Some(cs);
+        }
+        if parsed.settings.guidance.is_none()
+            && (class_type.contains("fluxguidance") || inputs.contains_key("guidance"))
+            && let Some(g) = inputs.get("guidance").and_then(|v| v.as_f64())
+        {
+            parsed.settings.guidance = Some(g);
+        }
+        if parsed.settings.shift.is_none()
+            && (class_type.contains("modelsampling") || class_type.contains("auraflow"))
+            && let Some(sh) = inputs.get("shift").and_then(|v| v.as_f64())
+        {
+            parsed.settings.shift = Some(sh);
+        }
+        if class_type.contains("emptylatent") || class_type.contains("emptysd3latent") || class_type.contains("emptyflux") {
+            if parsed.settings.latent_width.is_none() {
+                parsed.settings.latent_width = inputs.get("width").and_then(|v| v.as_u64());
+            }
+            if parsed.settings.latent_height.is_none() {
+                parsed.settings.latent_height = inputs.get("height").and_then(|v| v.as_u64());
+            }
+            if parsed.settings.batch_size.is_none() {
+                parsed.settings.batch_size = inputs.get("batch_size").and_then(|v| v.as_u64());
+            }
+        }
+        if (class_type.contains("upscale") || class_type.contains("imagescaleby"))
+            && parsed.settings.scale_by.is_none()
+            && let Some(sb) = inputs.get("scale_by").or_else(|| inputs.get("upscale_by")).and_then(|v| v.as_f64())
+        {
+            parsed.settings.scale_by = Some(sb);
+        }
+        if (class_type.contains("upscale") || class_type.contains("imagescale"))
+            && parsed.settings.upscale_method.is_none()
+            && let Some(um) = inputs.get("upscale_method").and_then(|v| v.as_str())
+        {
+            parsed.settings.upscale_method = Some(um.to_string());
+        }
+        if (class_type.contains("upscalemodelloader") || class_type.contains("esrgan"))
+            && parsed.settings.upscaler.is_none()
+            && let Some(mn) = inputs.get("model_name").and_then(|v| v.as_str())
+        {
+            parsed.settings.upscaler = Some(mn.to_string());
+        }
+        if matches!(
+            class_type.as_str(),
+            "ksampler"
+                | "ksampleradvanced"
+                | "samplercustom"
+                | "samplercustomadvanced"
+                | "facedetailer"
+                | "detailerforeach"
+                | "detailerforeachdebug"
+                | "ultimatesdupscale"
+                | "ultimatesdupscaleno_upscale"
+        ) {
+            parsed.settings.sampler_passes += 1;
+        }
     }
 
     for (key, txt) in text_candidates {
@@ -401,6 +507,171 @@ fn match_local_model<'a>(raw_name: &str, catalog: &'a [LocalModelItem]) -> Optio
     })
 }
 
+fn classify_node_category(class_type: &str) -> &'static str {
+    let ct = class_type.to_ascii_lowercase();
+    if ct.contains("video") || ct.contains("wan") || ct.contains("ltxv") || ct.contains("audio") || ct.contains("vhs_") || ct.contains("hunyuan") {
+        "Video & Audio"
+    } else if ct.contains("detailer") || ct.contains("upscale") || ct.contains("esrgan") || ct.contains("seethrough") {
+        "Detailers & Upscale"
+    } else if ct.contains("controlnet") || ct.contains("ipadapter") || ct.contains("fluxguidance") || ct.contains("attention") || ct.contains("freeu") || ct.contains("pag") || ct.contains("regional") {
+        "ControlNet & Guidance"
+    } else if ct.contains("ksampler") || ct.contains("samplercustom") || ct.contains("samplerselect") || ct.contains("scheduler") || ct.contains("guider") || ct.contains("noise") {
+        "Sampling"
+    } else if ct.contains("cliptext") || ct.contains("conditioning") || ct.contains("wildcard") || ct.contains("prompt") {
+        "Conditioning"
+    } else if ct.contains("loader") || ct.contains("load") || ct.contains("gguf") || ct.contains("clipsetlastlayer") || ct.contains("modelsampling") {
+        "Loaders"
+    } else if ct.contains("latent") || ct.contains("vae") || ct.contains("image") && (ct.contains("scale") || ct.contains("crop") || ct.contains("composite") || ct.contains("mask")) {
+        "Latent & Image"
+    } else if ct.contains("save") || ct.contains("preview") || ct.contains("post") || ct.contains("color") || ct.contains("blend") || ct.contains("grain") {
+        "Post & Save"
+    } else {
+        "Utility"
+    }
+}
+
+fn analyze_wiring_layout(
+    prompt: Option<&Value>,
+    workflow: Option<&Value>,
+    parsed: &ParsedMeta,
+) -> Option<WiringLayoutSummary> {
+    let mut node_types: Vec<String> = Vec::new();
+    let mut link_count = 0usize;
+
+    if let Some(nodes) = prompt.and_then(|v| v.as_object()) {
+        for node in nodes.values() {
+            if let Some(ct) = node.get("class_type").and_then(|v| v.as_str()) {
+                node_types.push(ct.to_string());
+            }
+            if let Some(inputs) = node.get("inputs").and_then(|v| v.as_object()) {
+                for iv in inputs.values() {
+                    if let Some(arr) = iv.as_array()
+                        && arr.len() == 2
+                        && arr[0].is_string()
+                        && arr[1].is_u64()
+                    {
+                        link_count += 1;
+                    }
+                }
+            }
+        }
+    }
+    if node_types.is_empty()
+        && let Some(nodes) = workflow.and_then(|v| v.get("nodes")).and_then(|v| v.as_array())
+    {
+        for node in nodes {
+            if let Some(ct) = node.get("type").and_then(|v| v.as_str()) {
+                node_types.push(ct.to_string());
+            }
+        }
+    }
+    if link_count == 0
+        && let Some(links) = workflow.and_then(|v| v.get("links")).and_then(|v| v.as_array())
+    {
+        link_count = links.len();
+    }
+    if node_types.is_empty() {
+        return None;
+    }
+
+    let joined = node_types.join(" ").to_ascii_lowercase();
+    let lora_count = parsed.models.iter().filter(|m| m.0 == "lora").count();
+    let has_video = joined.contains("video") || joined.contains("vhs_") || joined.contains("wan") || joined.contains("ltxv") || joined.contains("svd");
+    let has_inpaint = joined.contains("inpaint") || joined.contains("setlatentnoisemask") || joined.contains("outpaint") || joined.contains("cropandstitch");
+    let has_controlnet = joined.contains("controlnet");
+    let has_ipadapter = joined.contains("ipadapter");
+    let has_detailer = joined.contains("facedetailer") || joined.contains("detailerforeach") || joined.contains("samloader") || joined.contains("ultralytics");
+    let has_upscale_model = joined.contains("upscalemodelloader") || joined.contains("esrgan") || joined.contains("imageupscalewithmodel") || joined.contains("ultimatesdupscale");
+    let has_latent_upscale = joined.contains("latentupscale");
+    let has_img2img = joined.contains("vaeencode") && !joined.contains("emptylatent") && !joined.contains("emptysd3latent") && !joined.contains("emptyflux");
+    let has_audio_3d = joined.contains("audio") || joined.contains("hunyuan3d") || joined.contains("trellis") || joined.contains("mesh");
+    let has_tiled = joined.contains("tiled") || joined.contains("tile");
+    let has_regional = joined.contains("regional") || joined.contains("condsetmask") || joined.contains("couple");
+    let has_flux_guidance = joined.contains("fluxguidance") || parsed.settings.guidance.is_some();
+    let has_shift = joined.contains("modelsamplingauraflow") || joined.contains("modelsamplingsd3") || parsed.settings.shift.is_some();
+    let has_gguf = joined.contains("gguf");
+    let has_wildcard = joined.contains("wildcard") || joined.contains("dynamicprompt");
+    let has_seg = joined.contains("segment") || joined.contains("sam2") || joined.contains("samloader") || joined.contains("mask");
+    let has_freeu_pag = joined.contains("freeu") || joined.contains("perturbedattention") || joined.contains("sag");
+    let has_post = joined.contains("color") || joined.contains("sharpen") || joined.contains("grain") || joined.contains("lut");
+    let has_sdxl_ill = joined.contains("sdxl") || parsed.models.iter().any(|m| {
+        let low = m.1.to_ascii_lowercase();
+        low.contains("illustrious") || low.contains("noob") || low.contains("pony") || low.contains("sdxl")
+    });
+
+    let family = if has_video {
+        "Video Generation"
+    } else if has_audio_3d {
+        "Audio / 3D / Multimodal"
+    } else if has_inpaint {
+        "Inpainting / Outpainting"
+    } else if has_controlnet {
+        "ControlNet / Guided"
+    } else if has_img2img {
+        "Image-to-Image / Edit"
+    } else if has_upscale_model && parsed.settings.sampler_passes == 0 {
+        "Upscale / Restoration"
+    } else {
+        "Text-to-Image"
+    }
+    .to_string();
+
+    let mut subfamilies = Vec::new();
+    let mut push_sf = |cond: bool, label: &str| {
+        if cond && !subfamilies.iter().any(|s: &String| s == label) {
+            subfamilies.push(label.to_string());
+        }
+    };
+    push_sf(parsed.settings.sampler_passes >= 2 || has_latent_upscale, "Hires Fix / Multi-Pass");
+    push_sf(has_detailer, "FaceDetailer / Impact Pack");
+    push_sf(has_controlnet, "ControlNet");
+    push_sf(has_ipadapter, "IP-Adapter");
+    push_sf(has_regional, "Regional / Attention");
+    push_sf(has_tiled, "Tiled VAE / Diffusion");
+    push_sf(has_upscale_model, "Model Upscaler");
+    push_sf(has_latent_upscale, "Latent Upscale");
+    push_sf(has_flux_guidance, "Flux / Guidance");
+    push_sf(has_shift, "AuraFlow / SD3 Shift");
+    push_sf(has_sdxl_ill, "SDXL / Illustrious");
+    push_sf(has_video, "Wan / Video");
+    push_sf(has_gguf, "GGUF / Quantized");
+    push_sf(parsed.settings.clip_skip.is_some(), "CLIP Skip");
+    push_sf(has_freeu_pag, "FreeU / PAG / SAG");
+    push_sf(lora_count >= 2, "Multi-LoRA Stack");
+    push_sf(has_wildcard, "Wildcards / Dynamic");
+    push_sf(has_seg, "Masking / Segmentation");
+    push_sf(has_post, "Post-Processing");
+
+    let mut cat_map: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+    let mut cat_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for nt in &node_types {
+        let cat = classify_node_category(nt);
+        *cat_counts.entry(cat).or_insert(0) += 1;
+        cat_map.entry(cat).or_default().insert(nt.clone());
+    }
+    let mut categories: Vec<WiringCategoryCount> = cat_counts
+        .into_iter()
+        .map(|(cat, count)| WiringCategoryCount {
+            category: cat.to_string(),
+            count,
+            nodes: cat_map
+                .remove(cat)
+                .map(|s| s.into_iter().take(12).collect())
+                .unwrap_or_default(),
+        })
+        .collect();
+    categories.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.category.cmp(&b.category)));
+
+    Some(WiringLayoutSummary {
+        family,
+        subfamilies,
+        node_count: node_types.len(),
+        link_count,
+        sampler_passes: parsed.settings.sampler_passes,
+        categories,
+    })
+}
+
 fn build_image_item(
     images_root: &Path,
     path: &Path,
@@ -436,17 +707,29 @@ fn build_image_item(
 
     let mut parsed = ParsedMeta::default();
     let has_workflow = texts.contains_key("prompt") || texts.contains_key("workflow");
-    if let Some(prompt_raw) = texts.get("prompt")
-        && let Ok(v) = serde_json::from_str::<Value>(prompt_raw)
-    {
-        extract_from_prompt_json(&v, &mut parsed);
+    let prompt_val = texts
+        .get("prompt")
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    let workflow_val = texts
+        .get("workflow")
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    if let Some(ref v) = prompt_val {
+        extract_from_prompt_json(v, &mut parsed);
     }
     if parsed.models.is_empty()
-        && let Some(wf_raw) = texts.get("workflow")
-        && let Ok(v) = serde_json::from_str::<Value>(wf_raw)
+        && let Some(ref v) = workflow_val
     {
-        extract_from_workflow_json(&v, &mut parsed);
+        extract_from_workflow_json(v, &mut parsed);
     }
+    let wiring_layout = analyze_wiring_layout(prompt_val.as_ref(), workflow_val.as_ref(), &parsed);
+    let wiring_family = wiring_layout
+        .as_ref()
+        .map(|w| w.family.clone())
+        .unwrap_or_default();
+    let wiring_subfamilies = wiring_layout
+        .as_ref()
+        .map(|w| w.subfamilies.clone())
+        .unwrap_or_default();
 
     let models = parsed
         .models
@@ -493,6 +776,10 @@ fn build_image_item(
         has_workflow,
         starred: rec.map(|r| r.starred).unwrap_or(false),
         user_tags: rec.map(|r| r.tags.clone()).unwrap_or_default(),
+        comfy_settings: parsed.settings,
+        wiring_layout,
+        wiring_family,
+        wiring_subfamilies,
     })
 }
 
@@ -600,11 +887,13 @@ pub fn list_images(
                 .collect::<Vec<_>>()
                 .join(" ");
             let hay = format!(
-                "{} {} {} {} {}",
+                "{} {} {} {} {} {} {}",
                 item.rel_path,
                 item.positive_prompt,
                 item.negative_prompt,
                 item.user_tags.join(" "),
+                item.wiring_family,
+                item.wiring_subfamilies.join(" "),
                 model_hay
             )
             .to_ascii_lowercase();
@@ -703,17 +992,28 @@ pub fn move_image(images_dir: &str, rel_path: &str, dest_folder: &str) -> Result
     Ok(new_rel)
 }
 
-pub fn delete_image(images_dir: &str, rel_path: &str) -> Result<Vec<String>, String> {
+pub fn delete_image(images_dir: &str, rel_path: &str, permanent: bool) -> Result<Vec<String>, String> {
     let root = Path::new(images_dir);
     let src = models::resolve_safe_path(root, rel_path)?;
     let mut removed = Vec::new();
-    fs::remove_file(&src).map_err(|e| format!("delete image: {e}"))?;
+    if permanent {
+        fs::remove_file(&src).map_err(|e| format!("delete image: {e}"))?;
+    } else {
+        hrpc_hal::trash_delete(&src).map_err(|e| format!("trash image: {e}"))?;
+    }
     removed.push(src.to_string_lossy().to_string());
 
     if let (Some(parent), Some(stem)) = (src.parent(), src.file_stem()) {
         let side_json = parent.join(format!("{}.json", stem.to_string_lossy()));
-        if side_json.exists() && fs::remove_file(&side_json).is_ok() {
-            removed.push(side_json.to_string_lossy().to_string());
+        if side_json.exists() {
+            let side_ok = if permanent {
+                fs::remove_file(&side_json).is_ok()
+            } else {
+                hrpc_hal::trash_delete(&side_json).is_ok()
+            };
+            if side_ok {
+                removed.push(side_json.to_string_lossy().to_string());
+            }
         }
     }
 
@@ -726,12 +1026,12 @@ pub fn delete_image(images_dir: &str, rel_path: &str) -> Result<Vec<String>, Str
     Ok(removed)
 }
 
-pub fn batch_delete_images(images_dir: &str, rel_paths: &[String]) -> Value {
+pub fn batch_delete_images(images_dir: &str, rel_paths: &[String], permanent: bool) -> Value {
     let mut deleted = 0usize;
     let mut failed = 0usize;
     let mut errors = Vec::new();
     for rel in rel_paths.iter().take(2000) {
-        match delete_image(images_dir, rel) {
+        match delete_image(images_dir, rel, permanent) {
             Ok(_) => deleted += 1,
             Err(e) => {
                 failed += 1;
@@ -745,6 +1045,7 @@ pub fn batch_delete_images(images_dir: &str, rel_paths: &[String]) -> Value {
         "ok": failed == 0,
         "deleted": deleted,
         "failed": failed,
+        "permanent": permanent,
         "errors": errors,
     })
 }
@@ -837,13 +1138,18 @@ mod tests {
         assert_eq!(hero.model_id, Some(778899));
         assert_eq!(hero.local_rel_path.as_deref(), Some("Lora/Flux/HeroStyle.safetensors"));
         assert!((hero.strength.unwrap() - 0.85).abs() < 0.01);
+        assert_eq!(it.wiring_family, "Text-to-Image");
+        assert!(it.wiring_subfamilies.iter().any(|s| s == "Multi-LoRA Stack"));
+        assert_eq!(it.comfy_settings.sampler_passes, 1);
 
         let batch = batch_delete_images(
             &base.join("Images").to_string_lossy(),
             &["rog-flow/test_gen.png".into(), "../bad.png".into()],
+            true,
         );
         assert_eq!(batch["deleted"], 1);
         assert_eq!(batch["failed"], 1);
+        assert_eq!(batch["permanent"], true);
 
         drop(_cfg_guard);
         let _ = fs::remove_dir_all(&base);

@@ -406,6 +406,8 @@ impl HrpcModule for AiModule {
                     preview_url: cached.latest_preview_url,
                     tags: local_item.map(|m| m.tags).unwrap_or_default(),
                     nsfw: false,
+                    description: None,
+                    trained_words: Vec::new(),
                     replace_old_rel: if replace_old { Some(rel.to_string()) } else { None },
                 };
                 let _guard = self.rt.enter();
@@ -511,8 +513,20 @@ impl HrpcModule for AiModule {
                     .get("rel_path")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| "missing 'rel_path'".to_string())?;
-                let removed = images::delete_image(&cfg.images_dir, rel)?;
-                Ok(json!({ "ok": true, "removed": removed }))
+                let permanent = params
+                    .get("permanent")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let dir = if !cfg.images_dir.is_empty() {
+                    cfg.images_dir.clone()
+                } else {
+                    Path::new(&cfg.comfy.root_dir)
+                        .join("output")
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                let removed = images::delete_image(&dir, rel, permanent)?;
+                Ok(json!({ "ok": true, "removed": removed, "permanent": permanent }))
             }
             "ai.images_batch_delete" => {
                 let rels: Vec<String> = params
@@ -527,6 +541,10 @@ impl HrpcModule for AiModule {
                 if rels.is_empty() {
                     return Err("missing 'rel_paths' array".into());
                 }
+                let permanent = params
+                    .get("permanent")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let dir = if !cfg.images_dir.is_empty() {
                     cfg.images_dir.clone()
                 } else {
@@ -535,7 +553,7 @@ impl HrpcModule for AiModule {
                         .to_string_lossy()
                         .into_owned()
                 };
-                Ok(images::batch_delete_images(&dir, &rels))
+                Ok(images::batch_delete_images(&dir, &rels, permanent))
             }
             "ai.comfy_components" => {
                 let check_remote = params
@@ -715,6 +733,28 @@ impl HrpcModule for AiModule {
                 ))?;
                 Ok(json!({ "model": card }))
             }
+            "ai.civitai_model_images" => {
+                let model_id = params
+                    .get("model_id")
+                    .and_then(|v| v.as_u64())
+                    .ok_or_else(|| "missing 'model_id'".to_string())?;
+                let ver_id = params.get("model_version_id").and_then(|v| v.as_u64());
+                let sort = params.get("sort").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let period = params.get("period").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let nsfw = params.get("nsfw").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let cursor = params.get("cursor").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(24) as u32;
+                self.rt.block_on(civitai::fetch_model_images(
+                    &cfg.civitai_api_key,
+                    model_id,
+                    ver_id,
+                    sort.as_deref(),
+                    period.as_deref(),
+                    nsfw.as_deref(),
+                    cursor.as_deref(),
+                    limit,
+                ))
+            }
             "ai.civitai_presets_list" => Ok(json!({ "presets": civitai::list_presets() })),
             "ai.civitai_presets_save" => {
                 let preset: civitai::CivitaiPreset =
@@ -745,8 +785,8 @@ impl HrpcModule for AiModule {
                     .get("target_lang")
                     .and_then(|v| v.as_str())
                     .unwrap_or("en");
-                let out = translate::translate_text(text, tl)?;
-                Ok(json!({ "ok": true, "translated": out }))
+                let (translated, detected_lang) = translate::translate_text(text, tl)?;
+                Ok(json!({ "ok": true, "translated": translated, "detected_lang": detected_lang }))
             }
             "ai.translate_batch" => {
                 let texts: Vec<String> = params

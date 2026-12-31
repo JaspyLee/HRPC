@@ -862,6 +862,8 @@ mod tests {
             version_id: Some(10),
             tags: vec!["style".into()],
             nsfw: false,
+            description: String::new(),
+            trained_words: vec![],
         }
     }
 
@@ -876,6 +878,7 @@ mod tests {
             rating: 4.9,
             thumbs_up: 0,
             tags: vec!["style".into()],
+            description: String::new(),
             installed: true,
             thumb_url: None,
             versions: vec![CivitaiVersion {
@@ -883,6 +886,8 @@ mod tests {
                 name: "v2.0".into(),
                 base_model: base.into(),
                 published_at: "2026-12-01".into(),
+                description: String::new(),
+                trained_words: vec![],
                 files: vec![CivitaiFile {
                     id: 1,
                     name: file_name.into(),

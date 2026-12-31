@@ -547,6 +547,39 @@ fn macos_nsfilemanager_trash(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+#[cfg(windows)]
+fn windows_recycle_bin(path: &Path) -> Result<PathBuf, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+        FO_DELETE, SHFILEOPSTRUCTW,
+    };
+
+    if !path.exists() && path.symlink_metadata().is_err() {
+        return Err(format!("trash source does not exist: {}", path.display()));
+    }
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let raw = abs.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let mut wide: Vec<u16> = std::ffi::OsStr::new(stripped).encode_wide().collect();
+    wide.push(0);
+    wide.push(0);
+
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(wide.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
+        ..Default::default()
+    };
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    if rc == 0 && !op.fAnyOperationsAborted.as_bool() {
+        Ok(path.to_path_buf())
+    } else {
+        Err(format!("SHFileOperationW failed (code {rc})"))
+    }
+}
+
 pub fn trash_delete(path: &Path) -> Result<PathBuf, String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -567,7 +600,11 @@ pub fn trash_delete(path: &Path) -> Result<PathBuf, String> {
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows_recycle_bin(path)
+    }
+    #[cfg(all(not(unix), not(windows)))]
     {
         let _ = path;
         Err("trash_delete not implemented on this OS".into())

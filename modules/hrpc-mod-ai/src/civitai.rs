@@ -30,6 +30,10 @@ pub struct CivitaiVersion {
     pub name: String,
     pub base_model: String,
     pub published_at: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub trained_words: Vec<String>,
     pub files: Vec<CivitaiFile>,
     pub preview_url: Option<String>,
     #[serde(default)]
@@ -49,6 +53,8 @@ pub struct CivitaiCard {
     #[serde(default)]
     pub thumbs_up: u64,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub description: String,
     pub installed: bool,
     pub thumb_url: Option<String>,
     pub versions: Vec<CivitaiVersion>,
@@ -219,6 +225,11 @@ fn parse_model_card(
                 .collect()
         })
         .unwrap_or_default();
+    let description = item
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
 
     let mut versions = Vec::new();
     let mut thumb_url = None;
@@ -237,6 +248,20 @@ fn parse_model_card(
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .to_string();
+            let ver_description = v
+                .get("description")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let trained_words: Vec<String> = v
+                .get("trainedWords")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|w| w.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
             let preview_urls: Vec<String> = v
                 .get("images")
                 .and_then(|x| x.as_array())
@@ -313,6 +338,8 @@ fn parse_model_card(
                 name: vname,
                 base_model,
                 published_at,
+                description: ver_description,
+                trained_words,
                 files,
                 preview_url,
                 preview_urls,
@@ -331,6 +358,7 @@ fn parse_model_card(
         rating,
         thumbs_up,
         tags,
+        description,
         installed: installed_models.contains(&id),
         thumb_url,
         versions,
@@ -711,6 +739,91 @@ pub async fn fetch_model_by_hash(
     fetch_model_by_id(api_key, models_dir, model_id).await
 }
 
+pub async fn fetch_model_images(
+    api_key: &str,
+    model_id: u64,
+    model_version_id: Option<u64>,
+    sort: Option<&str>,
+    period: Option<&str>,
+    nsfw: Option<&str>,
+    cursor: Option<&str>,
+    limit: u32,
+) -> Result<Value, String> {
+    let client = http_client(api_key)?;
+    let mut url = reqwest::Url::parse("https://civitai.com/api/v1/images")
+        .map_err(|e| e.to_string())?;
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("modelId", &model_id.to_string());
+        if let Some(vid) = model_version_id {
+            qp.append_pair("modelVersionId", &vid.to_string());
+        }
+        qp.append_pair("limit", &limit.clamp(1, 50).to_string());
+        if let Some(s) = sort.map(str::trim).filter(|s| !s.is_empty()) {
+            qp.append_pair("sort", s);
+        }
+        if let Some(p) = period.map(str::trim).filter(|s| !s.is_empty()) {
+            qp.append_pair("period", p);
+        }
+        if let Some(n) = nsfw.map(str::trim).filter(|s| !s.is_empty()) {
+            qp.append_pair("nsfw", n);
+        }
+        if let Some(c) = cursor.map(str::trim).filter(|s| !s.is_empty()) {
+            qp.append_pair("cursor", c);
+        }
+    }
+
+    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("CivitAI images HTTP {}", resp.status().as_u16()));
+    }
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let meta = body.get("metadata");
+    let next_cursor = extract_next_cursor(meta);
+    let mut items = Vec::new();
+    if let Some(arr) = body.get("items").and_then(|v| v.as_array()) {
+        for it in arr {
+            let Some(u) = it.get("url").and_then(|v| v.as_str()).map(str::trim) else {
+                continue;
+            };
+            if u.is_empty() {
+                continue;
+            }
+            let ul = u.to_ascii_lowercase();
+            let media_ty = it.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if media_ty.eq_ignore_ascii_case("video") || ul.ends_with(".mp4") || ul.ends_with(".webm") {
+                continue;
+            }
+            let imeta = it.get("meta").unwrap_or(&Value::Null);
+            let norm_meta = json!({
+                "prompt": imeta.get("prompt").and_then(|v| v.as_str()).unwrap_or(""),
+                "negative_prompt": imeta.get("negativePrompt").and_then(|v| v.as_str()).unwrap_or(""),
+                "sampler": imeta.get("sampler").and_then(|v| v.as_str()),
+                "steps": imeta.get("steps").and_then(|v| v.as_u64()),
+                "cfg": imeta.get("cfgScale").and_then(|v| v.as_f64()),
+                "seed": imeta.get("seed").and_then(|v| v.as_u64()),
+                "model": imeta.get("Model").and_then(|v| v.as_str()),
+            });
+            items.push(json!({
+                "id": it.get("id").and_then(|v| v.as_u64()).unwrap_or(0),
+                "url": u,
+                "width": it.get("width").and_then(|v| v.as_u64()),
+                "height": it.get("height").and_then(|v| v.as_u64()),
+                "username": it.get("username").and_then(|v| v.as_str()).unwrap_or(""),
+                "nsfw_level": it.get("nsfwLevel").cloned().unwrap_or(Value::Null),
+                "stats": it.get("stats").cloned().unwrap_or(Value::Null),
+                "meta": norm_meta,
+            }));
+        }
+    }
+
+    Ok(json!({
+        "items": items,
+        "next_cursor": next_cursor,
+        "metadata": meta.cloned().unwrap_or(Value::Null),
+    }))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct DownloadParams {
     pub download_url: String,
@@ -730,6 +843,10 @@ pub struct DownloadParams {
     pub tags: Vec<String>,
     #[serde(default)]
     pub nsfw: bool,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub trained_words: Vec<String>,
     #[serde(default)]
     pub replace_old_rel: Option<String>,
 }
@@ -918,6 +1035,8 @@ pub fn spawn_download(
             "BaseModel": params.base_model.unwrap_or_default(),
             "Tags": params.tags,
             "Nsfw": params.nsfw,
+            "ModelDescription": params.description.unwrap_or_default(),
+            "TrainedWords": params.trained_words,
         });
         let _ = tokio::fs::write(&sidecar_path, serde_json::to_string_pretty(&sidecar).unwrap_or_default()).await;
 
@@ -1091,5 +1210,32 @@ mod tests {
         let empty = json!({ "nextCursor": "" });
         assert_eq!(extract_next_cursor(Some(&empty)), None);
         assert_eq!(extract_next_cursor(None), None);
+    }
+
+    #[test]
+    fn parse_model_card_extracts_description_and_trained_words() {
+        let raw = json!({
+            "id": 42,
+            "name": "Test LoRA",
+            "type": "LORA",
+            "description": "<p>日本語の説明</p>",
+            "creator": { "username": "alice" },
+            "stats": { "downloadCount": 123, "thumbsUpCount": 9 },
+            "tags": ["anime"],
+            "modelVersions": [{
+                "id": 99,
+                "name": "v1.0",
+                "baseModel": "Illustrious",
+                "description": "<p>ver note</p>",
+                "trainedWords": ["heroine_style", "sharp_lines"],
+                "images": [{ "url": "https://image.civitai.com/a.jpg", "type": "image" }],
+                "files": []
+            }]
+        });
+        let card = parse_model_card(&raw, &HashSet::new(), &HashSet::new()).unwrap();
+        assert_eq!(card.description, "<p>日本語の説明</p>");
+        assert_eq!(card.thumbs_up, 9);
+        assert_eq!(card.versions[0].description, "<p>ver note</p>");
+        assert_eq!(card.versions[0].trained_words, vec!["heroine_style", "sharp_lines"]);
     }
 }
