@@ -3,6 +3,7 @@
 //! Ultra-light headless HRPC background service daemon (`slot-a` or `slot-b`).
 
 mod client_modules;
+mod mesh_lite;
 mod setup;
 
 #[cfg(feature = "ai")]
@@ -130,6 +131,29 @@ async fn serve_smart_sorter(State(st): State<Arc<DaemonState>>) -> Response {
                 .into_response();
         }
         return Html(hrpc_web::MODELS_STUDIO_HTML).into_response();
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = st.web_enabled;
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "web UI not compiled in this build" })),
+        )
+            .into_response()
+    }
+}
+
+async fn serve_mesh(State(st): State<Arc<DaemonState>>) -> Response {
+    #[cfg(feature = "web")]
+    {
+        if !st.web_enabled {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
+            )
+                .into_response();
+        }
+        return Html(hrpc_web::MESH_HTML).into_response();
     }
     #[cfg(not(feature = "web"))]
     {
@@ -584,6 +608,12 @@ async fn main() {
     let app = Router::new()
         .route("/", get(serve_index))
         .route("/setup", get(setup::serve_setup))
+        .route("/mesh", get(serve_mesh))
+        .route("/lora", get(serve_mesh))
+        .route("/m", get(mesh_lite::serve_lite_html))
+        .route("/m.txt", get(mesh_lite::serve_beacon_txt))
+        .route("/m/nodes.txt", get(mesh_lite::serve_nodes_txt))
+        .route("/m/send", post(mesh_lite::post_lite_send))
         .route("/models", get(serve_smart_sorter))
         .route("/smart-sorter", get(serve_smart_sorter))
         .route("/hrpc/v1/manifest", get(get_manifest))

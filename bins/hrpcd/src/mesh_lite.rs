@@ -1,0 +1,597 @@
+//! Ultra-lightweight, zero-JS, LoRa-native micro-portal (`/m`, `/m.txt`, `/m/nodes.txt`, `POST /m/send`).
+//!
+//! Pure Rust with zero extra dependencies — compiles and serves even with `--no-default-features --features rpi-minimal`.
+
+use crate::DaemonState;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use hrpc_proto::NodeManifest;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+const MAX_BEACON_BYTES: usize = 220;
+
+fn call_mod(st: &DaemonState, method: &str) -> Option<Value> {
+    let resp = st.modules.dispatch_rpc(method, json!({}));
+    if resp.ok { Some(resp.result) } else { None }
+}
+
+fn trunc_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn decode_hex_byte(hi: u8, lo: u8) -> Option<u8> {
+    let hex = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    Some((hex(hi)? << 4) | hex(lo)?)
+}
+
+fn url_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let Some(b) = decode_hex_byte(bytes[i + 1], bytes[i + 2]) {
+                    out.push(b);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_form_urlencoded(body: &str) -> Vec<(String, String)> {
+    body.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (url_decode(k), url_decode(v))
+        })
+        .collect()
+}
+
+fn short_tier(raw: &str) -> &str {
+    match raw {
+        "tier1_grid_surplus" => "T1",
+        "tier2_conserve" => "T2",
+        "tier3_essential" => "T3",
+        "tier4a_dc_wan_lora" => "T4a",
+        "tier4b_survival_beacon" => "T4b",
+        _ => "?",
+    }
+}
+
+fn short_wan(raw: &str) -> &str {
+    match raw {
+        "grid_up" => "GridOK",
+        "outage_fiber_active" => "FiberOK",
+        "outage_fiber_dead" => "FiberDEAD",
+        _ => "?",
+    }
+}
+
+fn format_beacon_txt(
+    node_name: &str,
+    rss_bytes: u64,
+    energy: Option<&Value>,
+    lora: Option<&Value>,
+    net: Option<&Value>,
+) -> String {
+    let rss_mb = (rss_bytes as f64 / (1024.0 * 1024.0)).round() as u64;
+    let mut parts = vec![format!("HRPC {node_name} {rss_mb}MB")];
+
+    if let Some(en) = energy {
+        if let Some(snap) = en.get("snapshot").filter(|v| v.is_object()) {
+            let soc = snap.get("soc_pct").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i64;
+            let wh = snap.get("remaining_wh").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i64;
+            let dc = snap.get("dc_output_w").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i64;
+            let ac = snap.get("ac_output_w").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i64;
+            let pv = snap.get("pv_input_w").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i64;
+            let grid = if snap.get("grid_present").and_then(|v| v.as_bool()).unwrap_or(false) {
+                "ON"
+            } else {
+                "OFF"
+            };
+            let tier = short_tier(en.get("tier").and_then(|v| v.as_str()).unwrap_or(""));
+            let mut seg = format!("EL300 {soc}% {wh}Wh DC:{dc}W");
+            if ac > 0 {
+                seg.push_str(&format!(" AC:{ac}W"));
+            }
+            if pv > 0 {
+                seg.push_str(&format!(" PV:{pv}W"));
+            }
+            seg.push_str(&format!(" G:{grid} {tier}"));
+            parts.push(seg);
+        } else {
+            parts.push("EL300 --".to_string());
+        }
+    }
+
+    if let Some(lr) = lora {
+        let id = lr.get("my_node_id").and_then(|v| v.as_str()).unwrap_or("?");
+        let n = lr.get("neighbor_count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let rx = lr.get("packets_rx").and_then(|v| v.as_u64()).unwrap_or(0);
+        let util = lr
+            .get("channel_utilization_pct")
+            .and_then(|v| v.as_f64())
+            .map(|u| format!("U:{}%", u.round() as i64))
+            .unwrap_or_else(|| "U:--".into());
+        let tx = if lr.get("tx_enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+            "TX"
+        } else {
+            "RX"
+        };
+        let conn = if lr.get("connected").and_then(|v| v.as_bool()).unwrap_or(false) {
+            ""
+        } else {
+            "OFF "
+        };
+        parts.push(format!("{conn}G3 {id} {n}n {rx}rx {util} {tx}"));
+    }
+
+    if let Some(en) = energy {
+        let wan = short_wan(en.get("wan_state").and_then(|v| v.as_str()).unwrap_or(""));
+        parts.push(format!("WAN:{wan}"));
+    } else if let Some(ns) = net {
+        let up = if ns.get("wan_ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            "OK"
+        } else {
+            "DOWN"
+        };
+        parts.push(format!("WAN:{up}"));
+    }
+
+    let joined = parts.join(" | ");
+    trunc_utf8(&joined, MAX_BEACON_BYTES).to_string()
+}
+
+fn format_nodes_txt(nodes_res: Option<&Value>, limit: usize) -> String {
+    let Some(arr) = nodes_res
+        .and_then(|v| v.get("nodes"))
+        .and_then(|v| v.as_array())
+    else {
+        return "no lora_mesh nodes\n".to_string();
+    };
+    if arr.is_empty() {
+        return "0 nodes\n".to_string();
+    }
+    let mut out = String::new();
+    for n in arr.iter().take(limit) {
+        let id = n.get("id_hex").and_then(|v| v.as_str()).unwrap_or("?");
+        let raw_name = n
+            .get("short_name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| n.get("long_name").and_then(|v| v.as_str()))
+            .unwrap_or("-");
+        let clean_name = raw_name.replace(['\n', '\r'], " ");
+        let name = trunc_utf8(clean_name.trim(), 10);
+        let hops = n
+            .get("hops_away")
+            .and_then(|v| v.as_u64())
+            .map(|h| format!("h:{h}"))
+            .unwrap_or_else(|| "h:?".into());
+        let rssi = n
+            .get("rssi")
+            .and_then(|v| v.as_i64())
+            .map(|r| format!("{r}dBm"))
+            .unwrap_or_else(|| "--".into());
+        let snr = n
+            .get("snr")
+            .and_then(|v| v.as_f64())
+            .map(|s| format!("{s:+.1}dB"))
+            .unwrap_or_else(|| "--".into());
+        let pos = n
+            .get("position")
+            .and_then(|p| {
+                let lat = p.get("lat")?.as_f64()?;
+                let lon = p.get("lon")?.as_f64()?;
+                Some(format!(" {lat:.2},{lon:.2}"))
+            })
+            .unwrap_or_default();
+        out.push_str(&format!("{id} {name:<10} {hops} {rssi:>6} {snr:>6}{pos}\n"));
+    }
+    out
+}
+
+fn format_uptime(secs: u64) -> String {
+    if secs >= 86400 {
+        format!("{}d{}h", secs / 86400, (secs % 86400) / 3600)
+    } else if secs >= 3600 {
+        format!("{}h{}m", secs / 3600, (secs % 3600) / 60)
+    } else {
+        format!("{}m{}s", secs / 60, secs % 60)
+    }
+}
+
+fn render_lite_html(
+    manifest: &NodeManifest,
+    energy: Option<&Value>,
+    lora: Option<&Value>,
+    nodes: Option<&Value>,
+    msgs: Option<&Value>,
+    notice: Option<(&str, bool)>,
+) -> String {
+    let rss_mb = manifest.rss_bytes as f64 / (1024.0 * 1024.0);
+    let up = format_uptime(manifest.uptime_secs);
+    let mut h = String::with_capacity(2800);
+    h.push_str(
+        "<!doctype html><html lang=en><head><meta charset=utf-8>\
+<meta name=viewport content=\"width=device-width,initial-scale=1\">\
+<title>HRPC /m</title>\
+<style>body{background:#060913;color:#eef2ff;font:12.5px/1.38 monospace;margin:8px;max-width:680px}\
+a{color:#7dd3fc}pre{background:#0d1426;border:1px solid #24304d;padding:6px;overflow-x:auto;margin:4px 0}\
+input,button{background:#0d1426;color:#eef2ff;border:1px solid #35476e;padding:4px 6px;font:inherit}\
+button{background:#16324f}b{color:#38bdf8}.ok{color:#6ee7b7}.er{color:#fda4af}</style></head><body>",
+    );
+
+    h.push_str(&format!(
+        "<div><b>{}</b> {:.1}MB up:{} | <a href=/m>R</a> <a href=/m.txt>txt</a> <a href=/m/nodes.txt>nodes</a> <a href=/mesh>Full</a> <a href=/setup>Setup</a></div>",
+        escape_html(&manifest.hostname),
+        rss_mb,
+        up
+    ));
+
+    if let Some((msg, ok)) = notice {
+        let cls = if ok { "ok" } else { "er" };
+        h.push_str(&format!("<div class={cls}>{}</div>", escape_html(msg)));
+    }
+
+    h.push_str("<pre>");
+    if let Some(en) = energy {
+        if let Some(snap) = en.get("snapshot").filter(|v| v.is_object()) {
+            let soc = snap.get("soc_pct").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let wh = snap.get("remaining_wh").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let ac_in = snap.get("ac_input_w").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let pv = snap.get("pv_input_w").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let ac = snap.get("ac_output_w").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let dc = snap.get("dc_output_w").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let grid = if snap.get("grid_present").and_then(|v| v.as_bool()).unwrap_or(false) {
+                "ON"
+            } else {
+                "OFF"
+            };
+            let tier = short_tier(en.get("tier").and_then(|v| v.as_str()).unwrap_or(""));
+            let wan = short_wan(en.get("wan_state").and_then(|v| v.as_str()).unwrap_or(""));
+            h.push_str(&format!(
+                "EL300 {soc:.0}% {wh:.0}Wh G:{grid} {tier} WAN:{wan}\nIN  AC:{ac_in:.0}W PV:{pv:.0}W | OUT AC:{ac:.0}W DC:{dc:.0}W\n"
+            ));
+        } else {
+            h.push_str("EL300 awaiting poll\n");
+        }
+    } else {
+        h.push_str("EL300 not active\n");
+    }
+
+    if let Some(lr) = lora {
+        let id = lr.get("my_node_id").and_then(|v| v.as_str()).unwrap_or("?");
+        let st_lbl = if lr.get("connected").and_then(|v| v.as_bool()).unwrap_or(false) {
+            "UP"
+        } else {
+            "DOWN"
+        };
+        let n = lr.get("neighbor_count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let rx = lr.get("packets_rx").and_then(|v| v.as_u64()).unwrap_or(0);
+        let tx = lr.get("packets_tx").and_then(|v| v.as_u64()).unwrap_or(0);
+        let util = lr
+            .get("channel_utilization_pct")
+            .and_then(|v| v.as_f64())
+            .map(|u| format!("{u:.1}%"))
+            .unwrap_or_else(|| "--".into());
+        let armed = if lr.get("tx_enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+            "TX"
+        } else {
+            "RX-ONLY"
+        };
+        h.push_str(&format!(
+            "G3 {} {st_lbl} {n}n {rx}rx/{tx}tx U:{util} {armed}",
+            escape_html(id)
+        ));
+    } else {
+        h.push_str("G3 not active");
+    }
+    h.push_str("</pre>");
+
+    h.push_str("<b>Nodes</b><pre>");
+    h.push_str(&escape_html(format_nodes_txt(nodes, 8).trim_end()));
+    h.push_str("</pre>");
+
+    h.push_str("<b>Messages</b><pre>");
+    let msg_arr = msgs
+        .and_then(|v| v.get("messages"))
+        .and_then(|v| v.as_array());
+    if let Some(arr) = msg_arr
+        && !arr.is_empty()
+    {
+        let start = arr.len().saturating_sub(8);
+        for m in &arr[start..] {
+            let dir = if m.get("outgoing").and_then(|v| v.as_bool()).unwrap_or(false) {
+                ">"
+            } else {
+                "<"
+            };
+            let from = m
+                .get("from_name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| m.get("from_id").and_then(|v| v.as_str()))
+                .unwrap_or("?");
+            let txt = m.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            h.push_str(&format!(
+                "{dir}{} {}\n",
+                escape_html(trunc_utf8(from, 10)),
+                escape_html(trunc_utf8(txt, 80))
+            ));
+        }
+    } else {
+        h.push_str("none");
+    }
+    h.push_str("</pre>");
+
+    h.push_str(
+        "<form method=post action=/m/send>\
+<input name=to size=9 placeholder=!id/all> \
+<input name=ch type=number min=0 max=7 value=0 style=width:3.2em> \
+<input name=text maxlength=228 placeholder=msg style=width:52%> \
+<button type=submit>Send</button></form></body></html>",
+    );
+    h
+}
+
+pub async fn serve_beacon_txt(State(st): State<Arc<DaemonState>>) -> Response {
+    let manifest = st.manifest();
+    let energy = call_mod(&st, "energy.status");
+    let lora = call_mod(&st, "lora_mesh.status");
+    let net = call_mod(&st, "net_sentinel.status");
+    let txt = format_beacon_txt(
+        &manifest.hostname,
+        manifest.rss_bytes,
+        energy.as_ref(),
+        lora.as_ref(),
+        net.as_ref(),
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        txt,
+    )
+        .into_response()
+}
+
+pub async fn serve_nodes_txt(State(st): State<Arc<DaemonState>>) -> Response {
+    let nodes = call_mod(&st, "lora_mesh.nodes");
+    let txt = format_nodes_txt(nodes.as_ref(), 16);
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        txt,
+    )
+        .into_response()
+}
+
+pub async fn serve_lite_html(State(st): State<Arc<DaemonState>>) -> Response {
+    let manifest = st.manifest();
+    let energy = call_mod(&st, "energy.status");
+    let lora = call_mod(&st, "lora_mesh.status");
+    let nodes = call_mod(&st, "lora_mesh.nodes");
+    let msgs = call_mod(&st, "lora_mesh.messages");
+    let html = render_lite_html(
+        &manifest,
+        energy.as_ref(),
+        lora.as_ref(),
+        nodes.as_ref(),
+        msgs.as_ref(),
+        None,
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
+pub async fn post_lite_send(State(st): State<Arc<DaemonState>>, body: Bytes) -> Response {
+    let form_str = String::from_utf8_lossy(&body);
+    let pairs = decode_form_urlencoded(&form_str);
+    let get = |k: &str| {
+        pairs
+            .iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    let to_raw = get("to");
+    let ch: u64 = get("ch").parse().unwrap_or(0).min(7);
+    let text = get("text");
+
+    let mut params = json!({ "text": text, "channel": ch });
+    if !to_raw.is_empty() && !to_raw.eq_ignore_ascii_case("all") && to_raw != "^all" {
+        params["to"] = json!(to_raw);
+    }
+
+    let resp = st.modules.dispatch_rpc("lora_mesh.send_text", params);
+    let notice = if resp.ok {
+        let pid = resp
+            .result
+            .get("packet_id")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        (format!("Sent pkt #{pid}"), true)
+    } else {
+        (
+            resp.error.unwrap_or_else(|| "TX failed".to_string()),
+            false,
+        )
+    };
+
+    let manifest = st.manifest();
+    let energy = call_mod(&st, "energy.status");
+    let lora = call_mod(&st, "lora_mesh.status");
+    let nodes = call_mod(&st, "lora_mesh.nodes");
+    let msgs = call_mod(&st, "lora_mesh.messages");
+    let html = render_lite_html(
+        &manifest,
+        energy.as_ref(),
+        lora.as_ref(),
+        nodes.as_ref(),
+        msgs.as_ref(),
+        Some((&notice.0, notice.1)),
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hrpc_proto::{HardwareSummary, SlotId, SlotRole, PROTOCOL_VERSION};
+
+    fn sample_manifest() -> NodeManifest {
+        NodeManifest {
+            protocol_version: PROTOCOL_VERSION,
+            node_id: "test".into(),
+            hostname: "hrpc-rpi".into(),
+            os: "linux".into(),
+            arch: "aarch64".into(),
+            slot: SlotId::B,
+            role: SlotRole::Active,
+            daemon_version: "0.1.0".into(),
+            pid: 1,
+            rss_bytes: 11 * 1024 * 1024,
+            uptime_secs: 3720,
+            tags: vec![],
+            hardware: HardwareSummary::default(),
+            modules: vec![],
+            update: None,
+        }
+    }
+
+    #[test]
+    fn url_decode_and_html_escape_safety() {
+        let pairs = decode_form_urlencoded("to=%213fb5d308&ch=2&text=hi+there%21");
+        assert_eq!(pairs[0], ("to".into(), "!3fb5d308".into()));
+        assert_eq!(pairs[1], ("ch".into(), "2".into()));
+        assert_eq!(pairs[2], ("text".into(), "hi there!".into()));
+        assert_eq!(
+            escape_html("<script>alert(\"x\" & 'y')</script>"),
+            "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;"
+        );
+    }
+
+    #[test]
+    fn beacon_txt_fits_single_lora_packet() {
+        let en = json!({
+            "snapshot": {
+                "soc_pct": 68.0, "remaining_wh": 2049.8,
+                "dc_output_w": 21.0, "ac_output_w": 120.0, "pv_input_w": 340.0,
+                "grid_present": false
+            },
+            "tier": "tier2_conserve",
+            "wan_state": "outage_fiber_active"
+        });
+        let lr = json!({
+            "my_node_id": "!3fb5d308", "connected": true, "neighbor_count": 24,
+            "packets_rx": 43, "channel_utilization_pct": 20.0, "tx_enabled": false
+        });
+        let txt = format_beacon_txt("hrpc-rpi", 11 * 1024 * 1024, Some(&en), Some(&lr), None);
+        assert!(txt.len() <= MAX_BEACON_BYTES, "len={}", txt.len());
+        assert!(txt.contains("EL300 68%"));
+        assert!(txt.contains("!3fb5d308"));
+        assert!(txt.contains("WAN:FiberOK"));
+
+        // Even with absurdly long node name, UTF-8 boundary truncation stays <= 220 bytes.
+        let long_name = "é".repeat(200);
+        let clamped = format_beacon_txt(&long_name, 0, Some(&en), Some(&lr), None);
+        assert!(clamped.len() <= MAX_BEACON_BYTES);
+    }
+
+    #[test]
+    fn lite_html_is_tiny_and_zero_js() {
+        let en = json!({
+            "snapshot": {
+                "soc_pct": 68.0, "remaining_wh": 2049.8, "ac_input_w": 0.0,
+                "pv_input_w": 0.0, "ac_output_w": 0.0, "dc_output_w": 21.0, "grid_present": false
+            },
+            "tier": "tier2_conserve",
+            "wan_state": "outage_fiber_active"
+        });
+        let lr = json!({
+            "my_node_id": "!3fb5d308", "connected": true, "neighbor_count": 24,
+            "packets_rx": 43, "packets_tx": 0, "channel_utilization_pct": 20.0, "tx_enabled": false
+        });
+        let nodes = json!({
+            "nodes": (0..10).map(|i| json!({
+                "id_hex": format!("!0000000{i}"), "short_name": format!("N{i}<x>"),
+                "hops_away": i % 3, "rssi": -76 - i, "snr": 5.5,
+                "position": { "lat": 47.63, "lon": -122.29 }
+            })).collect::<Vec<_>>()
+        });
+        let msgs = json!({
+            "messages": (0..10).map(|i| json!({
+                "outgoing": i % 2 == 0, "from_name": format!("U{i}"),
+                "text": format!("msg {i} <script>bad()</script>")
+            })).collect::<Vec<_>>()
+        });
+        let html = render_lite_html(
+            &sample_manifest(),
+            Some(&en),
+            Some(&lr),
+            Some(&nodes),
+            Some(&msgs),
+            None,
+        );
+        assert!(!html.to_ascii_lowercase().contains("<script"));
+        assert!(!html.contains("N0<x>"));
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.len() < 4096, "html len {} >= 4096", html.len());
+    }
+}

@@ -3,3 +3,4 @@
 pub const INDEX_HTML: &str = include_str!("../web/index.html");
 pub const MODELS_STUDIO_HTML: &str = include_str!("../web/models_studio.html");
 pub const SETUP_HTML: &str = include_str!("../web/setup.html");
+pub const MESH_HTML: &str = include_str!("../web/mesh.html");
