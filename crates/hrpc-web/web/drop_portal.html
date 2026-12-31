@@ -120,6 +120,7 @@
         <input id="inp-pass" type="password" placeholder="Passcode" autocomplete="current-password" required />
       </div>
       <button class="btn primary" style="width:100%;justify-content:center" type="submit">Sign In &amp; Open Library</button>
+      <div id="login-err" style="margin-top:10px;color:var(--bad);font-size:12.5px"></div>
     </form>
   </section>
 
@@ -131,8 +132,8 @@
       </div>
       <div class="row" style="margin-top:0">
         <span class="pill ok" id="pill-profile">Profile —</span>
-        <a class="btn" href="/api/drop/applet?os=windows">↓ Win Applet (.ps1)</a>
-        <a class="btn" href="/api/drop/applet?os=linux">↓ Linux/Mac (.sh)</a>
+        <a class="btn" id="lnk-win-applet" href="/api/drop/applet?os=windows">↓ Win Applet (.ps1)</a>
+        <a class="btn" id="lnk-sh-applet" href="/api/drop/applet?os=linux">↓ Linux/Mac (.sh)</a>
         <button class="btn" onclick="doLogout()">Sign Out</button>
       </div>
     </header>
@@ -169,13 +170,27 @@ function toast(msg, err) {
   el._t = setTimeout(() => el.style.display = 'none', 4000);
 }
 
+function getDropToken() { return sessionStorage.getItem('hrpc_drop_token') || ''; }
+function setDropToken(t) { if (t) sessionStorage.setItem('hrpc_drop_token', t); else sessionStorage.removeItem('hrpc_drop_token'); }
+function withTok(url) {
+  const tok = getDropToken();
+  if (!tok) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(tok);
+}
+function dropFetch(url, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  const tok = getDropToken();
+  if (tok && !headers['Authorization']) headers['Authorization'] = 'Bearer ' + tok;
+  return fetch(withTok(url), Object.assign({}, opts, { headers, credentials: 'same-origin' }));
+}
+
 async function init() {
   const params = new URLSearchParams(location.search);
   const preUser = params.get('u');
   if (preUser) document.getElementById('inp-user').value = preUser;
 
   try {
-    const info = await (await fetch('/api/drop/info')).json();
+    const info = await (await fetch('/api/drop/info', { credentials: 'same-origin' })).json();
     document.getElementById('portal-title').textContent = info.portal_name || 'HRPC Game Drop';
     document.getElementById('app-title').textContent = info.portal_name || 'HRPC Game Drop';
     const ps = document.getElementById('portal-status');
@@ -184,33 +199,43 @@ async function init() {
   } catch (e) { toast(e.message, true); }
 
   try {
-    const meR = await fetch('/api/drop/me');
+    const meR = await dropFetch('/api/drop/me');
     if (meR.ok) {
       const meJ = await meR.json();
       ME = meJ.friend;
       showApp();
+    } else if (meR.status === 401) {
+      setDropToken('');
     }
   } catch (_) {}
 }
 
 async function doLogin(e) {
   e.preventDefault();
+  const errEl = document.getElementById('login-err');
+  if (errEl) errEl.textContent = '';
   const username = document.getElementById('inp-user').value.trim();
   const passcode = document.getElementById('inp-pass').value;
   try {
     const r = await fetch('/api/drop/login', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, passcode })
     });
     const j = await r.json();
     if (!r.ok || !j.ok) throw new Error(j.error || 'Login failed');
+    setDropToken(j.token || '');
     ME = j.friend;
     showApp();
-  } catch (err) { toast(err.message, true); }
+  } catch (err) {
+    if (errEl) errEl.textContent = err.message;
+    toast(err.message, true);
+  }
 }
 
 async function doLogout() {
-  await fetch('/api/drop/logout', { method: 'POST' });
+  await dropFetch('/api/drop/logout', { method: 'POST' });
+  setDropToken('');
   ME = null;
   document.getElementById('view-app').classList.add('hidden');
   document.getElementById('view-login').classList.remove('hidden');
@@ -221,7 +246,10 @@ async function showApp() {
   document.getElementById('view-app').classList.remove('hidden');
   document.getElementById('pill-profile').textContent = `Profile: ${ME.profile_id} ✓`;
   document.getElementById('app-sub').textContent = `Signed in as ${ME.display_name || ME.username} · Isolated save profile ready`;
-  const r = await fetch('/api/drop/games');
+  document.getElementById('lnk-win-applet').href = withTok('/api/drop/applet?os=windows');
+  document.getElementById('lnk-sh-applet').href = withTok('/api/drop/applet?os=linux');
+  const r = await dropFetch('/api/drop/games');
+  if (r.status === 401) { setDropToken(''); return doLogout(); }
   const j = await r.json();
   GAMES = j.games || [];
   renderGrid();
@@ -235,7 +263,7 @@ function renderGrid() {
   }
   el.innerHTML = GAMES.map(g => `
     <div class="card" onclick="openGame('${esc(g.id)}')">
-      <div class="cover">${g.has_cover ? `<img loading="lazy" src="/api/drop/artwork?game_id=${encodeURIComponent(g.id)}" />` : `<div style="font-size:28px;color:rgba(255,255,255,.3)">${esc(g.title.slice(0,2).toUpperCase())}</div>`}</div>
+      <div class="cover">${g.has_cover ? `<img loading="lazy" src="${esc(withTok(`/api/drop/artwork?game_id=${encodeURIComponent(g.id)}`))}" />` : `<div style="font-size:28px;color:rgba(255,255,255,.3)">${esc(g.title.slice(0,2).toUpperCase())}</div>`}</div>
       <div class="card-body">
         <div style="font-weight:700">${esc(g.title)}</div>
         <div style="font-size:11px;color:var(--muted)">${esc(g.platform)} · ${g.file_count || 0} files · ${fmtBytes(g.total_bytes || 0)}</div>
@@ -252,12 +280,12 @@ async function openGame(id) {
     <h2 style="margin-top:0">${esc(g.title)} ${g.parity_code ? `<span class="pill ok mono">${esc(g.parity_code)}</span>` : ''}</h2>
     <p style="color:var(--muted);font-size:13px">${esc(g.description || '')}</p>
     <div class="row">
-      <a class="btn primary" href="/api/drop/applet?os=windows&game_id=${encodeURIComponent(id)}">↓ Win Applet (.ps1)</a>
-      <a class="btn" href="/api/drop/applet?os=linux&game_id=${encodeURIComponent(id)}">↓ Linux/Mac Applet (.sh)</a>
+      <a class="btn primary" href="${esc(withTok(`/api/drop/applet?os=windows&game_id=${encodeURIComponent(id)}`))}">↓ Win Applet (.ps1)</a>
+      <a class="btn" href="${esc(withTok(`/api/drop/applet?os=linux&game_id=${encodeURIComponent(id)}`))}">↓ Linux/Mac Applet (.sh)</a>
       <button class="btn ok" onclick="browserSyncFolder('${esc(id)}')">Sync Folder in Browser</button>
     </div>
     <div class="row" style="margin-top:12px">
-      <a class="btn" href="/api/drop/games/${encodeURIComponent(id)}/save">↓ Download My Save (${esc(ME.profile_id)})</a>
+      <a class="btn" href="${esc(withTok(`/api/drop/games/${encodeURIComponent(id)}/save`))}">↓ Download My Save (${esc(ME.profile_id)})</a>
       ${ME.allow_save_upload ? `<label class="btn" style="cursor:pointer">↑ Upload My Save (.bkp)<input type="file" accept=".bkp" style="display:none" onchange="uploadSave('${esc(id)}', this.files[0])" /></label>` : ''}
     </div>
     <div style="margin-top:16px">
@@ -268,7 +296,7 @@ async function openGame(id) {
   document.getElementById('mdl-game').classList.add('open');
 
   try {
-    const r = await fetch(`/api/drop/games/${encodeURIComponent(id)}/files`);
+    const r = await dropFetch(`/api/drop/games/${encodeURIComponent(id)}/files`);
     const j = await r.json();
     CUR_FILES = j.manifest?.files || [];
     renderFiles();
@@ -288,7 +316,7 @@ function renderFiles() {
       <div class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.rel_path)}</div>
       <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
         <span style="color:var(--muted);font-size:11px">${fmtBytes(f.size_bytes)}</span>
-        <a class="btn" style="padding:4px 9px;font-size:12px" href="/api/drop/games/${encodeURIComponent(CUR_GAME_ID)}/file?path=${encodeURIComponent(f.rel_path)}">↓</a>
+        <a class="btn" style="padding:4px 9px;font-size:12px" href="${esc(withTok(`/api/drop/games/${encodeURIComponent(CUR_GAME_ID)}/file?path=${encodeURIComponent(f.rel_path)}`))}">↓</a>
       </div>
     </div>`).join('');
 }
@@ -297,7 +325,7 @@ async function uploadSave(id, file) {
   if (!file) return;
   try {
     const buf = await file.arrayBuffer();
-    const r = await fetch(`/api/drop/games/${encodeURIComponent(id)}/save`, {
+    const r = await dropFetch(`/api/drop/games/${encodeURIComponent(id)}/save`, {
       method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: buf
     });
     const j = await r.json();
@@ -313,7 +341,7 @@ async function browserSyncFolder(id) {
   }
   try {
     const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-    const man = await (await fetch(`/api/drop/games/${encodeURIComponent(id)}/manifest`)).json();
+    const man = await (await dropFetch(`/api/drop/games/${encodeURIComponent(id)}/manifest`)).json();
     toast(`Syncing ${man.file_count} files (${man.parity_code})…`);
     for (const f of man.files) {
       const parts = f.rel_path.split('/');
@@ -324,7 +352,7 @@ async function browserSyncFolder(id) {
       const fh = await cur.getFileHandle(parts[parts.length - 1], { create: true });
       const existing = await fh.getFile();
       if (existing.size === f.size_bytes) continue;
-      const resp = await fetch(`/api/drop/games/${encodeURIComponent(id)}/file?path=${encodeURIComponent(f.rel_path)}`);
+      const resp = await dropFetch(`/api/drop/games/${encodeURIComponent(id)}/file?path=${encodeURIComponent(f.rel_path)}`);
       const ws = await fh.createWritable();
       await resp.body.pipeTo(ws);
     }

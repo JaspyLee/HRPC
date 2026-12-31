@@ -2,6 +2,7 @@
 
 use crate::bundle::{self, BundleSummary, DirScanSummary};
 use crate::spool::validate_id;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -83,7 +84,9 @@ pub fn vault_quarantine_dir(vault: &Path, profile_id: &str, game_id: &str) -> Pa
     vault.join("quarantine").join(profile_id).join(game_id)
 }
 
-pub fn load_profiles(vault: &Path) -> Vec<ProfileInfo> {
+static PROFILES_IO_LOCK: Mutex<()> = Mutex::new(());
+
+fn load_profiles_unlocked(vault: &Path) -> Vec<ProfileInfo> {
     let path = vault.join("profiles.json");
     let mut profiles: Vec<ProfileInfo> = fs::read_to_string(&path)
         .ok()
@@ -99,12 +102,12 @@ pub fn load_profiles(vault: &Path) -> Vec<ProfileInfo> {
                 created_at_utc: chrono::Utc::now().to_rfc3339(),
             },
         );
-        let _ = save_profiles(vault, &profiles);
+        let _ = save_profiles_unlocked(vault, &profiles);
     }
     profiles
 }
 
-pub fn save_profiles(vault: &Path, profiles: &[ProfileInfo]) -> Result<(), String> {
+fn save_profiles_unlocked(vault: &Path, profiles: &[ProfileInfo]) -> Result<(), String> {
     fs::create_dir_all(vault).map_err(|e| format!("create vault {}: {e}", vault.display()))?;
     let path = vault.join("profiles.json");
     let tmp = path.with_extension("json.tmp");
@@ -115,14 +118,25 @@ pub fn save_profiles(vault: &Path, profiles: &[ProfileInfo]) -> Result<(), Strin
     Ok(())
 }
 
+pub fn load_profiles(vault: &Path) -> Vec<ProfileInfo> {
+    let _g = PROFILES_IO_LOCK.lock();
+    load_profiles_unlocked(vault)
+}
+
+pub fn save_profiles(vault: &Path, profiles: &[ProfileInfo]) -> Result<(), String> {
+    let _g = PROFILES_IO_LOCK.lock();
+    save_profiles_unlocked(vault, profiles)
+}
+
 pub fn create_profile(
     vault: &Path,
     id: &str,
     display_name: Option<&str>,
     kind: Option<&str>,
 ) -> Result<ProfileInfo, String> {
+    let _g = PROFILES_IO_LOCK.lock();
     let id = validate_id(id, "profile_id")?.to_string();
-    let mut profiles = load_profiles(vault);
+    let mut profiles = load_profiles_unlocked(vault);
     if profiles.iter().any(|p| p.id == id) {
         return Err(format!("profile '{id}' already exists"));
     }
@@ -143,8 +157,55 @@ pub fn create_profile(
         created_at_utc: chrono::Utc::now().to_rfc3339(),
     };
     profiles.push(info.clone());
-    save_profiles(vault, &profiles)?;
+    save_profiles_unlocked(vault, &profiles)?;
     Ok(info)
+}
+
+/// Idempotently creates a profile entry in `profiles.json` under lock (safe for concurrent logins).
+pub fn ensure_profile_exists(
+    vault: &Path,
+    id: &str,
+    display_name: Option<&str>,
+    kind: Option<&str>,
+) -> Result<ProfileInfo, String> {
+    let _g = PROFILES_IO_LOCK.lock();
+    let id = validate_id(id, "profile_id")?.to_string();
+    let mut profiles = load_profiles_unlocked(vault);
+    if let Some(existing) = profiles.iter().find(|p| p.id == id) {
+        return Ok(existing.clone());
+    }
+    let kind_clean = match kind.unwrap_or("friend").trim().to_ascii_lowercase().as_str() {
+        "owner" => "owner",
+        "coop" => "coop",
+        _ => "friend",
+    }
+    .to_string();
+    let info = ProfileInfo {
+        id: id.clone(),
+        display_name: display_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&id)
+            .to_string(),
+        kind: kind_clean,
+        created_at_utc: chrono::Utc::now().to_rfc3339(),
+    };
+    profiles.push(info.clone());
+    save_profiles_unlocked(vault, &profiles)?;
+    Ok(info)
+}
+
+/// Removes only the metadata record from `profiles.json` (never deletes saved files).
+pub fn remove_profile_entry(vault: &Path, id: &str) -> Result<bool, String> {
+    let _g = PROFILES_IO_LOCK.lock();
+    let mut profiles = load_profiles_unlocked(vault);
+    let before = profiles.len();
+    profiles.retain(|p| p.id != id);
+    if profiles.len() == before {
+        return Ok(false);
+    }
+    save_profiles_unlocked(vault, &profiles)?;
+    Ok(true)
 }
 
 pub fn read_manifest(vault: &Path, profile_id: &str, game_id: &str) -> Option<SaveManifest> {

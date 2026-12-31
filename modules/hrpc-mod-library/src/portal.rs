@@ -171,12 +171,42 @@ impl FriendAccount {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FriendSession {
     pub token: String,
     pub username: String,
     pub profile_id: String,
     pub expires_at_epoch_s: i64,
+}
+
+pub fn load_sessions(vault: &Path) -> BTreeMap<String, FriendSession> {
+    let path = vault.join("drop_sessions.json");
+    let now = chrono::Utc::now().timestamp();
+    let mut map: BTreeMap<String, FriendSession> = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    map.retain(|_, s| s.expires_at_epoch_s > now);
+    map
+}
+
+pub fn save_sessions(
+    vault: &Path,
+    sessions: &BTreeMap<String, FriendSession>,
+) -> Result<(), String> {
+    fs::create_dir_all(vault).map_err(|e| format!("mkdir {}: {e}", vault.display()))?;
+    let now = chrono::Utc::now().timestamp();
+    let active: BTreeMap<&String, &FriendSession> = sessions
+        .iter()
+        .filter(|(_, s)| s.expires_at_epoch_s > now)
+        .collect();
+    let path = vault.join("drop_sessions.json");
+    let tmp = path.with_extension("json.tmp");
+    let raw = serde_json::to_string_pretty(&active)
+        .map_err(|e| format!("serialize drop_sessions.json: {e}"))?;
+    fs::write(&tmp, raw.as_bytes()).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("commit {}: {e}", path.display()))?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -227,6 +257,29 @@ pub fn create_friend(
     allow_save_upload: bool,
     ttl_days: Option<u64>,
 ) -> Result<(Value, String), String> {
+    create_friend_in_vault(
+        data,
+        None,
+        username_raw,
+        display_name,
+        passcode_opt,
+        allowed_game_ids,
+        allow_save_upload,
+        ttl_days,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_friend_in_vault(
+    data: &mut PortalData,
+    vault: Option<&Path>,
+    username_raw: &str,
+    display_name: Option<&str>,
+    passcode_opt: Option<&str>,
+    allowed_game_ids: Vec<String>,
+    allow_save_upload: bool,
+    ttl_days: Option<u64>,
+) -> Result<(Value, String), String> {
     let username = validate_username(username_raw)?;
     if data.friends.contains_key(&username) {
         return Err(format!("friend username '{username}' already exists"));
@@ -250,6 +303,7 @@ pub fn create_friend(
         .filter(|s| !s.is_empty())
         .unwrap_or(&username)
         .to_string();
+    let existing_stub = vault.is_some_and(|v| v.join("profiles").join(&profile_id).is_dir());
 
     let acct = FriendAccount {
         username: username.clone(),
@@ -261,7 +315,7 @@ pub fn create_friend(
         allow_save_upload,
         enabled: true,
         expires_at_utc,
-        profile_stub_created: false,
+        profile_stub_created: existing_stub,
         created_at_utc: chrono::Utc::now().to_rfc3339(),
         last_login_utc: None,
         download_count: 0,
@@ -269,6 +323,49 @@ pub fn create_friend(
     let redacted = acct.to_redacted_json();
     data.friends.insert(username, acct);
     Ok((redacted, passcode))
+}
+
+/// Idempotently creates and verifies `friend-<username>` in `profiles.json` and on disk.
+pub fn ensure_friend_profile_stub(
+    vault: &Path,
+    catalog: &CatalogData,
+    acct: &mut FriendAccount,
+) -> Result<Value, String> {
+    let profile_id = acct.profile_id.clone();
+    profiles::ensure_profile_exists(
+        vault,
+        &profile_id,
+        Some(&acct.display_name),
+        Some("friend"),
+    )?;
+    let friend_root = vault.join("profiles").join(&profile_id);
+    fs::create_dir_all(&friend_root)
+        .map_err(|e| format!("create friend profile dir '{}': {e}", friend_root.display()))?;
+
+    let mut seeded_games = Vec::new();
+    for game in catalog.games.values() {
+        if !acct.can_access_game(game) {
+            continue;
+        }
+        let save_dir = profiles::vault_save_dir(vault, &profile_id, &game.id);
+        if !save_dir.exists() {
+            fs::create_dir_all(&save_dir)
+                .map_err(|e| format!("create save stub '{}': {e}", save_dir.display()))?;
+            let bkp = profiles::vault_baseline_dir(vault, &game.id).join("baseline.bkp");
+            if bkp.is_file() {
+                let _ = bundle::unpack_bundle(&bkp, &save_dir);
+                seeded_games.push(game.id.clone());
+            }
+        }
+    }
+
+    acct.profile_stub_created = true;
+    Ok(json!({
+        "profile_id": profile_id,
+        "profile_dir": friend_root,
+        "seeded_games": seeded_games,
+        "created_or_verified": true,
+    }))
 }
 
 pub fn authenticate_and_ensure_stub(
@@ -298,36 +395,9 @@ pub fn authenticate_and_ensure_stub(
         return Err("invalid username or passcode".into());
     }
 
-    // Automatically create discrete friend profile stub in vault on first login!
+    // Automatically create and verify discrete friend profile stub in vault on first login!
+    let _stub = ensure_friend_profile_stub(vault, catalog, acct)?;
     let profile_id = acct.profile_id.clone();
-    let existing_profiles = profiles::load_profiles(vault);
-    if !existing_profiles.iter().any(|p| p.id == profile_id) {
-        let _ = profiles::create_profile(
-            vault,
-            &profile_id,
-            Some(&acct.display_name),
-            Some("friend"),
-        );
-    }
-    let friend_root = vault.join("profiles").join(&profile_id);
-    let _ = fs::create_dir_all(&friend_root);
-
-    // Seed empty save stubs for authorized games that already have an immutable baseline.bkp.
-    for game in catalog.games.values() {
-        if !acct.can_access_game(game) {
-            continue;
-        }
-        let save_dir = profiles::vault_save_dir(vault, &profile_id, &game.id);
-        if !save_dir.exists() {
-            let _ = fs::create_dir_all(&save_dir);
-            let bkp = profiles::vault_baseline_dir(vault, &game.id).join("baseline.bkp");
-            if bkp.is_file() {
-                let _ = bundle::unpack_bundle(&bkp, &save_dir);
-            }
-        }
-    }
-
-    acct.profile_stub_created = true;
     acct.last_login_utc = Some(chrono::Utc::now().to_rfc3339());
 
     let token = random_hex(32);
@@ -564,16 +634,19 @@ function Invoke-DropLogin {{
   Write-Host "Signed in as $($r.friend.username) (profile: $($r.friend.profile_id))" -ForegroundColor Green
 }}
 
-function Get-DropHeaders {{ return @{{ 'X-HRPC-Drop-Token' = $script:Token }} }}
+function Get-DropHeaders {{ return @{{ 'Authorization' = "Bearer $script:Token"; 'X-HRPC-Drop-Token' = $script:Token }} }}
+function Get-DropTokenQuery {{ return [Uri]::EscapeDataString($script:Token) }}
 
 function Show-DropGames {{
-  $r = Invoke-RestMethod -Uri "$BaseUrl/api/drop/games" -Headers (Get-DropHeaders)
+  $tq = Get-DropTokenQuery
+  $r = Invoke-RestMethod -Uri "$BaseUrl/api/drop/games?token=$tq" -Headers (Get-DropHeaders)
   $r.games | Format-Table id, title, platform, parity_code, file_count, total_bytes -AutoSize
   return $r.games
 }}
 
 function Sync-DropGame([string]$Id, [string]$OutRoot) {{
-  $man = Invoke-RestMethod -Uri "$BaseUrl/api/drop/games/$Id/manifest" -Headers (Get-DropHeaders)
+  $tq = Get-DropTokenQuery
+  $man = Invoke-RestMethod -Uri "$BaseUrl/api/drop/games/$Id/manifest?token=$tq" -Headers (Get-DropHeaders)
   $gameDir = Join-Path $OutRoot ($man.title -replace '[<>:"/\\|?*]', '_')
   New-Item -ItemType Directory -Force -Path $gameDir | Out-Null
   Write-Host "Syncing $($man.title) [$($man.parity_code)] -> $gameDir" -ForegroundColor Cyan
@@ -588,7 +661,7 @@ function Sync-DropGame([string]$Id, [string]$OutRoot) {{
     }}
     Write-Host "  [$i/$($man.file_count)] $($f.rel_path) ($($f.size_bytes) B)"
     $enc = [Uri]::EscapeDataString($f.rel_path)
-    $url = "$BaseUrl/api/drop/games/$Id/file?path=$enc"
+    $url = "$BaseUrl/api/drop/games/$Id/file?path=$enc&token=$tq"
     Invoke-WebRequest -UseBasicParsing -Uri $url -Headers (Get-DropHeaders) -OutFile $target
   }}
   Write-Host "Done! PARITY MATCH: $($man.parity_code)" -ForegroundColor Green
@@ -598,14 +671,16 @@ Invoke-DropLogin
 if ($Action -eq 'list') {{ Show-DropGames | Out-Null; exit 0 }}
 if ($Action -eq 'sync') {{ Sync-DropGame -Id $GameId -OutRoot $DestDir; exit 0 }}
 if ($Action -eq 'save-pull') {{
+  $tq = Get-DropTokenQuery
   $out = if ($SaveFile) {{ $SaveFile }} else {{ "$GameId-$Username.bkp" }}
-  Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/api/drop/games/$GameId/save" -Headers (Get-DropHeaders) -OutFile $out
+  Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/api/drop/games/$GameId/save?token=$tq" -Headers (Get-DropHeaders) -OutFile $out
   Write-Host "Saved friend profile backup -> $out" -ForegroundColor Green; exit 0
 }}
 if ($Action -eq 'save-push') {{
+  $tq = Get-DropTokenQuery
   if (-not $SaveFile -or -not (Test-Path $SaveFile)) {{ throw 'Specify -SaveFile <path.bkp>' }}
   $bytes = [IO.File]::ReadAllBytes($SaveFile)
-  Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/drop/games/$GameId/save" -Headers (Get-DropHeaders) -ContentType 'application/octet-stream' -Body $bytes | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/drop/games/$GameId/save?token=$tq" -Headers (Get-DropHeaders) -ContentType 'application/octet-stream' -Body $bytes | ConvertTo-Json
   exit 0
 }}
 $games = Show-DropGames
@@ -636,7 +711,7 @@ TOKEN=$(curl -fsS -X POST "$BASE_URL/api/drop/login" \
 if [ -z "$TOKEN" ]; then echo "Login failed"; exit 1; fi
 echo "Signed in as $USERNAME"
 
-GAMES_JSON=$(curl -fsS -H "X-HRPC-Drop-Token: $TOKEN" "$BASE_URL/api/drop/games")
+GAMES_JSON=$(curl -fsS -H "Authorization: Bearer $TOKEN" -H "X-HRPC-Drop-Token: $TOKEN" "$BASE_URL/api/drop/games?token=$TOKEN")
 echo "$GAMES_JSON" | python3 -c "import sys,json; [print(f\"{{g['id']}}  {{g['title']}}  [{{g.get('parity_code','')}}]  {{g.get('file_count',0)}} files\") for g in json.load(sys.stdin).get('games',[])]"
 
 if [ -z "$GAME_ID" ]; then
@@ -644,7 +719,7 @@ if [ -z "$GAME_ID" ]; then
 fi
 [ -z "$GAME_ID" ] && exit 0
 
-MAN_JSON=$(curl -fsS -H "X-HRPC-Drop-Token: $TOKEN" "$BASE_URL/api/drop/games/$GAME_ID/manifest")
+MAN_JSON=$(curl -fsS -H "Authorization: Bearer $TOKEN" -H "X-HRPC-Drop-Token: $TOKEN" "$BASE_URL/api/drop/games/$GAME_ID/manifest?token=$TOKEN")
 PARITY=$(echo "$MAN_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('parity_code',''))")
 TITLE=$(echo "$MAN_JSON" | python3 -c "import sys,json,re; print(re.sub(r'[^A-Za-z0-9._ -]+','_',json.load(sys.stdin).get('title','game')))")
 OUT_DIR="$DEST_DIR/$TITLE"
@@ -659,7 +734,7 @@ while IFS=$'\t' read -r REL SZ ENC; do
     continue
   fi
   echo "  -> $REL ($SZ B)"
-  curl -fsSL -C - -H "X-HRPC-Drop-Token: $TOKEN" "$BASE_URL/api/drop/games/$GAME_ID/file?path=$ENC" -o "$TARGET"
+  curl -fsSL -C - -H "Authorization: Bearer $TOKEN" -H "X-HRPC-Drop-Token: $TOKEN" "$BASE_URL/api/drop/games/$GAME_ID/file?path=$ENC&token=$TOKEN" -o "$TARGET"
 done
 echo "Done! PARITY MATCH: $PARITY"
 "#

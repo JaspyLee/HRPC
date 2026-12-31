@@ -546,7 +546,7 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
         .map(|pq| pq.as_str())
         .unwrap_or("/");
     let target_url = format!("http://127.0.0.1:{port}{path_and_query}");
-    let is_proxy = path_and_query.starts_with("/proxy/");
+    let is_proxy = path_and_query.starts_with("/proxy/") || path_and_query.starts_with("/api/drop/");
     let method = req.method().clone();
     let content_type = req
         .headers()
@@ -566,6 +566,16 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
     let setup_token = req
         .headers()
         .get("x-hrpc-setup-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let drop_token = req
+        .headers()
+        .get("x-hrpc-drop-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let range_hdr = req
+        .headers()
+        .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
     let cookie = req
@@ -595,6 +605,12 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
     if let Some(tok) = setup_token {
         out_req = out_req.header("x-hrpc-setup-token", tok);
     }
+    if let Some(dtok) = drop_token {
+        out_req = out_req.header("x-hrpc-drop-token", dtok);
+    }
+    if let Some(rng) = range_hdr {
+        out_req = out_req.header(reqwest::header::RANGE, rng);
+    }
     if let Some(ck) = cookie {
         out_req = out_req.header(reqwest::header::COOKIE, ck);
     }
@@ -616,6 +632,26 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.to_string());
+            let accept_ranges = resp
+                .headers()
+                .get(reqwest::header::ACCEPT_RANGES)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let content_range = resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let content_disp = resp
+                .headers()
+                .get(reqwest::header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let content_len = resp
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
             let set_cookies: Vec<String> = resp
                 .headers()
                 .get_all(reqwest::header::SET_COOKIE)
@@ -629,6 +665,18 @@ async fn proxy_to_active(State(state): State<Arc<EdgeState>>, req: Request) -> R
             }
             if let Some(loc) = loc {
                 builder = builder.header(header::LOCATION, loc);
+            }
+            if let Some(ar) = accept_ranges {
+                builder = builder.header(header::ACCEPT_RANGES, ar);
+            }
+            if let Some(cr) = content_range {
+                builder = builder.header(header::CONTENT_RANGE, cr);
+            }
+            if let Some(cd) = content_disp {
+                builder = builder.header(header::CONTENT_DISPOSITION, cd);
+            }
+            if let Some(cl) = content_len {
+                builder = builder.header(header::CONTENT_LENGTH, cl);
             }
             for sc in set_cookies {
                 builder = builder.header(header::SET_COOKIE, sc);

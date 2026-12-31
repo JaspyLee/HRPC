@@ -196,6 +196,11 @@ impl LibraryModule {
         } else {
             portal::PortalData::default()
         };
+        let sessions = if persist_runtime {
+            portal::load_sessions(&lc.vault_path())
+        } else {
+            BTreeMap::new()
+        };
 
         Arc::new(Self {
             running: AtomicBool::new(false),
@@ -204,7 +209,7 @@ impl LibraryModule {
             persist_runtime,
             catalog: RwLock::new(cat),
             portal: RwLock::new(port),
-            drop_sessions: FastMutex::new(BTreeMap::new()),
+            drop_sessions: FastMutex::new(sessions),
             priming_sessions: FastMutex::new(BTreeMap::new()),
             spool,
             peers,
@@ -405,11 +410,20 @@ impl LibraryModule {
                 lc.metadata.steamgriddb_api_key = s.trim().to_string();
             }
         }
+        let old_vault = lc.vault_path();
         lc.normalize();
+        let new_vault = lc.vault_path();
+        let config_json = lc.to_redacted_json();
         if self.persist_runtime {
             lc.save_to(&LibraryConfig::runtime_path())?;
         }
-        Ok(json!({ "ok": true, "config": lc.to_redacted_json() }))
+        drop(lc);
+        if self.persist_runtime && new_vault != old_vault {
+            *self.catalog.write() = catalog::load_catalog(&new_vault);
+            *self.portal.write() = portal::PortalData::load(&new_vault);
+            *self.drop_sessions.lock() = portal::load_sessions(&new_vault);
+        }
+        Ok(json!({ "ok": true, "config": config_json }))
     }
 
     fn rpc_scan_launchbox(&self, params: Value) -> Result<Value, String> {
@@ -1280,6 +1294,7 @@ impl LibraryModule {
         };
         drop(cat);
         let _ = self.save_portal_if_persistent();
+        self.save_sessions_if_persistent();
         Ok((
             sess.token.clone(),
             json!({
@@ -1291,8 +1306,18 @@ impl LibraryModule {
         ))
     }
 
+    fn save_sessions_if_persistent(&self) {
+        if !self.persist_runtime {
+            return;
+        }
+        let vault = self.cfg.read().vault_path();
+        let sessions = self.drop_sessions.lock();
+        let _ = portal::save_sessions(&vault, &sessions);
+    }
+
     pub fn portal_logout(&self, token: &str) {
         self.drop_sessions.lock().remove(token.trim());
+        self.save_sessions_if_persistent();
     }
 
     pub fn portal_me(&self, token: &str) -> Result<Value, String> {
@@ -1974,17 +1999,32 @@ impl HrpcModule for LibraryModule {
                             .collect()
                     })
                     .unwrap_or_default();
+                let create_stub_now = params
+                    .get("create_stub_now")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let vault = self.cfg.read().vault_path();
                 let (acct, plain_pass) = {
                     let mut p = self.portal.write();
-                    portal::create_friend(
+                    let (mut redacted, pass) = portal::create_friend_in_vault(
                         &mut p,
+                        Some(&vault),
                         username,
                         display_name,
                         passcode,
                         allowed_game_ids,
                         allow_save_upload,
                         ttl_days,
-                    )?
+                    )?;
+                    if create_stub_now {
+                        let norm_u = username.trim().to_ascii_lowercase();
+                        let cat = self.catalog.read();
+                        if let Some(acct_mut) = p.friends.get_mut(&norm_u) {
+                            portal::ensure_friend_profile_stub(&vault, &cat, acct_mut)?;
+                            redacted = acct_mut.to_redacted_json();
+                        }
+                    }
+                    (redacted, pass)
                 };
                 self.save_portal_if_persistent()?;
                 Ok(json!({
@@ -1993,6 +2033,29 @@ impl HrpcModule for LibraryModule {
                     "passcode": plain_pass,
                     "invite_path": acct["invite_path"],
                 }))
+            }
+            "library.friend_ensure_stub" => {
+                self.require_host()?;
+                let username = params
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing username".to_string())?
+                    .trim()
+                    .to_ascii_lowercase();
+                let vault = self.cfg.read().vault_path();
+                let cat = self.catalog.read();
+                let (stub_info, updated) = {
+                    let mut p = self.portal.write();
+                    let acct = p
+                        .friends
+                        .get_mut(&username)
+                        .ok_or_else(|| format!("friend '{username}' not found"))?;
+                    let s = portal::ensure_friend_profile_stub(&vault, &cat, acct)?;
+                    (s, acct.to_redacted_json())
+                };
+                drop(cat);
+                self.save_portal_if_persistent()?;
+                Ok(json!({ "ok": true, "stub": stub_info, "friend": updated }))
             }
             "library.friend_update" => {
                 self.require_host()?;
@@ -2033,8 +2096,11 @@ impl HrpcModule for LibraryModule {
                     }
                     acct.to_redacted_json()
                 };
-                if params.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+                if params.get("enabled").and_then(|v| v.as_bool()) == Some(false)
+                    || rotated_pass.is_some()
+                {
                     self.drop_sessions.lock().retain(|_, s| s.username != username);
+                    self.save_sessions_if_persistent();
                 }
                 self.save_portal_if_persistent()?;
                 Ok(json!({
@@ -2056,6 +2122,7 @@ impl HrpcModule for LibraryModule {
                     return Err(format!("friend '{username}' not found"));
                 }
                 self.drop_sessions.lock().retain(|_, s| s.username != username);
+                self.save_sessions_if_persistent();
                 self.save_portal_if_persistent()?;
                 Ok(json!({ "ok": true, "deleted": username }))
             }
@@ -2807,8 +2874,220 @@ sync_savestates = false
         assert!(ps1.contains("https://drop.example.com"));
         assert!(ps1.contains("alex"));
         assert!(ps1.contains("/api/drop/login"));
+        assert!(ps1.contains("Authorization"));
         let sh = portal::render_unix_applet_sh("https://drop.example.com", "alex", Some("g1"));
         assert!(sh.contains("https://drop.example.com"));
         assert!(sh.contains("curl -fsSL -C -"));
+        assert!(sh.contains("Authorization: Bearer"));
+    }
+
+    #[test]
+    fn portal_username_validation_edge_cases() {
+        assert!(portal::validate_username("a").is_err());
+        assert!(portal::validate_username("owner").is_err());
+        assert!(portal::validate_username("ADMIN").is_err());
+        assert!(portal::validate_username("system").is_err());
+        assert!(portal::validate_username("bad name!").is_err());
+        assert!(portal::validate_username("../evil").is_err());
+        assert_eq!(portal::validate_username("  Archibaldus_Rex  ").unwrap(), "archibaldus_rex");
+        assert_eq!(portal::validate_username("p2.user-1").unwrap(), "p2.user-1");
+    }
+
+    #[test]
+    fn portal_friend_create_duplicate_delete_recreate_preserves_saves() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_portal_recreate_{nanos}"));
+        let m = make_host_module(&root);
+        m.handle_rpc("library.portal_config_set", json!({ "enabled": true })).unwrap();
+
+        let c1 = m.handle_rpc("library.friend_create", json!({ "username": "ArThur_1" })).unwrap();
+        assert_eq!(c1["friend"]["username"], "arthur_1");
+        assert_eq!(c1["friend"]["profile_id"], "friend-arthur_1");
+        // Duplicate (case-insensitive) must fail cleanly
+        assert!(m.handle_rpc("library.friend_create", json!({ "username": "ARTHUR_1" })).is_err());
+
+        let (tok, _) = m.portal_login("arthur_1", c1["passcode"].as_str().unwrap()).unwrap();
+        let save_dir = profiles::vault_save_dir(&root, "friend-arthur_1", "g1");
+        fs::create_dir_all(&save_dir).unwrap();
+        fs::write(save_dir.join("keep.sav"), b"treasure").unwrap();
+
+        m.handle_rpc("library.friend_delete", json!({ "username": "arthur_1" })).unwrap();
+        assert!(m.portal_me(&tok).is_err());
+        assert_eq!(fs::read(save_dir.join("keep.sav")).unwrap(), b"treasure");
+
+        // Re-creating detects existing stub dir on disk and never deletes saves
+        let c2 = m.handle_rpc("library.friend_create", json!({ "username": "arthur_1" })).unwrap();
+        assert_eq!(c2["friend"]["profile_stub_created"], true);
+        assert_eq!(fs::read(save_dir.join("keep.sav")).unwrap(), b"treasure");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portal_rotate_passcode_and_disable_immediately_invalidates_old_creds_and_sessions() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_portal_rotate_{nanos}"));
+        let m = make_host_module(&root);
+        m.handle_rpc("library.portal_config_set", json!({ "enabled": true })).unwrap();
+
+        let c = m.handle_rpc("library.friend_create", json!({ "username": "mia" })).unwrap();
+        let old_pass = c["passcode"].as_str().unwrap().to_string();
+        let (old_tok, _) = m.portal_login("mia", &old_pass).unwrap();
+        assert!(m.portal_me(&old_tok).is_ok());
+
+        let rot = m
+            .handle_rpc("library.friend_update", json!({ "username": "mia", "rotate_passcode": true }))
+            .unwrap();
+        let new_pass = rot["new_passcode"].as_str().unwrap().to_string();
+        assert_ne!(old_pass, new_pass);
+        assert!(m.portal_me(&old_tok).is_err());
+        assert!(m.portal_login("mia", &old_pass).is_err());
+
+        let (new_tok, _) = m.portal_login("mia", &new_pass).unwrap();
+        assert!(m.portal_me(&new_tok).is_ok());
+
+        m.handle_rpc("library.friend_update", json!({ "username": "mia", "enabled": false })).unwrap();
+        assert!(m.portal_me(&new_tok).is_err());
+        assert!(m.portal_login("mia", &new_pass).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portal_expired_invite_blocks_login_and_existing_session() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_portal_exp_{nanos}"));
+        let m = make_host_module(&root);
+        m.handle_rpc("library.portal_config_set", json!({ "enabled": true })).unwrap();
+
+        let c = m.handle_rpc("library.friend_create", json!({ "username": "temp" })).unwrap();
+        let pass = c["passcode"].as_str().unwrap().to_string();
+        let (tok, _) = m.portal_login("temp", &pass).unwrap();
+        m.portal.write().friends.get_mut("temp").unwrap().expires_at_utc =
+            Some((chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339());
+        assert!(m.portal_me(&tok).is_err());
+        assert!(m.portal_login("temp", &pass).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portal_sessions_survive_module_reload_across_ab_hotswap() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_portal_persist_{nanos}"));
+        let make_persist = || {
+            let cfg = LibraryConfig {
+                role: NodeLibraryRole::CatalogHost,
+                library_host: true,
+                member_storage_policy: MemberStoragePolicy::FullMirror,
+                eligible_architectures: vec!["x86_64".into()],
+                allow_disparate_arch_transfer: true,
+                save_vault_dir: root.to_string_lossy().to_string(),
+                ..Default::default()
+            };
+            let m = LibraryModule::build(cfg, true, None, "host-id".into(), "host-pc".into(), None);
+            m.start(SlotRole::Active).unwrap();
+            m
+        };
+
+        let m1 = make_persist();
+        m1.handle_rpc("library.portal_config_set", json!({ "enabled": true })).unwrap();
+        let c = m1.handle_rpc("library.friend_create", json!({ "username": "leo" })).unwrap();
+        let (tok, _) = m1.portal_login("leo", c["passcode"].as_str().unwrap()).unwrap();
+        drop(m1);
+
+        let m2 = make_persist();
+        assert!(m2.portal_me(&tok).is_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portal_ensure_stub_idempotent_and_seeds_baseline_without_touching_owner() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_portal_stub_{nanos}"));
+        let m = make_host_module(&root);
+
+        let owner_dir = profiles::vault_save_dir(&root, "owner", "g1");
+        fs::create_dir_all(&owner_dir).unwrap();
+        fs::write(owner_dir.join("slot.sav"), b"owner-100pct").unwrap();
+
+        let base_src = root.join("base_src");
+        fs::create_dir_all(&base_src).unwrap();
+        fs::write(base_src.join("slot.sav"), b"fresh-baseline").unwrap();
+        let bkp = profiles::vault_baseline_dir(&root, "g1").join("baseline.bkp");
+        bundle::pack_directory(&base_src, "g1", "baseline", &[], &bkp).unwrap();
+        m.catalog.write().games.insert(
+            "g1".into(),
+            GameEntry { id: "g1".into(), title: "Game 1".into(), share_policy: catalog::SharePolicy::InviteAllowed, ..Default::default() },
+        );
+
+        m.handle_rpc("library.friend_create", json!({ "username": "zoe" })).unwrap();
+        let r1 = m.handle_rpc("library.friend_ensure_stub", json!({ "username": "zoe" })).unwrap();
+        let r2 = m.handle_rpc("library.friend_ensure_stub", json!({ "username": "zoe" })).unwrap();
+        assert_eq!(r1["friend"]["profile_stub_created"], true);
+        assert_eq!(r2["friend"]["profile_stub_created"], true);
+        assert_eq!(
+            fs::read(profiles::vault_save_dir(&root, "friend-zoe", "g1").join("slot.sav")).unwrap(),
+            b"fresh-baseline"
+        );
+        assert_eq!(fs::read(owner_dir.join("slot.sav")).unwrap(), b"owner-100pct");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portal_concurrent_friend_logins_do_not_corrupt_profiles_json() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_portal_conc_{nanos}"));
+        let m = make_host_module(&root);
+        m.handle_rpc("library.portal_config_set", json!({ "enabled": true })).unwrap();
+
+        let mut creds = Vec::new();
+        for i in 0..8 {
+            let u = format!("friend_{i}");
+            let c = m.handle_rpc("library.friend_create", json!({ "username": u })).unwrap();
+            creds.push((u, c["passcode"].as_str().unwrap().to_string()));
+        }
+
+        let mut handles = Vec::new();
+        for (u, pass) in creds {
+            let m_clone = Arc::clone(&m);
+            handles.push(std::thread::spawn(move || {
+                m_clone.portal_login(&u, &pass).unwrap()
+            }));
+        }
+        for h in handles {
+            let (tok, _) = h.join().unwrap();
+            assert!(m.portal_me(&tok).is_ok());
+        }
+
+        let profs = profiles::load_profiles(&root);
+        assert_eq!(profs.len(), 9); // owner + 8 friends
+        for i in 0..8 {
+            let pid = format!("friend-friend_{i}");
+            assert!(profs.iter().any(|p| p.id == pid), "missing {pid}");
+            assert!(root.join("profiles").join(&pid).is_dir());
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

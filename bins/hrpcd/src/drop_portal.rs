@@ -23,8 +23,23 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 const SESSION_COOKIE: &str = "hrpc_drop_session";
 
+#[derive(Deserialize, Default)]
 #[allow(dead_code)]
-fn extract_token(headers: &HeaderMap) -> String {
+struct TokenQuery {
+    #[serde(default)]
+    token: Option<String>,
+}
+
+#[allow(dead_code)]
+fn extract_token(headers: &HeaderMap, query_token: Option<&str>) -> String {
+    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        && let Some(tok) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer "))
+    {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
     if let Some(tok) = headers
         .get("x-hrpc-drop-token")
         .and_then(|v| v.to_str().ok())
@@ -37,9 +52,15 @@ fn extract_token(headers: &HeaderMap) -> String {
         for part in cookie_hdr.split(';') {
             let trimmed = part.trim();
             if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE}=")) {
-                return val.trim().to_string();
+                let v = val.trim();
+                if !v.is_empty() {
+                    return v.to_string();
+                }
             }
         }
+    }
+    if let Some(tok) = query_token.map(str::trim).filter(|s| !s.is_empty()) {
+        return tok.to_string();
     }
     String::new()
 }
@@ -127,15 +148,19 @@ async fn post_login(
     }
 }
 
-async fn post_logout(State(st): State<Arc<DaemonState>>, headers: HeaderMap) -> Response {
+async fn post_logout(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    Query(tq): Query<TokenQuery>,
+) -> Response {
     #[cfg(feature = "library")]
     {
-        let tok = extract_token(&headers);
+        let tok = extract_token(&headers, tq.token.as_deref());
         if !tok.is_empty() {
             st.library_mod.portal_logout(&tok);
         }
     }
-    let _ = (st, headers);
+    let _ = (st, headers, tq);
     let mut resp = Json(json!({ "ok": true })).into_response();
     if let Ok(hv) = HeaderValue::from_str(&format!(
         "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
@@ -145,10 +170,14 @@ async fn post_logout(State(st): State<Arc<DaemonState>>, headers: HeaderMap) -> 
     resp
 }
 
-async fn get_me(State(st): State<Arc<DaemonState>>, headers: HeaderMap) -> Response {
+async fn get_me(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    Query(tq): Query<TokenQuery>,
+) -> Response {
     #[cfg(feature = "library")]
     {
-        let tok = extract_token(&headers);
+        let tok = extract_token(&headers, tq.token.as_deref());
         return match st.library_mod.portal_me(&tok) {
             Ok(v) => Json(v).into_response(),
             Err(e) => err_resp(StatusCode::UNAUTHORIZED, e),
@@ -156,15 +185,19 @@ async fn get_me(State(st): State<Arc<DaemonState>>, headers: HeaderMap) -> Respo
     }
     #[cfg(not(feature = "library"))]
     {
-        let _ = (st, headers);
+        let _ = (st, headers, tq);
         err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
     }
 }
 
-async fn get_games(State(st): State<Arc<DaemonState>>, headers: HeaderMap) -> Response {
+async fn get_games(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    Query(tq): Query<TokenQuery>,
+) -> Response {
     #[cfg(feature = "library")]
     {
-        let tok = extract_token(&headers);
+        let tok = extract_token(&headers, tq.token.as_deref());
         return match st.library_mod.portal_list_games(&tok) {
             Ok(v) => Json(v).into_response(),
             Err(e) => err_resp(StatusCode::UNAUTHORIZED, e),
@@ -172,7 +205,7 @@ async fn get_games(State(st): State<Arc<DaemonState>>, headers: HeaderMap) -> Re
     }
     #[cfg(not(feature = "library"))]
     {
-        let _ = (st, headers);
+        let _ = (st, headers, tq);
         err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
     }
 }
@@ -183,6 +216,8 @@ struct ArtQuery {
     game_id: String,
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
 }
 
 async fn get_artwork(
@@ -192,7 +227,7 @@ async fn get_artwork(
 ) -> Response {
     #[cfg(feature = "library")]
     {
-        let tok = extract_token(&headers);
+        let tok = extract_token(&headers, q.token.as_deref());
         let kind = q.kind.unwrap_or_else(|| "cover".into());
         let Ok(file_path) = st.library_mod.portal_resolve_artwork(&tok, &q.game_id, &kind) else {
             return StatusCode::NOT_FOUND.into_response();
@@ -230,10 +265,11 @@ async fn get_game_files(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
     AxumPath(game_id): AxumPath<String>,
+    Query(tq): Query<TokenQuery>,
 ) -> Response {
     #[cfg(feature = "library")]
     {
-        let tok = extract_token(&headers);
+        let tok = extract_token(&headers, tq.token.as_deref());
         let lib = Arc::clone(&st.library_mod);
         let res = tokio::task::spawn_blocking(move || lib.portal_game_files(&tok, &game_id))
             .await
@@ -245,7 +281,7 @@ async fn get_game_files(
     }
     #[cfg(not(feature = "library"))]
     {
-        let _ = (st, headers, game_id);
+        let _ = (st, headers, game_id, tq);
         err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
     }
 }
@@ -254,10 +290,11 @@ async fn get_game_manifest(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
     AxumPath(game_id): AxumPath<String>,
+    Query(tq): Query<TokenQuery>,
 ) -> Response {
     #[cfg(feature = "library")]
     {
-        let tok = extract_token(&headers);
+        let tok = extract_token(&headers, tq.token.as_deref());
         let lib = Arc::clone(&st.library_mod);
         let res = tokio::task::spawn_blocking(move || lib.portal_game_manifest(&tok, &game_id))
             .await
@@ -269,7 +306,7 @@ async fn get_game_manifest(
     }
     #[cfg(not(feature = "library"))]
     {
-        let _ = (st, headers, game_id);
+        let _ = (st, headers, game_id, tq);
         err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
     }
 }
@@ -278,6 +315,8 @@ async fn get_game_manifest(
 #[allow(dead_code)]
 struct FileQuery {
     path: String,
+    #[serde(default)]
+    token: Option<String>,
 }
 
 #[cfg(feature = "library")]
@@ -376,7 +415,7 @@ async fn get_game_file(
 ) -> Response {
     #[cfg(feature = "library")]
     {
-        let tok = extract_token(&headers);
+        let tok = extract_token(&headers, q.token.as_deref());
         let Ok((file_path, clean_rel)) =
             st.library_mod.portal_resolve_file(&tok, &game_id, &q.path)
         else {
@@ -397,10 +436,11 @@ async fn get_friend_save(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
     AxumPath(game_id): AxumPath<String>,
+    Query(tq): Query<TokenQuery>,
 ) -> Response {
     #[cfg(feature = "library")]
     {
-        let tok = extract_token(&headers);
+        let tok = extract_token(&headers, tq.token.as_deref());
         let Ok((bkp_path, fname)) = st.library_mod.portal_get_friend_save(&tok, &game_id) else {
             return err_resp(StatusCode::NOT_FOUND, "no friend save bundle available");
         };
@@ -409,7 +449,7 @@ async fn get_friend_save(
     }
     #[cfg(not(feature = "library"))]
     {
-        let _ = (st, headers, game_id);
+        let _ = (st, headers, game_id, tq);
         err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
     }
 }
@@ -418,11 +458,12 @@ async fn post_friend_save(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
     AxumPath(game_id): AxumPath<String>,
+    Query(tq): Query<TokenQuery>,
     body: Bytes,
 ) -> Response {
     #[cfg(feature = "library")]
     {
-        let tok = extract_token(&headers);
+        let tok = extract_token(&headers, tq.token.as_deref());
         return match st.library_mod.portal_put_friend_save(&tok, &game_id, &body) {
             Ok(v) => Json(v).into_response(),
             Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -430,7 +471,7 @@ async fn post_friend_save(
     }
     #[cfg(not(feature = "library"))]
     {
-        let _ = (st, headers, game_id, body);
+        let _ = (st, headers, game_id, tq, body);
         err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
     }
 }
@@ -442,6 +483,8 @@ struct AppletQuery {
     os: Option<String>,
     #[serde(default)]
     game_id: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
 }
 
 async fn get_applet(
@@ -451,7 +494,7 @@ async fn get_applet(
 ) -> Response {
     #[cfg(feature = "library")]
     {
-        let tok = extract_token(&headers);
+        let tok = extract_token(&headers, q.token.as_deref());
         let os = q.os.unwrap_or_else(|| "windows".into());
         let base = infer_base_url(&headers);
         return match st
