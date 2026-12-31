@@ -577,6 +577,196 @@ impl FleetPanel {
         }
     }
 
+    fn render_fleet_updates_card(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let upd = ctx.snap.rpc("update.status");
+        let local_sha = upd
+            .and_then(|v| v.get("git_sha").and_then(|x| x.as_str()))
+            .or_else(|| {
+                ctx.snap
+                    .manifest
+                    .as_ref()
+                    .and_then(|m| m.update.as_ref())
+                    .map(|u| u.git_sha.as_str())
+            })
+            .unwrap_or("unknown");
+        let mode = upd
+            .and_then(|v| v.get("mode").and_then(|x| x.as_str()))
+            .or_else(|| {
+                ctx.snap
+                    .manifest
+                    .as_ref()
+                    .and_then(|m| m.update.as_ref())
+                    .map(|u| u.mode.as_str())
+            })
+            .unwrap_or("notify");
+        let state = upd
+            .and_then(|v| v.get("state").and_then(|x| x.as_str()))
+            .or_else(|| {
+                ctx.snap
+                    .manifest
+                    .as_ref()
+                    .and_then(|m| m.update.as_ref())
+                    .map(|u| u.state.as_str())
+            })
+            .unwrap_or("unknown");
+        let target = upd
+            .and_then(|v| v.get("build_target").and_then(|x| x.as_str()))
+            .unwrap_or("—");
+        let remote_sha = upd.and_then(|v| v.get("remote_sha").and_then(|x| x.as_str()));
+        let remote_tag = upd.and_then(|v| v.get("remote_tag").and_then(|x| x.as_str()));
+        let behind = upd.and_then(|v| v.get("commits_behind").and_then(|x| x.as_u64()));
+        let dirty = upd
+            .and_then(|v| v.get("dirty_tree").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+        let channel = upd
+            .and_then(|v| v.get("channel").and_then(|x| x.as_str()))
+            .unwrap_or("auto");
+        let has_quarantine = upd
+            .and_then(|v| v.get("quarantined_shas").and_then(|x| x.as_object()))
+            .is_some_and(|m| !m.is_empty());
+
+        let (state_label, state_col) = update_state_badge(state, behind);
+        let mode_col = match mode {
+            "canary" => Color::hex(0xFBBF24),
+            "quorum_auto" => Color::hex(0x38BDF8),
+            _ => Color::hex(0x34D399),
+        };
+
+        ui.horizontal_wrap(|ui| {
+            ui.heading("Fleet Version & Update Consensus");
+            ui.space(6.0);
+            badge_pill(ui, local_sha, ui.ctx.theme.accent);
+            ui.space(4.0);
+            badge_pill(ui, &format!("Mode: {mode}"), mode_col);
+            ui.space(4.0);
+            badge_pill(ui, &state_label, state_col);
+        });
+
+        let mut meta = format!("Target: {target}  •  Channel: {channel}");
+        if let Some(tag) = remote_tag {
+            meta.push_str(&format!("  •  Release: {tag}"));
+        } else if let Some(rs) = remote_sha {
+            meta.push_str(&format!("  •  Remote: {rs}"));
+        }
+        if let Some(n) = behind {
+            meta.push_str(&format!("  •  Behind: {n}"));
+        }
+        if dirty {
+            meta.push_str("  •  Dirty tree");
+        }
+        ui.caption(&meta);
+
+        if let Some(reasons) = upd.and_then(|v| v.get("blocked_reasons").and_then(|x| x.as_array()))
+            && !reasons.is_empty()
+        {
+            let joined: Vec<&str> = reasons.iter().filter_map(|r| r.as_str()).collect();
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Interlocks:");
+                for r in joined {
+                    ui.space(4.0);
+                    badge_pill(ui, r, Color::hex(0xFBBF24));
+                }
+            });
+        }
+
+        if let Some(err) = upd.and_then(|v| v.get("last_error").and_then(|x| x.as_str()))
+            && !err.is_empty()
+        {
+            ui.caption(&format!("Last check note: {err}"));
+        }
+
+        let align = summarize_fleet_versions(ctx.snap);
+        if !align.is_empty() {
+            ui.separator();
+            for row in align {
+                ui.horizontal_wrap(|ui| {
+                    if row.is_external {
+                        badge_pill(ui, "Ext.", EXT_COLOR);
+                    } else {
+                        badge_pill(ui, "Local", Color::hex(0x34D399));
+                    }
+                    ui.space(6.0);
+                    ui.strong(&row.name);
+                    ui.space(6.0);
+                    let sha_disp = row.git_sha.as_deref().unwrap_or("—");
+                    ui.label(&format!("{sha_disp}  ({})", row.os));
+                    if let Some(ref m) = row.mode {
+                        ui.space(4.0);
+                        ui.caption(m);
+                    }
+                    if row.is_verified {
+                        ui.space(4.0);
+                        badge_pill(ui, "Verified", Color::hex(0x34D399));
+                    }
+                    if row.has_quarantine {
+                        ui.space(4.0);
+                        badge_pill(ui, "Quarantine", Color::hex(0xEF4444));
+                    }
+                });
+            }
+        }
+
+        ui.separator();
+        ui.horizontal_wrap(|ui| {
+            if ui.prominent_button("Check Now").clicked() {
+                ctx.client.call_rpc(
+                    "update.check",
+                    serde_json::json!({ "fetch": true }),
+                    Some("Checked fleet update status".into()),
+                    true,
+                );
+            }
+            if ui.button("Apply Update").clicked() {
+                ctx.client.call_rpc(
+                    "update.apply",
+                    serde_json::json!({ "force": true }),
+                    Some("Update deploy started".into()),
+                    true,
+                );
+            }
+            if ui.button("Mark Verified").clicked() {
+                ctx.client.call_rpc(
+                    "update.verify_now",
+                    serde_json::json!({}),
+                    Some("Marked running SHA as verified".into()),
+                    true,
+                );
+            }
+            if has_quarantine && ui.button("Clear Quarantine").clicked() {
+                ctx.client.call_rpc(
+                    "update.clear_quarantine",
+                    serde_json::json!({}),
+                    Some("Cleared quarantined SHAs".into()),
+                    true,
+                );
+            }
+        });
+        ui.horizontal_wrap(|ui| {
+            ui.caption("Mode:");
+            for (id, lbl) in [
+                ("notify", "Notify"),
+                ("canary", "Canary"),
+                ("quorum_auto", "Quorum Auto"),
+            ] {
+                ui.space(4.0);
+                let active = mode.eq_ignore_ascii_case(id);
+                let btn = if active {
+                    ui.prominent_button(lbl)
+                } else {
+                    ui.button(lbl)
+                };
+                if btn.clicked() && !active {
+                    ctx.client.call_rpc(
+                        "update.set_mode",
+                        serde_json::json!({ "mode": id }),
+                        Some(format!("Update mode -> {lbl}")),
+                        true,
+                    );
+                }
+            }
+        });
+    }
+
     fn render_slots_card(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         ui.horizontal(|ui| {
             ui.heading("Dual-Slot A/B Supervisor");
@@ -671,6 +861,16 @@ impl FleetPanel {
                     ui.caption(&format!("{} ({}) • {} • {rtt}", p.address, p.os, p.source));
                     ui.space(8.0);
                     if p.online {
+                        if let Some(ref u) = p.update {
+                            if !u.git_sha.is_empty() && u.git_sha != "unknown" {
+                                badge_pill(ui, &u.git_sha, Color::hex(0x38BDF8));
+                                ui.space(4.0);
+                            }
+                            if !u.quarantined_shas.is_empty() {
+                                badge_pill(ui, "Quarantine", Color::hex(0xEF4444));
+                                ui.space(4.0);
+                            }
+                        }
                         let btn = if is_target {
                             ui.prominent_button("Active Target")
                         } else {
@@ -711,11 +911,14 @@ impl GlassPanel for FleetPanel {
     }
 
     fn poll_methods(&self, snap: &UiSnapshot) -> Vec<&'static str> {
+        let mut out = Vec::new();
         if snap.module_enabled("energy") {
-            vec!["energy.status"]
-        } else {
-            Vec::new()
+            out.push("energy.status");
         }
+        if snap.module_enabled("update") {
+            out.push("update.status");
+        }
+        out
     }
 
     fn targeted_polls(&self, snap: &UiSnapshot) -> Vec<(Option<String>, String)> {
@@ -746,6 +949,13 @@ impl GlassPanel for FleetPanel {
             default_width_frac: 1.0,
             min_width_pt: 360.0,
         });
+        if ctx.snap.has_module("update") || ctx.snap.peers.iter().any(|p| p.update.is_some()) {
+            specs.push(TileSpec {
+                id: "fleet_updates",
+                default_width_frac: 1.0,
+                min_width_pt: 360.0,
+            });
+        }
         specs.push(TileSpec {
             id: "slots",
             default_width_frac: 0.5,
@@ -759,6 +969,7 @@ impl GlassPanel for FleetPanel {
         render_modular_grid(ui, ctx, "fleet", &specs, |ui, ctx, id| match id {
             "fleet_energy" => self.render_fleet_energy_card(ui, ctx),
             "fleet_power" => self.render_fleet_power_card(ui, ctx),
+            "fleet_updates" => self.render_fleet_updates_card(ui, ctx),
             "slots" => self.render_slots_card(ui, ctx),
             "peers" => self.render_peers_card(ui, ctx),
             _ => {}
@@ -766,10 +977,155 @@ impl GlassPanel for FleetPanel {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct FleetVersionEntry {
+    pub name: String,
+    pub os: String,
+    pub is_external: bool,
+    pub git_sha: Option<String>,
+    pub mode: Option<String>,
+    pub is_verified: bool,
+    pub has_quarantine: bool,
+}
+
+fn update_state_badge(state: &str, behind: Option<u64>) -> (String, Color) {
+    match state {
+        "up_to_date" => ("Up to Date".into(), Color::hex(0x34D399)),
+        "update_available" => {
+            let lbl = behind
+                .map(|n| format!("{n} Behind"))
+                .unwrap_or_else(|| "Update Available".into());
+            (lbl, Color::hex(0x38BDF8))
+        }
+        "waiting_quorum" => ("Waiting Quorum".into(), Color::hex(0xFBBF24)),
+        "blocked" => ("Blocked".into(), Color::hex(0xFBBF24)),
+        "quarantined" => ("Quarantined".into(), Color::hex(0xEF4444)),
+        "ready_to_stage" => ("Ready to Stage".into(), Color::hex(0x38BDF8)),
+        _ => ("Gossip Ready".into(), Color::gray(0.65)),
+    }
+}
+
+pub fn summarize_fleet_versions(snap: &UiSnapshot) -> Vec<FleetVersionEntry> {
+    let mut rows = Vec::new();
+    let local_node_id = snap.manifest.as_ref().map(|m| m.node_id.as_str());
+    if let Some(ref m) = snap.manifest {
+        let u = m.update.as_ref();
+        rows.push(FleetVersionEntry {
+            name: m.hostname.clone(),
+            os: m.os.clone(),
+            is_external: false,
+            git_sha: u.map(|x| x.git_sha.clone()),
+            mode: u.map(|x| x.mode.clone()),
+            is_verified: u.and_then(|x| x.verified_sha.as_ref()).is_some(),
+            has_quarantine: u.is_some_and(|x| !x.quarantined_shas.is_empty()),
+        });
+    }
+    let mut peers: Vec<&hrpc_proto::PeerInfo> = snap
+        .peers
+        .iter()
+        .filter(|p| {
+            p.online
+                && p.update.is_some()
+                && p.node_id.as_deref() != local_node_id
+        })
+        .collect();
+    peers.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    for p in peers {
+        if let Some(ref u) = p.update {
+            rows.push(FleetVersionEntry {
+                name: p.name.clone(),
+                os: p.os.clone(),
+                is_external: true,
+                git_sha: Some(u.git_sha.clone()),
+                mode: Some(u.mode.clone()),
+                is_verified: u.verified_sha.is_some(),
+                has_quarantine: !u.quarantined_shas.is_empty(),
+            });
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn summarize_fleet_versions_lists_local_and_online_peers_with_badges() {
+        let snap = UiSnapshot {
+            online: true,
+            manifest: Some(hrpc_proto::NodeManifest {
+                protocol_version: 1,
+                node_id: "self-1".into(),
+                hostname: "pc-x3d".into(),
+                os: "windows".into(),
+                arch: "x86_64".into(),
+                slot: hrpc_proto::SlotId::A,
+                role: hrpc_proto::SlotRole::Active,
+                daemon_version: "0.1.0".into(),
+                pid: 10,
+                rss_bytes: 1024,
+                uptime_secs: 60,
+                tags: vec![],
+                hardware: Default::default(),
+                modules: vec![],
+                update: Some(hrpc_proto::NodeUpdateSummary {
+                    mode: "notify".into(),
+                    git_sha: "15d96a4".into(),
+                    verified_sha: Some("15d96a4".into()),
+                    ..Default::default()
+                }),
+            }),
+            peers: vec![
+                hrpc_proto::PeerInfo {
+                    name: "ally-x".into(),
+                    address: "100.64.0.2".into(),
+                    os: "linux".into(),
+                    online: true,
+                    source: "tailscale".into(),
+                    aliases: vec![],
+                    node_id: Some("ally-1".into()),
+                    port: 7472,
+                    rtt_ms: Some(4),
+                    capabilities: vec![],
+                    modules: vec![],
+                    update: Some(hrpc_proto::NodeUpdateSummary {
+                        mode: "quorum_auto".into(),
+                        git_sha: "old0001".into(),
+                        quarantined_shas: vec!["bad9999".into()],
+                        ..Default::default()
+                    }),
+                    last_seen_epoch_s: None,
+                },
+                hrpc_proto::PeerInfo {
+                    name: "self-echo".into(),
+                    address: "100.64.0.1".into(),
+                    os: "windows".into(),
+                    online: true,
+                    source: "tailscale".into(),
+                    aliases: vec![],
+                    node_id: Some("self-1".into()),
+                    port: 7472,
+                    rtt_ms: Some(1),
+                    capabilities: vec![],
+                    modules: vec![],
+                    update: Some(hrpc_proto::NodeUpdateSummary::default()),
+                    last_seen_epoch_s: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let rows = summarize_fleet_versions(&snap);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "pc-x3d");
+        assert!(!rows[0].is_external);
+        assert!(rows[0].is_verified);
+        assert_eq!(rows[1].name, "ally-x");
+        assert!(rows[1].is_external);
+        assert!(rows[1].has_quarantine);
+    }
 
     #[test]
     fn fleet_fuzzy_power_math_computes_rss_envelope_efficiency_and_bluetti_runtime() {

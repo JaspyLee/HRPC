@@ -1815,6 +1815,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpc-mod-update"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "chrono",
+ "hrpc-core",
+ "hrpc-hal",
+ "hrpc-mesh",
+ "hrpc-proto",
+ "parking_lot",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "hrpc-mod-x3d-hw"
 version = "0.1.0"
 dependencies = [
@@ -1898,7 +1916,9 @@ version = "0.1.0"
 name = "hrpcctl"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
+ "hrpc-mod-update",
  "hrpc-proto",
  "reqwest",
  "serde_json",
@@ -1920,6 +1940,7 @@ dependencies = [
  "hrpc-mod-lmrunner",
  "hrpc-mod-macos-hw",
  "hrpc-mod-power",
+ "hrpc-mod-update",
  "hrpc-mod-x3d-hw",
  "hrpc-mod-z13-hw",
  "hrpc-proto",

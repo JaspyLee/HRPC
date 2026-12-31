@@ -242,6 +242,10 @@ impl PowerModule {
         inner.cfg.supply = supply;
     }
 
+    pub fn is_battery_supply(&self) -> bool {
+        self.inner.lock().cfg.supply == SupplyMode::Battery
+    }
+
     pub fn status_json(&self) -> Value {
         let inner = self.inner.lock();
         let est = inner.last_estimate.as_ref().map(|e| {

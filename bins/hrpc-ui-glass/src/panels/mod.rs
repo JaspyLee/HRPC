@@ -245,6 +245,7 @@ mod tests {
                 fake_module("surfaces", &["pixel_matrix"]),
                 fake_module("peripherals", &["controller_roster"]),
             ],
+            update: None,
             last_seen_epoch_s: None,
         };
         let snap = UiSnapshot {

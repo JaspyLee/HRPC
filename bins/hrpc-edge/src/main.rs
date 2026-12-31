@@ -231,6 +231,22 @@ impl EdgeState {
         false
     }
 
+    /// Probes the promoted slot repeatedly across the stabilization window to catch early crashes.
+    async fn verify_sustained_health(&self, id: SlotId, window: Duration) -> bool {
+        let clamped = window.clamp(Duration::from_secs(3), Duration::from_secs(10));
+        let deadline = Instant::now() + clamped;
+        loop {
+            if !self.probe_slot(id).await.0 {
+                return false;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return true;
+            }
+            tokio::time::sleep((deadline - now).min(Duration::from_secs(1))).await;
+        }
+    }
+
     async fn stop_slot(&self, id: SlotId) {
         let url = format!("http://127.0.0.1:{}/internal/shutdown", self.slot_port(id));
         let _ = self.client.post(&url).timeout(Duration::from_millis(600)).send().await;
@@ -307,7 +323,10 @@ impl EdgeState {
         *self.active_slot.lock() = next;
         save_persisted_state(next, self.last_deploy.lock().clone());
 
-        if !self.wait_healthy(next, Duration::from_secs(self.cfg.rollback_window_secs.max(3))).await {
+        if !self
+            .verify_sustained_health(next, Duration::from_secs(self.cfg.rollback_window_secs.max(3)))
+            .await
+        {
             // Automatic rollback watchdog!
             let _ = self.call_internal(next, "yield_exclusive").await;
             let _ = self.call_internal(old, "assume_active").await;
@@ -482,9 +501,16 @@ async fn edge_deploy(
         }
     }
 
+    let sha_tag = req
+        .deploy_sha
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!(" sha={s}"))
+        .unwrap_or_default();
     let summary = format!(
-        "Deployed {} to slot {} (active); synced_both={synced_both}",
+        "Deployed {}{} to slot {} (active); synced_both={synced_both}",
         deployed_hash.as_deref().unwrap_or("unknown"),
+        sha_tag,
         target.as_str()
     );
     *state.last_deploy.lock() = Some(summary.clone());
@@ -666,6 +692,43 @@ async fn main() {
     if cfg.standby_mode.eq_ignore_ascii_case("warm") {
         let mut s = state.slot_mutex(standby_slot).lock();
         let _ = spawn_slot_process(&mut s, SlotRole::Standby);
+    }
+
+    // Background crash-recovery watchdog: auto-fails over to standby (or restarts active)
+    // if the active slot dies unexpectedly outside an explicit deploy/swap.
+    {
+        let wd = Arc::clone(&state);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let Ok(_guard) = wd.op_lock.try_lock() else {
+                    continue;
+                };
+                let active = *wd.active_slot.lock();
+                let active_alive = wd.slot_mutex(active).lock().is_running();
+                if active_alive {
+                    continue;
+                }
+                let standby = active.other();
+                let standby_alive = wd.slot_mutex(standby).lock().is_running();
+                if standby_alive && wd.probe_slot(standby).await.0 {
+                    if wd.call_internal(standby, "assume_active").await.is_ok() {
+                        *wd.active_slot.lock() = standby;
+                        let msg = format!(
+                            "Watchdog failover {} -> {} (previous active exited)",
+                            active.as_str(),
+                            standby.as_str()
+                        );
+                        *wd.last_deploy.lock() = Some(msg.clone());
+                        save_persisted_state(standby, Some(msg));
+                        continue;
+                    }
+                }
+                let mut s = wd.slot_mutex(active).lock();
+                let _ = spawn_slot_process(&mut s, SlotRole::Active);
+            }
+        });
     }
 
     let app = Router::new()

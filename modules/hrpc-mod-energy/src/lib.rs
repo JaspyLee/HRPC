@@ -98,6 +98,10 @@ impl EnergyModule {
         })
     }
 
+    pub fn is_off_grid_restricted(&self) -> bool {
+        self.runtime.lock().last_decision.tier != EnergyTier::Tier1GridSurplus
+    }
+
     pub fn poll_once(&self, probe_wan: bool) -> Result<EnergySnapshot, String> {
         let now = Instant::now();
         match self.provider.poll() {

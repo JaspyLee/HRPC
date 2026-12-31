@@ -1343,6 +1343,55 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
+/// Returns true when the host is currently running on battery power (discharging).
+/// Desktop systems without a battery return `false`.
+pub fn is_on_battery() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        let mut sps = SYSTEM_POWER_STATUS::default();
+        if unsafe { GetSystemPowerStatus(&mut sps) }.is_ok() {
+            // ACLineStatus == 0 (offline), BatteryFlag & 128 == 0 (battery present).
+            return sps.ACLineStatus == 0 && (sps.BatteryFlag & 128) == 0;
+        }
+        false
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let kind = std::fs::read_to_string(dir.join("type")).unwrap_or_default();
+            if kind.trim().eq_ignore_ascii_case("Battery") {
+                let status = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
+                if status.trim().eq_ignore_ascii_case("Discharging") {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("pmset");
+        cmd.args(["-g", "batt"]);
+        hide_console_command(&mut cmd);
+        let Ok(out) = cmd.output() else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        String::from_utf8_lossy(&out.stdout).contains("Battery Power")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

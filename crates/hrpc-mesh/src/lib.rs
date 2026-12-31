@@ -68,6 +68,7 @@ pub fn parse_tailscale_peers(raw_json: &str) -> Vec<PeerInfo> {
             rtt_ms: None,
             capabilities: Vec::new(),
             modules: Vec::new(),
+            update: None,
             last_seen_epoch_s: if online { Some(epoch_now()) } else { None },
         });
     }
@@ -139,6 +140,7 @@ pub fn merge_static_peers(candidates: &mut Vec<PeerInfo>, static_peers: &[Static
                 rtt_ms: None,
                 capabilities: Vec::new(),
                 modules: Vec::new(),
+                update: None,
                 last_seen_epoch_s: None,
             };
             for alias in &sp.aliases {
@@ -154,11 +156,25 @@ pub fn spawn_discovery_loop(
     enable_tailscale: bool,
     static_peers: Vec<StaticPeerConfig>,
 ) {
+    spawn_discovery_loop_with_hook(peers, enable_tailscale, static_peers, None);
+}
+
+type PeerUpdateFingerprint = (String, Option<String>, Vec<String>, Option<String>);
+
+pub fn spawn_discovery_loop_with_hook(
+    peers: PeerTable,
+    enable_tailscale: bool,
+    static_peers: Vec<StaticPeerConfig>,
+    on_peer_change: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+) {
     tokio::spawn(async move {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(1200))
             .build()
             .ok();
+
+        let mut prev_online_ids: Vec<String> = Vec::new();
+        let mut prev_fingerprints: Vec<PeerUpdateFingerprint> = Vec::new();
 
         loop {
             let mut candidates = if enable_tailscale {
@@ -195,11 +211,53 @@ pub fn spawn_discovery_loop(
                             .flat_map(|m| m.capabilities.iter().cloned())
                             .collect();
                         peer.modules = manifest.modules;
+                        peer.update = manifest.update;
                     }
                 }
             }
 
+            let mut cur_online_ids: Vec<String> = candidates
+                .iter()
+                .filter(|p| p.online)
+                .filter_map(|p| p.node_id.clone())
+                .collect();
+            cur_online_ids.sort();
+            cur_online_ids.dedup();
+
+            let mut cur_fingerprints: Vec<PeerUpdateFingerprint> = candidates
+                .iter()
+                .filter(|p| p.online)
+                .filter_map(|p| {
+                    let nid = p.node_id.clone()?;
+                    let upd = p.update.as_ref();
+                    let mut q = upd
+                        .map(|u| u.quarantined_shas.clone())
+                        .unwrap_or_default();
+                    q.sort();
+                    Some((
+                        nid,
+                        upd.and_then(|u| u.verified_sha.clone()),
+                        q,
+                        upd.map(|u| u.git_sha.clone()),
+                    ))
+                })
+                .collect();
+            cur_fingerprints.sort();
+
+            let was_reconnect = prev_online_ids.is_empty() && !cur_online_ids.is_empty();
+            let new_peer = cur_online_ids.iter().any(|id| !prev_online_ids.contains(id));
+            let fp_changed = cur_fingerprints != prev_fingerprints;
+
             *peers.write() = candidates;
+
+            if let Some(ref hook) = on_peer_change
+                && (was_reconnect || new_peer || fp_changed)
+            {
+                hook(was_reconnect);
+            }
+
+            prev_online_ids = cur_online_ids;
+            prev_fingerprints = cur_fingerprints;
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
     });
@@ -347,6 +405,7 @@ mod tests {
             rtt_ms: Some(2),
             capabilities: Vec::new(),
             modules: Vec::new(),
+            update: None,
             last_seen_epoch_s: None,
         }];
         merge_static_peers(

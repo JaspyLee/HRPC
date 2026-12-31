@@ -91,3 +91,20 @@ allow_auto_shed = false
 enabled = true
 allow_service_control = true
 snapshot_tool = ""
+
+[modules.update]
+enabled = true
+# Headless RPi nodes should only auto-apply signed prebuilt ARM64 musl releases verified by peers
+mode = "quorum_auto"
+channel = "signed_release"
+release_public_key_hex = "" # Paste pubkey from `hrpcctl release-keygen`
+release_manifest_url = "https://github.com/JaspyLee/HRPC/releases/latest/download/hrpc-release-manifest.json"
+quorum_min_peers = 1
+soak_secs = 300
+check_interval_secs = 600
+reconnect_debounce_secs = 30
+allow_on_battery = false
+allow_during_off_grid = false
+allow_during_heavy_compute = false
+allow_dirty_tree = false
+sync_both_slots = true

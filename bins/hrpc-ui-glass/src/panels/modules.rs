@@ -170,6 +170,11 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             lifecycle: "Defaults to read-only monitoring (`allow_output_switching = false`) with anti-brick interlocks protecting active network and self-powered rails.",
             surface_hint: "Broadcasts fleet energy tiers consumed by heavy GPU, portable, and hub nodes.",
         },
+        "update" => ModuleOverview {
+            summary: "Gossips running git SHA, binary hash, verified/quarantined SHAs, and interlock status across all HRPC peers, and optionally performs Ed25519/BLAKE3 signed-release or quorum-gated dual-slot `hrpcd` updates.",
+            lifecycle: "Defaults to safe `notify` mode. In `canary` or `quorum_auto` mode, only hot-swaps `hrpcd` after clean-tree, AC-power, grid, and compute-lease interlocks pass, and automatically quarantines any SHA that fails health stabilization.",
+            surface_hint: "View alignment, switch mode, or trigger checks/updates inside the Fleet tab's Version & Update Consensus card.",
+        },
         "lora_mesh" => ModuleOverview {
             summary: "Bridges modular LoRa mesh radios (e.g. B&Q Station G3 via Meshtastic serial/TCP/BLE) for ultra-low-power telemetry beacons, emergency micro-RPCs, and OLED status mirroring.",
             lifecycle: if exclusive_hw { lifecycle_excl } else { lifecycle_std },
@@ -742,6 +747,7 @@ mod tests {
             rtt_ms: Some(4),
             capabilities: Vec::new(),
             modules: mods,
+            update: None,
             last_seen_epoch_s: None,
         }
     }
@@ -789,6 +795,7 @@ mod tests {
                 tags: Vec::new(),
                 hardware: Default::default(),
                 modules: Vec::new(),
+                update: None,
             }),
             modules: vec![mod_item("telemetry"), mod_item("power")],
             peers: vec![

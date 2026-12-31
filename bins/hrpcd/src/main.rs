@@ -26,6 +26,8 @@ use hrpc_mod_ai::AiModule;
 use hrpc_mod_energy::EnergyModule;
 #[cfg(feature = "lmrunner")]
 use hrpc_mod_lmrunner::LmRunnerModule;
+#[cfg(feature = "update")]
+use hrpc_mod_update::{BuildIdentity, InterlockHooks, UpdateModule};
 use hrpc_mod_power::{PlatformPreset, PowerModule, PowerModuleConfig};
 use hrpc_proto::{
     HardwareSummary, ModuleToggleRequest, NodeManifest, PeerInfo, RpcRequest, RpcResponse, SlotId,
@@ -59,6 +61,8 @@ struct DaemonState {
     modules: Arc<ModuleManager>,
     #[cfg(feature = "ai")]
     ai_mod: Arc<AiModule>,
+    #[cfg(feature = "update")]
+    update_mod: Arc<UpdateModule>,
     peers: PeerTable,
     web_enabled: bool,
     started_at: Instant,
@@ -81,6 +85,10 @@ impl DaemonState {
             tags: self.role_tags.clone(),
             hardware: self.hardware.clone(),
             modules: self.modules.list_statuses(),
+            #[cfg(feature = "update")]
+            update: Some(self.update_mod.current_summary()),
+            #[cfg(not(feature = "update"))]
+            update: None,
         }
     }
 }
@@ -386,14 +394,54 @@ async fn main() {
 
     // Register cross-platform Compute Arbiter & external storage guard.
     let compute_mod = ComputeModule::new(ComputeConfig::from_hrpc_config(&cfg));
-    modules.register(compute_mod, cfg.module_enabled("compute").unwrap_or(true));
+    modules.register(compute_mod.clone(), cfg.module_enabled("compute").unwrap_or(true));
 
     // Register optional Bluetti Elite 300 / generic energy storage reader when configured.
     #[cfg(feature = "energy")]
-    if cfg.module_table("energy").is_some() {
+    let energy_mod_opt: Option<Arc<EnergyModule>> = if cfg.module_table("energy").is_some() {
         let energy_mod = EnergyModule::from_config(&cfg);
-        modules.register(energy_mod, cfg.default_module_enabled("energy", true));
-    }
+        modules.register(energy_mod.clone(), cfg.default_module_enabled("energy", true));
+        Some(energy_mod)
+    } else {
+        None
+    };
+
+    // Register fleet version gossip & quorum-gated dual-slot updater (defaults to safe `notify` mode).
+    #[cfg(feature = "update")]
+    let update_mod = {
+        let binary_hash = std::env::current_exe()
+            .ok()
+            .and_then(|p| hrpc_mod_update::hash_file_blake3_short(&p).ok())
+            .unwrap_or_else(|| "unknown".into());
+        let identity = BuildIdentity {
+            git_sha: env!("HRPC_GIT_SHA").to_string(),
+            git_branch: env!("HRPC_GIT_BRANCH").to_string(),
+            build_target: env!("HRPC_BUILD_TARGET").to_string(),
+            binary_hash,
+        };
+        let power_for_hook = power_mod.clone();
+        let compute_for_hook = compute_mod.clone();
+        #[cfg(feature = "energy")]
+        let energy_for_hook = energy_mod_opt.clone();
+        let hooks = InterlockHooks {
+            is_on_battery: Arc::new(move || {
+                hrpc_hal::is_on_battery() || power_for_hook.is_battery_supply()
+            }),
+            is_off_grid: Arc::new(move || {
+                #[cfg(feature = "energy")]
+                {
+                    if let Some(ref em) = energy_for_hook {
+                        return em.is_off_grid_restricted();
+                    }
+                }
+                false
+            }),
+            has_heavy_compute: Arc::new(move || compute_for_hook.arbiter().has_heavy_lease()),
+        };
+        let m = UpdateModule::new(&cfg, identity, node_id.clone(), Arc::clone(&peers), hooks);
+        modules.register(m.clone(), cfg.module_enabled("update").unwrap_or(true));
+        m
+    };
 
     // Auto-detect ASUS portable hardware first, then macOS Apple Silicon, then Linux handheld,
     // otherwise platform desktop/stub modules.
@@ -470,6 +518,10 @@ async fn main() {
             tags: cfg.tags,
             hardware,
             modules: modules.list_statuses(),
+            #[cfg(feature = "update")]
+            update: Some(update_mod.current_summary()),
+            #[cfg(not(feature = "update"))]
+            update: None,
         };
         println!("{}", serde_json::to_string_pretty(&m).unwrap());
         return;
@@ -478,10 +530,19 @@ async fn main() {
     let mgr_start = Arc::clone(&modules);
     let _ = tokio::task::spawn_blocking(move || mgr_start.start_all()).await;
 
-    hrpc_mesh::spawn_discovery_loop(
+    #[cfg(feature = "update")]
+    hrpc_mod_update::start_background_monitor(&update_mod);
+
+    #[cfg(feature = "update")]
+    let peer_hook = Some(update_mod.reconnect_hook());
+    #[cfg(not(feature = "update"))]
+    let peer_hook: Option<Arc<dyn Fn(bool) + Send + Sync>> = None;
+
+    hrpc_mesh::spawn_discovery_loop_with_hook(
         Arc::clone(&peers),
         cfg.tailscale_discovery,
         cfg.static_peers.clone(),
+        peer_hook,
     );
 
     let state = Arc::new(DaemonState {
@@ -493,6 +554,8 @@ async fn main() {
         modules,
         #[cfg(feature = "ai")]
         ai_mod,
+        #[cfg(feature = "update")]
+        update_mod,
         peers,
         web_enabled: cfg.web_enabled,
         started_at: Instant::now(),

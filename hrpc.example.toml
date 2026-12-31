@@ -240,3 +240,28 @@ adapters = ["pcsx2", "duckstation", "dolphin", "rpcs3", "ppsspp", "xenia", "swit
 
 [modules.library.overlays]
 skip_tags = []
+
+[modules.update]
+enabled = true
+# Safe default: "notify" (gossip versions & show availability only)
+# Options: "notify" | "canary" | "quorum_auto"
+mode = "notify"
+# Options: "auto" | "signed_release" | "git_source"
+channel = "auto"
+remote = "origin"
+branch = "main"
+# Ed25519 public key hex from `hrpcctl release-keygen` (required for signed_release verification)
+release_public_key_hex = ""
+release_manifest_url = "https://github.com/JaspyLee/HRPC/releases/latest/download/hrpc-release-manifest.json"
+check_interval_secs = 300
+reconnect_debounce_secs = 30
+# Minimum healthy peers that must verify a target SHA before `quorum_auto` stages it
+quorum_min_peers = 1
+# Healthy active uptime required before this node broadcasts `verified_sha` to peers
+soak_secs = 300
+# Safety interlocks (keep false to prevent battery/off-grid/compute/dirty-tree disruption)
+allow_on_battery = false
+allow_during_off_grid = false
+allow_during_heavy_compute = false
+allow_dirty_tree = false
+sync_both_slots = true

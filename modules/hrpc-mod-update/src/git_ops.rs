@@ -1,0 +1,286 @@
+//! Git repository inspection, signed release staging, and `hrpc-edge` slot deployment.
+
+use crate::types::SignedReleaseManifest;
+use crate::verify::{verify_file_blake3, verify_manifest_signature};
+use hrpc_proto::{DeployRequest, DeployResponse};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Default)]
+pub struct GitRepoStatus {
+    pub head_sha: String,
+    pub remote_sha: Option<String>,
+    pub commits_behind: Option<u32>,
+    pub dirty_tree: bool,
+}
+
+fn git_cmd(repo_dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(repo_dir)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    hrpc_hal::hide_console_command(&mut cmd);
+    cmd
+}
+
+/// Attempts to locate an HRPC git checkout for source inspection / git-source updates.
+pub fn detect_repo_dir(configured: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = configured
+        && p.join(".git").exists()
+    {
+        return Some(p.to_path_buf());
+    }
+    let mut roots = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        roots.push(dir.to_path_buf());
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    for root in roots {
+        for anc in root.ancestors() {
+            if anc.join(".git").exists() && anc.join("Cargo.toml").exists() {
+                return Some(anc.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+pub fn inspect_git_repo(
+    repo_dir: &Path,
+    remote: &str,
+    branch: &str,
+    fetch: bool,
+) -> Result<GitRepoStatus, String> {
+    let status_out = git_cmd(repo_dir)
+        .args(["status", "--porcelain"])
+        .output()
+        .map_err(|e| format!("git status failed: {e}"))?;
+    if !status_out.status.success() {
+        return Err(format!(
+            "git status returned {}",
+            String::from_utf8_lossy(&status_out.stderr).trim()
+        ));
+    }
+    let dirty_tree = !String::from_utf8_lossy(&status_out.stdout).trim().is_empty();
+
+    let head_out = git_cmd(repo_dir)
+        .args(["rev-parse", "--short=7", "HEAD"])
+        .output()
+        .map_err(|e| format!("git rev-parse HEAD failed: {e}"))?;
+    if !head_out.status.success() {
+        return Err(format!(
+            "git rev-parse HEAD returned {}",
+            String::from_utf8_lossy(&head_out.stderr).trim()
+        ));
+    }
+    let head_sha = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+
+    if fetch {
+        let fetch_out = git_cmd(repo_dir)
+            .args(["fetch", "--no-tags", "--quiet", remote, branch])
+            .output()
+            .map_err(|e| format!("git fetch failed: {e}"))?;
+        if !fetch_out.status.success() {
+            let err = String::from_utf8_lossy(&fetch_out.stderr).trim().to_string();
+            return Err(format!("git fetch {remote}/{branch} failed: {err}"));
+        }
+    }
+
+    let remote_ref = format!("{remote}/{branch}");
+    let remote_sha = git_cmd(repo_dir)
+        .args(["rev-parse", "--short=7", &remote_ref])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let commits_behind = if remote_sha.is_some() {
+        let range = format!("HEAD..{remote_ref}");
+        git_cmd(repo_dir)
+            .args(["rev-list", "--count", &range])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+    } else {
+        None
+    };
+
+    Ok(GitRepoStatus {
+        head_sha,
+        remote_sha,
+        commits_behind,
+        dirty_tree,
+    })
+}
+
+pub fn fetch_verified_release_manifest(
+    manifest_url: &str,
+    pubkey_hex: &str,
+    client: &reqwest::blocking::Client,
+) -> Result<SignedReleaseManifest, String> {
+    if pubkey_hex.trim().is_empty() {
+        return Err("release_public_key_hex is not configured".to_string());
+    }
+    let manifest_bytes = client
+        .get(manifest_url)
+        .send()
+        .map_err(|e| format!("fetch manifest failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("manifest HTTP error: {e}"))?
+        .bytes()
+        .map_err(|e| format!("read manifest body failed: {e}"))?;
+
+    let sig_url = format!("{manifest_url}.sig");
+    let sig_text = client
+        .get(&sig_url)
+        .send()
+        .map_err(|e| format!("fetch manifest signature failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("signature HTTP error: {e}"))?
+        .text()
+        .map_err(|e| format!("read signature body failed: {e}"))?;
+
+    verify_manifest_signature(&manifest_bytes, &sig_text, pubkey_hex)
+}
+
+pub fn stage_from_signed_release(
+    manifest: &SignedReleaseManifest,
+    target: &str,
+    staging_dir: &Path,
+    client: &reqwest::blocking::Client,
+) -> Result<PathBuf, String> {
+    let artifact = manifest
+        .artifacts
+        .iter()
+        .find(|a| a.target.eq_ignore_ascii_case(target))
+        .ok_or_else(|| format!("no release artifact for target '{target}' in {}", manifest.tag))?;
+
+    fs::create_dir_all(staging_dir).map_err(|e| format!("create staging dir: {e}"))?;
+    let bin_name = if cfg!(target_os = "windows") {
+        "hrpcd.exe"
+    } else {
+        "hrpcd"
+    };
+    let tmp_path = staging_dir.join(format!("{bin_name}.download"));
+    let final_path = staging_dir.join(bin_name);
+
+    let bytes = client
+        .get(&artifact.url)
+        .send()
+        .map_err(|e| format!("download artifact failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("artifact HTTP error: {e}"))?
+        .bytes()
+        .map_err(|e| format!("read artifact body failed: {e}"))?;
+
+    if artifact.size_bytes > 0 && bytes.len() as u64 != artifact.size_bytes {
+        return Err(format!(
+            "artifact size mismatch: expected {} bytes, got {}",
+            artifact.size_bytes,
+            bytes.len()
+        ));
+    }
+
+    fs::write(&tmp_path, &bytes).map_err(|e| format!("write temp artifact: {e}"))?;
+    if let Err(e) = verify_file_blake3(&tmp_path, &artifact.blake3) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(&tmp_path) {
+            let mut perm = meta.permissions();
+            perm.set_mode(0o755);
+            let _ = fs::set_permissions(&tmp_path, perm);
+        }
+    }
+
+    fs::rename(&tmp_path, &final_path).map_err(|e| format!("finalize staged binary: {e}"))?;
+    Ok(final_path)
+}
+
+pub fn stage_from_git_source(
+    repo_dir: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<PathBuf, String> {
+    let pre = inspect_git_repo(repo_dir, remote, branch, false)?;
+    if pre.dirty_tree {
+        return Err("refusing git pull: working tree has uncommitted changes".to_string());
+    }
+
+    let pull = git_cmd(repo_dir)
+        .args(["pull", "--ff-only", remote, branch])
+        .output()
+        .map_err(|e| format!("git pull failed: {e}"))?;
+    if !pull.status.success() {
+        return Err(format!(
+            "git pull --ff-only failed: {}",
+            String::from_utf8_lossy(&pull.stderr).trim()
+        ));
+    }
+
+    let mut build = Command::new("cargo");
+    build
+        .current_dir(repo_dir)
+        .args(["build", "--release", "-p", "hrpcd"]);
+    hrpc_hal::hide_console_command(&mut build);
+    let build_out = build
+        .output()
+        .map_err(|e| format!("cargo build failed to start: {e}"))?;
+    if !build_out.status.success() {
+        let stderr = String::from_utf8_lossy(&build_out.stderr);
+        let tail: Vec<&str> = stderr.lines().rev().take(8).collect();
+        let tail_joined = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
+        return Err(format!("cargo build --release -p hrpcd failed: {tail_joined}"));
+    }
+
+    let bin_name = if cfg!(target_os = "windows") {
+        "hrpcd.exe"
+    } else {
+        "hrpcd"
+    };
+    let built = repo_dir.join("target").join("release").join(bin_name);
+    if !built.is_file() {
+        return Err(format!("built binary missing at {}", built.display()));
+    }
+    Ok(built)
+}
+
+pub fn deploy_via_edge(
+    edge_url: &str,
+    binary_path: &Path,
+    sync_both: bool,
+    deploy_sha: &str,
+) -> Result<DeployResponse, String> {
+    let abs = fs::canonicalize(binary_path)
+        .unwrap_or_else(|_| binary_path.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    let clean = abs.strip_prefix(r"\\?\").unwrap_or(&abs).to_string();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    let req = DeployRequest {
+        binary_path: clean,
+        sync_both,
+        deploy_sha: Some(deploy_sha.to_string()),
+    };
+    let url = format!("{}/edge/v1/deploy", edge_url.trim_end_matches('/'));
+    client
+        .post(&url)
+        .json(&req)
+        .send()
+        .map_err(|e| format!("edge deploy request failed: {e}"))?
+        .json::<DeployResponse>()
+        .map_err(|e| format!("invalid edge deploy response: {e}"))
+}

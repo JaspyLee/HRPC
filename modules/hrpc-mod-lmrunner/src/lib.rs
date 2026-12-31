@@ -1093,6 +1093,7 @@ mod tests {
             rtt_ms: Some(3),
             capabilities: caps.iter().map(|s| s.to_string()).collect(),
             modules: Vec::new(),
+            update: None,
             last_seen_epoch_s: None,
         }
     }

@@ -8,6 +8,7 @@ members = [
     "crates/hrpc-web",
     "modules/hrpc-mod-power",
     "modules/hrpc-mod-energy",
+    "modules/hrpc-mod-update",
     "modules/hrpc-mod-x3d-hw",
     "modules/hrpc-mod-ally-hw",
     "modules/hrpc-mod-z13-hw",
@@ -38,6 +39,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 blake3 = "1"
+ring = "0.17"
 parking_lot = "0.12"
 chrono = "0.4"
 crossbeam-channel = "0.5"
@@ -88,6 +90,7 @@ hrpc-mesh = { path = "crates/hrpc-mesh" }
 hrpc-web = { path = "crates/hrpc-web" }
 hrpc-mod-power = { path = "modules/hrpc-mod-power" }
 hrpc-mod-energy = { path = "modules/hrpc-mod-energy" }
+hrpc-mod-update = { path = "modules/hrpc-mod-update" }
 hrpc-mod-x3d-hw = { path = "modules/hrpc-mod-x3d-hw" }
 hrpc-mod-ally-hw = { path = "modules/hrpc-mod-ally-hw" }
 hrpc-mod-z13-hw = { path = "modules/hrpc-mod-z13-hw" }

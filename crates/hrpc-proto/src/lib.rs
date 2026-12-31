@@ -124,6 +124,42 @@ pub struct HardwareSummary {
     pub is_admin: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeUpdateSummary {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub git_sha: String,
+    #[serde(default)]
+    pub binary_hash: String,
+    #[serde(default)]
+    pub build_target: String,
+    #[serde(default)]
+    pub repo_head_sha: Option<String>,
+    #[serde(default)]
+    pub remote_sha: Option<String>,
+    #[serde(default)]
+    pub remote_tag: Option<String>,
+    #[serde(default)]
+    pub commits_behind: Option<u32>,
+    #[serde(default)]
+    pub dirty_tree: bool,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub verified_sha: Option<String>,
+    #[serde(default)]
+    pub verified_since_epoch_s: Option<u64>,
+    #[serde(default)]
+    pub quarantined_shas: Vec<String>,
+    #[serde(default)]
+    pub blocked_reasons: Vec<String>,
+    #[serde(default)]
+    pub last_checked_epoch_s: Option<u64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeManifest {
     pub protocol_version: u32,
@@ -143,6 +179,8 @@ pub struct NodeManifest {
     pub hardware: HardwareSummary,
     #[serde(default)]
     pub modules: Vec<ModuleStatus>,
+    #[serde(default)]
+    pub update: Option<NodeUpdateSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,6 +256,8 @@ pub struct PeerInfo {
     #[serde(default)]
     pub modules: Vec<ModuleStatus>,
     #[serde(default)]
+    pub update: Option<NodeUpdateSummary>,
+    #[serde(default)]
     pub last_seen_epoch_s: Option<u64>,
 }
 
@@ -256,6 +296,8 @@ pub struct DeployRequest {
     pub binary_path: String,
     #[serde(default = "default_true")]
     pub sync_both: bool,
+    #[serde(default)]
+    pub deploy_sha: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -339,6 +381,48 @@ mod tests {
         let peer: PeerInfo = serde_json::from_str(legacy).unwrap();
         assert!(peer.aliases.is_empty());
         assert!(peer.modules.is_empty());
+        assert!(peer.update.is_none());
         assert_eq!(peer.name, "jaspers-pc");
+    }
+
+    #[test]
+    fn update_summary_backwards_compat_and_round_trip() {
+        let legacy_manifest = r#"{
+            "protocol_version": 1,
+            "node_id": "hrpc_1234567890",
+            "hostname": "old-node",
+            "os": "linux",
+            "arch": "x86_64",
+            "slot": "a",
+            "role": "active",
+            "daemon_version": "0.1.0",
+            "pid": 100,
+            "rss_bytes": 1024,
+            "uptime_secs": 5
+        }"#;
+        let m: NodeManifest = serde_json::from_str(legacy_manifest).unwrap();
+        assert!(m.update.is_none());
+
+        let summary = NodeUpdateSummary {
+            mode: "quorum_auto".into(),
+            git_sha: "abc1234".into(),
+            binary_hash: "deadbeef0123".into(),
+            build_target: "x86_64-pc-windows-msvc".into(),
+            repo_head_sha: Some("abc1234".into()),
+            remote_sha: Some("def5678".into()),
+            remote_tag: Some("v0.2.0".into()),
+            commits_behind: Some(2),
+            dirty_tree: false,
+            state: "waiting_quorum".into(),
+            verified_sha: Some("abc1234".into()),
+            verified_since_epoch_s: Some(1_700_000_000),
+            quarantined_shas: vec!["bad0001".into()],
+            blocked_reasons: vec!["on_battery".into()],
+            last_checked_epoch_s: Some(1_700_000_100),
+            last_error: None,
+        };
+        let raw = serde_json::to_string(&summary).unwrap();
+        let back: NodeUpdateSummary = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back, summary);
     }
 }

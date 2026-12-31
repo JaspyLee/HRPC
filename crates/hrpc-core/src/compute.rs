@@ -369,6 +369,16 @@ impl ComputeArbiter {
         self.reap_expired_at(now_epoch_s())
     }
 
+    pub fn has_heavy_lease(&self) -> bool {
+        let now = now_epoch_s();
+        let mut map = self.leases.lock();
+        let reaped = self.reap_stale_locked(&mut map, now);
+        if !reaped.is_empty() {
+            self.persist_locked(&map);
+        }
+        map.values().any(|l| l.tier == ComputeTier::ExclusiveHeavy)
+    }
+
     pub fn storage_status_json(&self) -> Value {
         let Some(layout) = self.cfg.storage_layout() else {
             return json!({
