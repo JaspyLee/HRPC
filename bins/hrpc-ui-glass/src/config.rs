@@ -397,6 +397,29 @@ pub fn has_handheld_session_env() -> bool {
         || std::env::var_os("STEAM_GAMEPADUI").is_some()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardTileLayout {
+    pub width_frac: f32,
+    pub min_height: f32,
+}
+
+impl Default for CardTileLayout {
+    fn default() -> Self {
+        Self {
+            width_frac: 0.5,
+            min_height: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelGridLayout {
+    pub order: Vec<String>,
+    pub tiles: HashMap<String, CardTileLayout>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiGlassConfig {
@@ -406,6 +429,7 @@ pub struct UiGlassConfig {
     pub ui_scale: f32,
     pub increase_contrast: bool,
     pub display_overrides: HashMap<String, DisplayOverride>,
+    pub panel_layouts: HashMap<String, PanelGridLayout>,
     pub accent_preset: AccentPreset,
     pub backdrop_idx: usize,
     pub custom_backdrop_path: String,
@@ -433,6 +457,7 @@ impl Default for UiGlassConfig {
             ui_scale: 0.0,
             increase_contrast: false,
             display_overrides: HashMap::new(),
+            panel_layouts: HashMap::new(),
             accent_preset: AccentPreset::Cyan,
             backdrop_idx: 0,
             custom_backdrop_path: String::new(),

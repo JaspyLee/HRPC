@@ -9,6 +9,7 @@ mod backdrop;
 mod client;
 mod config;
 mod icon;
+mod layout;
 mod panels;
 mod platform;
 

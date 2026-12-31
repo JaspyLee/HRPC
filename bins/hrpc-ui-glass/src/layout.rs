@@ -1,0 +1,807 @@
+//! Mouse- and touch-friendly modular pane grid with magnetic edge snapping,
+//! per-card resize tabs (lower-right), and drag-to-reorder grabbers (top-right).
+//!
+//! Layouts are stored per `(display_key, panel_id)` using normalized width
+//! fractions and generic card IDs so they map cleanly across different monitors,
+//! OSes, and machines (missing capabilities simply reflow with zero gaps, and
+//! Handheld / SteamOS auto-collapses to a single-column touch layout).
+
+use crate::config::{CardTileLayout, EffectiveDensity, FormFactor};
+use crate::panels::PanelContext;
+use rust_glass::animation::Tuning;
+use rust_glass::context::Cursor;
+use rust_glass::prelude::*;
+
+const SNAP_X_RADIUS: f32 = 14.0;
+const SNAP_Y_RADIUS: f32 = 12.0;
+const JUSTIFIED_RATIOS: &[(f32, &str)] = &[
+    (0.25, "25%"),
+    (1.0 / 3.0, "33%"),
+    (0.5, "50%"),
+    (2.0 / 3.0, "67%"),
+    (0.75, "75%"),
+    (1.0, "100%"),
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct TileSpec {
+    pub id: &'static str,
+    pub default_width_frac: f32,
+    pub min_width_pt: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedTile {
+    pub id: &'static str,
+    pub rect: Rect,
+    pub width_frac: f32,
+    pub content_h: f32,
+    pub min_height: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SnapResult {
+    pub width: f32,
+    pub height: f32,
+    pub width_frac: f32,
+    pub min_height: f32,
+    pub snap_x: Option<f32>,
+    pub snap_y: Option<f32>,
+    pub snap_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ResizeDragStart {
+    start_w: f32,
+    start_h: f32,
+    start_ptr: Vec2,
+}
+
+/// Resolves tile order against saved order, skipping unavailable capabilities
+/// and appending any newly added specs in default order.
+pub fn resolve_tile_order<'a>(specs: &'a [TileSpec], saved_order: &[String]) -> Vec<&'a TileSpec> {
+    let mut out = Vec::with_capacity(specs.len());
+    for saved_id in saved_order {
+        if let Some(spec) = specs.iter().find(|s| s.id == saved_id.as_str())
+            && !out.iter().any(|existing: &&TileSpec| existing.id == spec.id)
+        {
+            out.push(spec);
+        }
+    }
+    for spec in specs {
+        if !out.iter().any(|existing| existing.id == spec.id) {
+            out.push(spec);
+        }
+    }
+    out
+}
+
+/// Packs tiles left-to-right into responsive rows with automatic edge flushing.
+#[allow(clippy::too_many_arguments)]
+pub fn pack_tile_rows(
+    origin: Vec2,
+    avail_w: f32,
+    gap: f32,
+    ordered: &[&TileSpec],
+    fracs: &[f32],
+    heights: &[f32],
+    min_heights: &[f32],
+    single_col: bool,
+) -> (Vec<PlacedTile>, f32) {
+    if ordered.is_empty() {
+        return (Vec::new(), 0.0);
+    }
+    let mut placed: Vec<PlacedTile> = Vec::with_capacity(ordered.len());
+
+    if single_col {
+        let mut y = origin.y;
+        for (i, spec) in ordered.iter().enumerate() {
+            let content_h = heights[i].max(80.0);
+            let min_h = min_heights[i].max(0.0);
+            let h = content_h.max(min_h);
+            placed.push(PlacedTile {
+                id: spec.id,
+                rect: rect(origin.x, y, avail_w, h),
+                width_frac: 1.0,
+                content_h,
+                min_height: min_h,
+            });
+            y += h + gap;
+        }
+        let total = (y - origin.y - gap).max(0.0);
+        return (placed, total);
+    }
+
+    let mut y = origin.y;
+    let mut row_start = 0usize;
+    let mut row_x = 0.0f32;
+    let mut row_max_h = 0.0f32;
+
+    let finish_row = |placed: &mut Vec<PlacedTile>, start: usize, end: usize, row_x: f32| {
+        if end <= start {
+            return;
+        }
+        // Flush tiny trailing slack to the right edge so rows justify cleanly
+        let used_w = (row_x - gap).max(0.0);
+        let slack = avail_w - used_w;
+        if slack.abs() <= 16.0 || (slack > 0.0 && slack <= 20.0) {
+            if let Some(last) = placed.get_mut(end - 1) {
+                last.rect.max.x = origin.x + avail_w;
+            }
+        }
+    };
+
+    for (i, spec) in ordered.iter().enumerate() {
+        let min_w = spec.min_width_pt.min(avail_w);
+        let frac = fracs[i].clamp(0.24, 1.0);
+        let content_h = heights[i].max(80.0);
+        let min_h = min_heights[i].max(0.0);
+        let h = content_h.max(min_h);
+
+        // Compute ideal width subtracting inter-column gap share so two 50% cards fit cleanly on one row
+        let raw_w = (frac * avail_w - if frac < 0.99 { gap * 0.5 } else { 0.0 }).clamp(min_w, avail_w);
+        let mut w = raw_w;
+
+        if i > row_start && row_x + w > avail_w + 1.5 {
+            finish_row(&mut placed, row_start, i, row_x);
+            y += row_max_h + gap;
+            row_start = i;
+            row_x = 0.0;
+            row_max_h = 0.0;
+        }
+        // Clamp against remaining row width on wrapped or first item
+        if i == row_start {
+            w = w.min(avail_w);
+        }
+
+        let x = origin.x + row_x;
+        placed.push(PlacedTile {
+            id: spec.id,
+            rect: rect(x, y, w, h),
+            width_frac: frac,
+            content_h,
+            min_height: min_h,
+        });
+        row_x += w + gap;
+        row_max_h = row_max_h.max(h);
+    }
+    let end = placed.len();
+    finish_row(&mut placed, row_start, end, row_x);
+    let total_h = (y + row_max_h - origin.y).max(0.0);
+    (placed, total_h)
+}
+
+/// Computes magnetically snapped width/height and alignment guide coordinates
+/// during a lower-right corner resize drag.
+#[allow(clippy::too_many_arguments)]
+pub fn snap_tile_resize(
+    tile_rect: Rect,
+    origin: Vec2,
+    avail_w: f32,
+    gap: f32,
+    min_w: f32,
+    content_h: f32,
+    raw_w: f32,
+    raw_h: f32,
+    others: &[Rect],
+) -> SnapResult {
+    let eff_min_w = min_w.min(avail_w);
+    let max_w = (origin.x + avail_w - tile_rect.min.x).max(eff_min_w);
+    let clamped_w = raw_w.clamp(eff_min_w, max_w);
+    let desired_right = tile_rect.min.x + clamped_w;
+
+    let mut best_x: Option<(f32, f32, String)> = None; // (dist, target_right, label)
+
+    // 1. Justified ratio targets relative to grid container width
+    for &(ratio, label) in JUSTIFIED_RATIOS {
+        let ratio_w = if ratio >= 0.999 {
+            avail_w
+        } else {
+            (avail_w * ratio - gap * 0.5).max(eff_min_w)
+        };
+        let target_right = tile_rect.min.x + ratio_w;
+        if target_right > origin.x + avail_w + 1.0 || ratio_w < eff_min_w - 0.5 {
+            continue;
+        }
+        let dist = (desired_right - target_right).abs();
+        if dist <= SNAP_X_RADIUS && best_x.as_ref().is_none_or(|b| dist < b.0) {
+            best_x = Some((dist, target_right, label.to_string()));
+        }
+    }
+    // Also allow snapping flush to container right edge
+    {
+        let right_edge = origin.x + avail_w;
+        let dist = (desired_right - right_edge).abs();
+        if dist <= SNAP_X_RADIUS
+            && right_edge - tile_rect.min.x >= eff_min_w - 0.5
+            && best_x.as_ref().is_none_or(|b| dist < b.0)
+        {
+            best_x = Some((dist, right_edge, "100%".into()));
+        }
+    }
+
+    // 2. Sibling pane left/right edges (from rows above/below)
+    for other in others {
+        for (target_right, lbl) in [
+            (other.max.x, "Align Edge"),
+            (other.min.x - gap, "Flush Edge"),
+        ] {
+            if target_right - tile_rect.min.x < eff_min_w - 0.5
+                || target_right > origin.x + avail_w + 1.0
+            {
+                continue;
+            }
+            let dist = (desired_right - target_right).abs();
+            // Slightly prefer exact sibling edge alignment on ties
+            if dist <= SNAP_X_RADIUS && best_x.as_ref().is_none_or(|b| dist <= b.0 + 0.5) {
+                best_x = Some((dist, target_right, lbl.into()));
+            }
+        }
+    }
+
+    let (final_w, snap_x, x_lbl) = match best_x {
+        Some((_, tx, lbl)) => ((tx - tile_rect.min.x).clamp(eff_min_w, max_w), Some(tx), Some(lbl)),
+        None => (clamped_w, None, None),
+    };
+
+    // Vertical snapping against natural content height and sibling bottoms
+    let min_h = content_h.max(84.0);
+    let clamped_h = raw_h.clamp(min_h, 760.0);
+    let desired_bot = tile_rect.min.y + clamped_h;
+    let mut best_y: Option<(f32, f32, bool, String)> = None; // (dist, target_bot, is_auto, label)
+
+    let auto_bot = tile_rect.min.y + content_h;
+    let auto_dist = (desired_bot - auto_bot).abs();
+    if auto_dist <= SNAP_Y_RADIUS {
+        best_y = Some((auto_dist, auto_bot, true, "Auto H".into()));
+    }
+    for other in others {
+        let target_bot = other.max.y;
+        if target_bot < tile_rect.min.y + min_h - 0.5 {
+            continue;
+        }
+        let dist = (desired_bot - target_bot).abs();
+        if dist <= SNAP_Y_RADIUS && best_y.as_ref().is_none_or(|b| dist < b.0) {
+            best_y = Some((dist, target_bot, false, "Align Bottom".into()));
+        }
+    }
+
+    let (final_h, out_min_h, snap_y, y_lbl) = match best_y {
+        Some((_, ty, is_auto, lbl)) => {
+            if is_auto {
+                (min_h, 0.0, Some(ty), Some(lbl))
+            } else {
+                let h = (ty - tile_rect.min.y).clamp(min_h, 760.0);
+                (h, h, Some(ty), Some(lbl))
+            }
+        }
+        None => {
+            let mh = if (clamped_h - min_h).abs() <= 4.0 {
+                0.0
+            } else {
+                clamped_h
+            };
+            (clamped_h, mh, None, None)
+        }
+    };
+
+    let width_frac = if (final_w - avail_w).abs() <= 1.5 {
+        1.0
+    } else {
+        ((final_w + gap * 0.5) / avail_w).clamp(0.24, 1.0)
+    };
+    let snap_label = match (x_lbl, y_lbl) {
+        (Some(x), Some(y)) => Some(format!("{x} • {y}")),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    };
+
+    SnapResult {
+        width: final_w,
+        height: final_h,
+        width_frac,
+        min_height: out_min_h,
+        snap_x,
+        snap_y,
+        snap_label,
+    }
+}
+
+fn paint_card_shell(
+    ui: &mut Ui,
+    id: Id,
+    r: Rect,
+    active_border: bool,
+    drop_highlight: bool,
+) {
+    if ui.ctx.theme.liquid_cards && !ui.ctx.theme.reduce_transparency && r.height() > 1.0 {
+        let a = ui.ctx.theme.card_opacity.clamp(0.05, 1.0);
+        let mut m = ui.ctx.theme.thick;
+        m.blur = (m.blur * 0.85).clamp(0.8, 12.0);
+        m.refraction = (m.refraction * 1.05).min(40.0);
+        m.magnify = 1.0 + 0.025 * ui.ctx.theme.liquidity;
+        m.shadow = (m.shadow * 0.45).min(0.16);
+        m.rim = (m.rim * 0.92).max(0.45);
+        m.rim_width = 1.15;
+        m.tint = if ui.surface.darkness() > 0.5 {
+            Some(Color::rgba(0.09, 0.11, 0.16, (a * 0.38).clamp(0.04, 0.68)))
+        } else {
+            Some(Color::rgba(0.98, 0.99, 1.0, (a * 0.44).clamp(0.06, 0.72)))
+        };
+        let mut g = Glass::new(r, Corner::Radius(20.0), m);
+        ui.ctx.prepare_glass(id.with("card_glass"), &mut g, false);
+        if !ui.ctx.theme.reduce_motion && ui.ctx.theme.liquidity > 0.05 {
+            let hovered = ui.ctx.input.pointer.is_some_and(|p| r.contains(p));
+            let hov = ui.ctx.animate_bool(
+                id.with("card_glow"),
+                hovered,
+                Tuning::new(0.24, 1.0),
+            );
+            let glow_id = id.with("card_glow_pos");
+            if hovered
+                && let Some(p) = ui.ctx.input.pointer
+            {
+                ui.ctx.set(glow_id, p);
+            }
+            if hov > 0.005 {
+                let pos: Vec2 = ui.ctx.try_get(glow_id).unwrap_or_else(|| r.center());
+                g.glow = Some((pos, hov * 0.18 * ui.ctx.theme.liquidity));
+            }
+        }
+        ui.painter().glass(&g);
+    } else {
+        let a = ui.ctx.theme.card_opacity.clamp(0.0, 1.0);
+        let fill = if ui.surface.darkness() > 0.5 {
+            Color::gray(0.11).alpha(a)
+        } else {
+            Color::white(a)
+        };
+        let border = if ui.surface.darkness() > 0.5 {
+            Color::white((0.12 * a.max(0.35)).min(0.18))
+        } else {
+            Color::black((0.08 * a.max(0.35)).min(0.14))
+        };
+        let mut p = ui.painter();
+        p.fill(r, 20.0, fill);
+        p.stroke(r, 20.0, 1.0, border);
+    }
+
+    if active_border || drop_highlight {
+        let accent = ui.ctx.theme.accent;
+        let width = if drop_highlight { 2.0 } else { 1.4 };
+        ui.painter()
+            .stroke(r, 20.0, width, accent.alpha(if drop_highlight { 0.85 } else { 0.65 }));
+    }
+}
+
+fn paint_move_grabber(ui: &mut Ui, hit: Rect, hovered: bool, held: bool) {
+    let dark = ui.surface.darkness() > 0.5;
+    let accent = ui.ctx.theme.accent;
+    let pill = Rect::from_center_size(hit.center(), vec2(20.0, 14.0));
+    let dot_col = if held {
+        accent
+    } else if hovered {
+        accent.alpha(0.92)
+    } else if dark {
+        Color::white(0.34)
+    } else {
+        Color::black(0.30)
+    };
+    let mut p = ui.painter();
+    if hovered || held {
+        p.fill(pill, Corner::Capsule, accent.alpha(if held { 0.24 } else { 0.14 }));
+        p.stroke(pill, Corner::Capsule, 1.0, accent.alpha(0.5));
+    }
+    let cx = pill.center().x;
+    let cy = pill.center().y;
+    for row in [-3.0f32, 3.0] {
+        for col in [-4.5f32, 0.0, 4.5] {
+            let dot = Rect::from_center_size(vec2(cx + col, cy + row), vec2(2.4, 2.4));
+            p.fill(dot, Corner::Capsule, dot_col);
+        }
+    }
+}
+
+fn paint_resize_tab(ui: &mut Ui, card_r: Rect, hovered: bool, held: bool) {
+    let dark = ui.surface.darkness() > 0.5;
+    let accent = ui.ctx.theme.accent;
+    let col = if held {
+        accent
+    } else if hovered {
+        accent.alpha(0.95)
+    } else if dark {
+        Color::white(0.38)
+    } else {
+        Color::black(0.34)
+    };
+    let mut p = ui.painter();
+    let corner_r = card_r.max - vec2(6.0, 6.0);
+    if hovered || held {
+        let glow = Rect::from_center_size(card_r.max - vec2(11.0, 11.0), vec2(18.0, 18.0));
+        p.fill(glow, 6.0, accent.alpha(if held { 0.26 } else { 0.15 }));
+    }
+    // Crisp stepped L-curve corner indicator (two diagonal grip bars)
+    for (len, off) in [(9.0f32, 0.0f32), (5.0f32, 4.0f32)] {
+        let steps = 4;
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let px = corner_r.x - len * (1.0 - t) - off;
+            let py = corner_r.y - len * t - off;
+            let d = Rect::from_center_size(vec2(px, py), vec2(2.1, 2.1));
+            p.fill(d, Corner::Capsule, col);
+        }
+    }
+}
+
+/// Renders a responsive, reorderable, magnetically resizable grid of Liquid Glass cards.
+pub fn render_modular_grid<F>(
+    ui: &mut Ui,
+    ctx: &mut PanelContext<'_>,
+    panel_id: &'static str,
+    specs: &[TileSpec],
+    mut render_body: F,
+) where
+    F: FnMut(&mut Ui, &mut PanelContext<'_>, &'static str),
+{
+    if specs.is_empty() {
+        return;
+    }
+
+    let gap = ui.spacing.max(10.0);
+    let avail_w = ui.available_width().max(220.0);
+    let origin = ui.next_pos();
+    let layout_key = format!("{}::{}", ctx.display.display_key, panel_id);
+    let saved = ctx
+        .cfg
+        .panel_layouts
+        .get(&layout_key)
+        .cloned()
+        .unwrap_or_default();
+
+    let ordered = resolve_tile_order(specs, &saved.order);
+    let single_col = ctx.form.kind == FormFactor::Handheld || avail_w < 540.0;
+    let interactive = !single_col;
+    let handle_sz = if ctx.form.kind == FormFactor::Tablet
+        || ctx.display.density == EffectiveDensity::Spacious
+    {
+        34.0
+    } else {
+        26.0
+    };
+
+    let (pad_x, pad_y) = if ui.ctx.theme.spacing <= 7.5 {
+        (12.0, 9.0)
+    } else if ui.ctx.theme.spacing <= 9.0 {
+        (14.0, 11.0)
+    } else {
+        (18.0, 16.0)
+    };
+
+    let mut fracs = Vec::with_capacity(ordered.len());
+    let mut heights = Vec::with_capacity(ordered.len());
+    let mut min_heights = Vec::with_capacity(ordered.len());
+    for spec in &ordered {
+        let tile_ov = saved.tiles.get(spec.id);
+        fracs.push(tile_ov.map(|t| t.width_frac).unwrap_or(spec.default_width_frac));
+        let mem_id = Id::new(("tile_content_h", panel_id, spec.id));
+        heights.push(ui.ctx.try_get::<f32>(mem_id).unwrap_or(160.0));
+        min_heights.push(tile_ov.map(|t| t.min_height).unwrap_or(0.0));
+    }
+
+    let (placed, total_h) = pack_tile_rows(
+        origin,
+        avail_w,
+        gap,
+        &ordered,
+        &fracs,
+        &heights,
+        &min_heights,
+        single_col,
+    );
+
+    let mut active_snap_x: Option<f32> = None;
+    let mut active_snap_y: Option<f32> = None;
+    let mut active_snap_label: Option<(Vec2, String)> = None;
+    let mut drop_target_rect: Option<Rect> = None;
+    let mut reorder_swap: Option<(usize, usize)> = None;
+    let mut layout_update: Option<(&'static str, CardTileLayout)> = None;
+
+    let accent = ui.ctx.theme.accent;
+    let guide_layer = ui.ctx.layer(Id::new(("grid_guides", panel_id)), Order::Tooltip);
+
+    for (idx, tile) in placed.iter().enumerate() {
+        let spec = ordered[idx];
+        let tile_id = ui.make_id(("tile", panel_id, spec.id));
+        let move_id = tile_id.with("move_grab");
+        let resize_id = tile_id.with("resize_tab");
+
+        let move_hit = rect(
+            tile.rect.max.x - handle_sz - 4.0,
+            tile.rect.min.y + 4.0,
+            handle_sz,
+            (handle_sz * 0.85).max(22.0),
+        );
+        let resize_hit = rect(
+            tile.rect.max.x - handle_sz,
+            tile.rect.max.y - handle_sz,
+            handle_sz,
+            handle_sz,
+        );
+
+        let (move_resp, resize_resp) = if interactive {
+            (
+                Some(ui.interact(move_id, move_hit, Sense::Drag)),
+                Some(ui.interact(resize_id, resize_hit, Sense::Drag)),
+            )
+        } else {
+            (None, None)
+        };
+
+        let is_moving = move_resp.is_some_and(|r| r.held);
+        let is_resizing = resize_resp.is_some_and(|r| r.held);
+        let pointer_over_drop = move_resp.and_then(|r| {
+            if r.held
+                && let Some(p) = r.pointer
+            {
+                placed
+                    .iter()
+                    .enumerate()
+                    .find(|(j, other)| *j != idx && other.rect.contains(p))
+                    .map(|(j, other)| (j, other.rect))
+            } else {
+                None
+            }
+        });
+        if let Some((j, dr)) = pointer_over_drop {
+            drop_target_rect = Some(dr);
+            reorder_swap = Some((idx, j));
+        }
+
+        paint_card_shell(ui, tile_id, tile.rect, is_moving || is_resizing, false);
+
+        // Give top content a subtle right inset on interactive cards so badges clear the grabber
+        let top_right_inset = if interactive { 18.0 } else { 0.0 };
+        let inner = Rect {
+            min: tile.rect.min + vec2(pad_x, pad_y),
+            max: vec2(
+                (tile.rect.max.x - pad_x - top_right_inset).max(tile.rect.min.x + pad_x + 80.0),
+                tile.rect.max.y - pad_y + 400.0,
+            ),
+        };
+        let (_, used) = ui.in_rect_sized(("tile_body", panel_id, spec.id), inner, |ui| {
+            render_body(ui, ctx, spec.id);
+        });
+        let measured_h = used.y + pad_y * 2.0 + if interactive { 8.0 } else { 0.0 };
+        let mem_id = Id::new(("tile_content_h", panel_id, spec.id));
+        ui.ctx.set(mem_id, measured_h);
+
+        if let Some(mr) = move_resp {
+            if mr.hovered || mr.held {
+                ui.ctx.cursor = Cursor::Grab;
+            }
+            paint_move_grabber(ui, move_hit, mr.hovered, mr.held);
+        }
+
+        if let Some(rr) = resize_resp {
+            if rr.hovered || rr.held {
+                ui.ctx.cursor = Cursor::ResizeNwSe;
+            }
+            if rr.double_clicked {
+                layout_update = Some((
+                    spec.id,
+                    CardTileLayout {
+                        width_frac: spec.default_width_frac,
+                        min_height: 0.0,
+                    },
+                ));
+            } else {
+                let start_mem = resize_id.with("start_sz");
+                if rr.pressed
+                    && let Some(p) = rr.pointer
+                {
+                    ui.ctx.set(
+                        start_mem,
+                        ResizeDragStart {
+                            start_w: tile.rect.width(),
+                            start_h: tile.rect.height(),
+                            start_ptr: p,
+                        },
+                    );
+                }
+                if rr.held
+                    && let Some(p) = rr.pointer
+                    && let Some(start) = ui.ctx.try_get::<ResizeDragStart>(start_mem)
+                {
+                    let others: Vec<Rect> = placed
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != idx)
+                        .map(|(_, o)| o.rect)
+                        .collect();
+                    let raw_w = start.start_w + (p.x - start.start_ptr.x);
+                    let raw_h = start.start_h + (p.y - start.start_ptr.y);
+                    let snapped = snap_tile_resize(
+                        tile.rect,
+                        origin,
+                        avail_w,
+                        gap,
+                        spec.min_width_pt,
+                        measured_h,
+                        raw_w,
+                        raw_h,
+                        &others,
+                    );
+                    active_snap_x = snapped.snap_x;
+                    active_snap_y = snapped.snap_y;
+                    if let Some(lbl) = snapped.snap_label {
+                        active_snap_label = Some((tile.rect.max + vec2(-58.0, 6.0), lbl));
+                    }
+                    layout_update = Some((
+                        spec.id,
+                        CardTileLayout {
+                            width_frac: snapped.width_frac,
+                            min_height: snapped.min_height,
+                        },
+                    ));
+                }
+            }
+            paint_resize_tab(ui, tile.rect, rr.hovered, rr.held);
+        }
+    }
+
+    // Apply persisted order / resize updates
+    if let Some((from_i, to_i)) = reorder_swap {
+        let mut new_order: Vec<String> = ordered.iter().map(|s| s.id.to_string()).collect();
+        let moved = new_order.remove(from_i);
+        new_order.insert(to_i, moved);
+        let entry = ctx.cfg.panel_layouts.entry(layout_key.clone()).or_default();
+        entry.order = new_order;
+        *ctx.config_dirty = true;
+    }
+    if let Some((id, next_tile)) = layout_update {
+        let entry = ctx.cfg.panel_layouts.entry(layout_key).or_default();
+        if entry.order.is_empty() {
+            entry.order = ordered.iter().map(|s| s.id.to_string()).collect();
+        }
+        entry.tiles.insert(id.to_string(), next_tile);
+        *ctx.config_dirty = true;
+    }
+
+    // Paint magnetic alignment guide lines & drop-target highlight above all cards
+    if active_snap_x.is_some()
+        || active_snap_y.is_some()
+        || active_snap_label.is_some()
+        || drop_target_rect.is_some()
+    {
+        let badge_layout = active_snap_label.map(|(pos, text)| {
+            let st = TextStyle::new(11.0).weight(Weight::Semibold);
+            let tl = ui.ctx.text.layout(&text, &st);
+            (pos, tl)
+        });
+        let mut gp = ui.ctx.painter(guide_layer, Rect::EVERYTHING);
+        if let Some(sx) = active_snap_x {
+            let line = rect(sx - 0.75, origin.y - 6.0, 1.5, total_h + 12.0);
+            gp.fill(line, 0.0, accent.alpha(0.75));
+        }
+        if let Some(sy) = active_snap_y {
+            let line = rect(origin.x - 6.0, sy - 0.75, avail_w + 12.0, 1.5);
+            gp.fill(line, 0.0, accent.alpha(0.75));
+        }
+        if let Some(dr) = drop_target_rect {
+            gp.stroke(dr.expand(2.0), 20.0, 2.2, accent.alpha(0.9));
+        }
+        if let Some((pos, tl)) = badge_layout {
+            let br = Rect::from_min_size(pos, tl.size + vec2(14.0, 6.0));
+            gp.fill(br, Corner::Capsule, Color::rgba(0.05, 0.08, 0.14, 0.90));
+            gp.stroke(br, Corner::Capsule, 1.0, accent.alpha(0.7));
+            gp.text_centered(br, &tl, accent, 1.0);
+        }
+    }
+
+    // Advance surrounding ScrollArea cursor by exact packed height
+    ui.allocate(vec2(avail_w, total_h));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPECS: &[TileSpec] = &[
+        TileSpec {
+            id: "a",
+            default_width_frac: 0.5,
+            min_width_pt: 240.0,
+        },
+        TileSpec {
+            id: "b",
+            default_width_frac: 0.5,
+            min_width_pt: 240.0,
+        },
+        TileSpec {
+            id: "c",
+            default_width_frac: 0.5,
+            min_width_pt: 240.0,
+        },
+    ];
+
+    #[test]
+    fn tile_order_skips_absent_capabilities_and_appends_new() {
+        let saved = vec!["missing".into(), "c".into(), "a".into()];
+        let ordered = resolve_tile_order(SPECS, &saved);
+        let ids: Vec<_> = ordered.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec!["c", "a", "b"]);
+    }
+
+    #[test]
+    fn pack_rows_wraps_and_justifies_edges() {
+        let ordered: Vec<&TileSpec> = SPECS.iter().collect();
+        let (placed, total_h) = pack_tile_rows(
+            vec2(10.0, 20.0),
+            1000.0,
+            10.0,
+            &ordered,
+            &[0.5, 0.5, 0.5],
+            &[120.0, 150.0, 100.0],
+            &[0.0, 0.0, 0.0],
+            false,
+        );
+        assert_eq!(placed.len(), 3);
+        // First two fit on row 1, third wraps to row 2
+        assert_eq!(placed[0].rect.min.y, 20.0);
+        assert_eq!(placed[1].rect.min.y, 20.0);
+        assert!((placed[1].rect.max.x - 1010.0).abs() < 0.5);
+        assert_eq!(placed[2].rect.min.y, 180.0);
+        assert!((total_h - 260.0).abs() < 0.5);
+
+        // Handheld single-column stacks vertically at full width
+        let (hh, _) = pack_tile_rows(
+            vec2(0.0, 0.0),
+            800.0,
+            10.0,
+            &ordered,
+            &[0.5, 0.5, 0.5],
+            &[100.0, 100.0, 100.0],
+            &[0.0, 0.0, 0.0],
+            true,
+        );
+        assert!(hh.iter().all(|t| (t.rect.width() - 800.0).abs() < 0.1));
+        assert!(hh[1].rect.min.y > hh[0].rect.max.y);
+    }
+
+    #[test]
+    fn magnetic_snap_aligns_to_justified_ratios_and_sibling_edges() {
+        let tile = rect(0.0, 0.0, 480.0, 180.0);
+        // Near 50% (avail_w=1000, gap=10 -> 495)
+        let s_half = snap_tile_resize(
+            tile,
+            vec2(0.0, 0.0),
+            1000.0,
+            10.0,
+            220.0,
+            140.0,
+            490.0,
+            180.0,
+            &[],
+        );
+        assert_eq!(s_half.snap_x, Some(495.0));
+        assert!((s_half.width_frac - 0.5).abs() < 0.01);
+
+        // Near sibling right edge (610) and sibling bottom edge (230)
+        let sibling = rect(0.0, 0.0, 610.0, 230.0);
+        let s_sib = snap_tile_resize(
+            tile,
+            vec2(0.0, 0.0),
+            1000.0,
+            10.0,
+            220.0,
+            140.0,
+            604.0,
+            225.0,
+            &[sibling],
+        );
+        assert_eq!(s_sib.snap_x, Some(610.0));
+        assert_eq!(s_sib.snap_y, Some(230.0));
+        assert!(s_sib.snap_label.unwrap().contains("Align Edge"));
+    }
+}

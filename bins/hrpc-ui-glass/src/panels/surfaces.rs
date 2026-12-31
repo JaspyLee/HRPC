@@ -1,5 +1,6 @@
 use super::{badge_pill, GlassPanel, PanelContext};
 use crate::client::UiSnapshot;
+use crate::layout::{render_modular_grid, TileSpec};
 use rust_glass::prelude::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -521,7 +522,7 @@ impl SurfacesPanel {
             self.prev_non_cal_mode = Some(current_mode_str.clone());
         }
 
-        ui.card(|ui| {
+        {
             ui.horizontal(|ui| {
                 ui.heading("Pixel Matrix Surface");
                 ui.space(8.0);
@@ -745,7 +746,7 @@ impl SurfacesPanel {
                     true,
                 );
             }
-        });
+        }
     }
 
     fn render_aura_card(
@@ -760,7 +761,7 @@ impl SurfacesPanel {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        ui.card(|ui| {
+        {
             ui.horizontal(|ui| {
                 ui.heading("Addressable RGB Controller");
                 ui.space(8.0);
@@ -857,7 +858,7 @@ impl SurfacesPanel {
                     true,
                 );
             }
-        });
+        }
     }
 }
 
@@ -1014,23 +1015,26 @@ impl GlassPanel for SurfacesPanel {
 
         let has_matrix = ctx.snap.has_capability("pixel_matrix");
         let has_aura = ctx.snap.has_capability("aura_rgb");
-        let cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 460.0, 2);
-        if has_matrix && has_aura && cols >= 2 {
-            ui.grid(2, 10.0, |ui, col| {
-                if col == 0 {
-                    self.render_matrix_card(ui, ctx, &st, &mat_modes);
-                } else {
-                    self.render_aura_card(ui, ctx, &st, &aura_modes);
-                }
+        let mut specs = Vec::new();
+        if has_matrix {
+            specs.push(TileSpec {
+                id: "matrix",
+                default_width_frac: if has_aura { 0.55 } else { 1.0 },
+                min_width_pt: 380.0,
             });
-        } else {
-            if has_matrix {
-                self.render_matrix_card(ui, ctx, &st, &mat_modes);
-            }
-            if has_aura {
-                self.render_aura_card(ui, ctx, &st, &aura_modes);
-            }
         }
+        if has_aura {
+            specs.push(TileSpec {
+                id: "aura",
+                default_width_frac: if has_matrix { 0.45 } else { 1.0 },
+                min_width_pt: 290.0,
+            });
+        }
+        render_modular_grid(ui, ctx, "surfaces", &specs, |ui, ctx, id| match id {
+            "matrix" => self.render_matrix_card(ui, ctx, &st, &mat_modes),
+            "aura" => self.render_aura_card(ui, ctx, &st, &aura_modes),
+            _ => {}
+        });
     }
 }
 

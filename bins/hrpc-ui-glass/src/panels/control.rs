@@ -1,5 +1,6 @@
 use super::{badge_pill, GlassPanel, PanelContext};
 use crate::client::UiSnapshot;
+use crate::layout::{render_modular_grid, TileSpec};
 use rust_glass::prelude::*;
 use serde_json::json;
 
@@ -73,7 +74,7 @@ impl ControlPanel {
             })
             .unwrap_or("OS Power");
 
-        ui.card(|ui| {
+        {
             ui.horizontal(|ui| {
                 ui.heading("Performance Profile");
                 ui.space(8.0);
@@ -469,13 +470,13 @@ impl ControlPanel {
                     }
                 });
             }
-        });
+        }
     }
 
     fn render_power_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         let pwr = ctx.snap.rpc("power.status");
         let est = pwr.and_then(|v| v.get("estimate"));
-        ui.card(|ui| {
+        {
             ui.horizontal(|ui| {
                 ui.heading("Wall Power Estimator");
                 ui.space(8.0);
@@ -568,7 +569,7 @@ impl ControlPanel {
                     );
                 }
             });
-        });
+        }
     }
 }
 
@@ -722,39 +723,68 @@ impl GlassPanel for ControlPanel {
             self.synced_power_cfg = true;
         }
 
-        let has_tuning = ctx.snap.has_module("tuning");
-        let has_power = ctx.snap.has_module("power");
-        let top_cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 440.0, 2);
-
-        if has_tuning && has_power && top_cols >= 2 {
-            ui.grid(2, 10.0, |ui, col| {
-                if col == 0 {
-                    self.render_tuning_card(ui, ctx);
-                } else {
-                    self.render_power_card(ui, ctx);
-                }
+        let mut specs = Vec::new();
+        if ctx.snap.has_module("tuning") {
+            specs.push(TileSpec {
+                id: "tuning",
+                default_width_frac: 0.5,
+                min_width_pt: 320.0,
             });
-        } else {
-            if has_tuning {
-                self.render_tuning_card(ui, ctx);
-            }
-            if has_power {
-                self.render_power_card(ui, ctx);
-            }
+        }
+        if ctx.snap.has_module("power") {
+            specs.push(TileSpec {
+                id: "power",
+                default_width_frac: 0.5,
+                min_width_pt: 320.0,
+            });
         }
 
-        // Telemetry row (3-col on wide desktop, 2-col on medium, 1-col on Handheld)
-        if let Some(tel) = ctx.snap.rpc("telemetry.snapshot") {
-            let mobo = tel.get("mobo").filter(|m| !m.is_null());
-            let has_fans = mobo.is_some_and(|m| {
+        let tel_opt = ctx.snap.rpc("telemetry.snapshot").cloned();
+        let has_fans = tel_opt.as_ref().is_some_and(|tel| {
+            tel.get("mobo").filter(|m| !m.is_null()).is_some_and(|m| {
                 m.get("cpu_fan_rpm").and_then(|v| v.as_u64()).is_some()
                     || m.get("chassis_fan_rpm").and_then(|v| v.as_u64()).is_some()
                     || m.get("aio_pump_rpm").and_then(|v| v.as_u64()).is_some()
                     || m.get("vrm_fan_rpm").and_then(|v| v.as_u64()).is_some()
-            });
+            })
+        });
+        let has_battery = tel_opt.as_ref().is_some_and(|tel| {
+            tel.get("battery")
+                .is_some_and(|b| b.get("present").and_then(|v| v.as_bool()).unwrap_or(false))
+        });
 
-            let render_cpu = |ui: &mut Ui| {
-                ui.card(|ui| {
+        if tel_opt.is_some() {
+            specs.push(TileSpec {
+                id: "cpu",
+                default_width_frac: if has_fans { 1.0 / 3.0 } else { 0.5 },
+                min_width_pt: 240.0,
+            });
+            specs.push(TileSpec {
+                id: "gpu",
+                default_width_frac: if has_fans { 1.0 / 3.0 } else { 0.5 },
+                min_width_pt: 240.0,
+            });
+            if has_fans {
+                specs.push(TileSpec {
+                    id: "fans",
+                    default_width_frac: 1.0 / 3.0,
+                    min_width_pt: 240.0,
+                });
+            }
+            if has_battery {
+                specs.push(TileSpec {
+                    id: "battery",
+                    default_width_frac: 0.5,
+                    min_width_pt: 260.0,
+                });
+            }
+        }
+
+        render_modular_grid(ui, ctx, "control", &specs, |ui, ctx, tile_id| match tile_id {
+            "tuning" => self.render_tuning_card(ui, ctx),
+            "power" => self.render_power_card(ui, ctx),
+            "cpu" => {
+                if let Some(ref tel) = tel_opt {
                     ui.subheading("Processor / APU");
                     let temp = tel
                         .pointer("/cpu/temp_c")
@@ -786,11 +816,10 @@ impl GlassPanel for ControlPanel {
                     } else {
                         ui.caption("Core Voltage: —");
                     }
-                });
-            };
-
-            let render_gpu = |ui: &mut Ui| {
-                ui.card(|ui| {
+                }
+            }
+            "gpu" => {
+                if let Some(ref tel) = tel_opt {
                     let gname = tel
                         .pointer("/gpu/name")
                         .and_then(|v| v.as_str())
@@ -819,64 +848,37 @@ impl GlassPanel for ControlPanel {
                         ui.caption(&format!("VRAM: {u} / {t} MB"));
                         ui.progress((u as f32 / t.max(1) as f32).clamp(0.0, 1.0));
                     }
-                });
-            };
-
-            let render_fans = |ui: &mut Ui| {
-                if let Some(m) = mobo {
-                    ui.card(|ui| {
-                        ui.subheading("Cooling & Fans");
-                        let fmt = |k: &str| {
-                            m.get(k)
-                                .and_then(|v| v.as_u64())
-                                .map(|r| format!("{r} RPM"))
-                                .unwrap_or_else(|| "—".into())
-                        };
-                        ui.secondary(&format!(
-                            "CPU: {}  •  Chassis: {}",
-                            fmt("cpu_fan_rpm"),
-                            fmt("chassis_fan_rpm")
-                        ));
-                        ui.caption(&format!(
-                            "AIO Pump: {}  •  VRM: {}",
-                            fmt("aio_pump_rpm"),
-                            fmt("vrm_fan_rpm")
-                        ));
-                    });
-                }
-            };
-
-            let max_c = if has_fans { 3 } else { 2 };
-            let cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 320.0, max_c);
-            if cols >= 3 && has_fans {
-                ui.grid(3, 10.0, |ui, col| match col {
-                    0 => render_cpu(ui),
-                    1 => render_gpu(ui),
-                    _ => render_fans(ui),
-                });
-            } else if cols == 2 {
-                ui.grid(2, 10.0, |ui, col| {
-                    if col == 0 {
-                        render_cpu(ui);
-                    } else {
-                        render_gpu(ui);
-                    }
-                });
-                if has_fans {
-                    render_fans(ui);
-                }
-            } else {
-                render_cpu(ui);
-                render_gpu(ui);
-                if has_fans {
-                    render_fans(ui);
                 }
             }
-
-            if let Some(bat) = tel.get("battery").filter(|b| {
-                b.get("present").and_then(|v| v.as_bool()).unwrap_or(false)
-            }) {
-                ui.card(|ui| {
+            "fans" => {
+                if let Some(m) = tel_opt
+                    .as_ref()
+                    .and_then(|t| t.get("mobo"))
+                    .filter(|m| !m.is_null())
+                {
+                    ui.subheading("Cooling & Fans");
+                    let fmt = |k: &str| {
+                        m.get(k)
+                            .and_then(|v| v.as_u64())
+                            .map(|r| format!("{r} RPM"))
+                            .unwrap_or_else(|| "—".into())
+                    };
+                    ui.secondary(&format!(
+                        "CPU: {}  •  Chassis: {}",
+                        fmt("cpu_fan_rpm"),
+                        fmt("chassis_fan_rpm")
+                    ));
+                    ui.caption(&format!(
+                        "AIO Pump: {}  •  VRM: {}",
+                        fmt("aio_pump_rpm"),
+                        fmt("vrm_fan_rpm")
+                    ));
+                }
+            }
+            "battery" => {
+                if let Some(bat) = tel_opt.as_ref().and_then(|t| t.get("battery")).filter(|b| {
+                    b.get("present").and_then(|v| v.as_bool()).unwrap_or(false)
+                }) {
                     let soc = bat
                         .get("capacity_pct")
                         .and_then(|v| v.as_u64())
@@ -928,8 +930,9 @@ impl GlassPanel for ControlPanel {
                         ui.caption(&format!("Energy: {e:.1} / {ef:.1} Wh"));
                         ui.progress((e / ef.max(1.0)).clamp(0.0, 1.0) as f32);
                     }
-                });
+                }
             }
-        }
+            _ => {}
+        });
     }
 }
