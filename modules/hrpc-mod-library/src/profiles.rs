@@ -9,12 +9,52 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+const AVATAR_PALETTE: &[&str] = &[
+    "#10b981", // emerald (Xbox classic)
+    "#3b82f6", // blue
+    "#a855f7", // purple
+    "#f59e0b", // amber
+    "#ef4444", // coral red
+    "#06b6d4", // cyan
+    "#ec4899", // magenta
+    "#84cc16", // lime
+];
+
+pub fn default_avatar_color(id: &str) -> String {
+    let mut h: u32 = 2166136261;
+    for b in id.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    AVATAR_PALETTE[(h as usize) % AVATAR_PALETTE.len()].to_string()
+}
+
+pub fn default_avatar_badge(display: &str) -> String {
+    let chars: String = display
+        .trim()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(2)
+        .collect();
+    if chars.is_empty() {
+        "PL".into()
+    } else {
+        chars.to_ascii_uppercase()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileInfo {
     pub id: String,
     pub display_name: String,
     pub kind: String, // "owner" | "friend" | "coop"
     pub created_at_utc: String,
+    #[serde(default)]
+    pub avatar_color: String,
+    #[serde(default)]
+    pub avatar_badge: String,
+    #[serde(default)]
+    pub home_node: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,12 +126,30 @@ pub fn vault_quarantine_dir(vault: &Path, profile_id: &str, game_id: &str) -> Pa
 
 static PROFILES_IO_LOCK: Mutex<()> = Mutex::new(());
 
+fn normalize_profile_style(p: &mut ProfileInfo) -> bool {
+    let mut changed = false;
+    if p.avatar_color.trim().is_empty() {
+        p.avatar_color = if p.id == "owner" {
+            AVATAR_PALETTE[0].to_string()
+        } else {
+            default_avatar_color(&p.id)
+        };
+        changed = true;
+    }
+    if p.avatar_badge.trim().is_empty() {
+        p.avatar_badge = default_avatar_badge(&p.display_name);
+        changed = true;
+    }
+    changed
+}
+
 fn load_profiles_unlocked(vault: &Path) -> Vec<ProfileInfo> {
     let path = vault.join("profiles.json");
     let mut profiles: Vec<ProfileInfo> = fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    let mut dirty = false;
     if !profiles.iter().any(|p| p.id == "owner") {
         profiles.insert(
             0,
@@ -100,8 +158,19 @@ fn load_profiles_unlocked(vault: &Path) -> Vec<ProfileInfo> {
                 display_name: "Owner".into(),
                 kind: "owner".into(),
                 created_at_utc: chrono::Utc::now().to_rfc3339(),
+                avatar_color: AVATAR_PALETTE[0].to_string(),
+                avatar_badge: "OW".into(),
+                home_node: None,
             },
         );
+        dirty = true;
+    }
+    for p in &mut profiles {
+        if normalize_profile_style(p) {
+            dirty = true;
+        }
+    }
+    if dirty {
         let _ = save_profiles_unlocked(vault, &profiles);
     }
     profiles
@@ -146,15 +215,19 @@ pub fn create_profile(
         _ => "friend",
     }
     .to_string();
+    let display = display_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&id)
+        .to_string();
     let info = ProfileInfo {
         id: id.clone(),
-        display_name: display_name
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&id)
-            .to_string(),
+        display_name: display.clone(),
         kind: kind_clean,
         created_at_utc: chrono::Utc::now().to_rfc3339(),
+        avatar_color: default_avatar_color(&id),
+        avatar_badge: default_avatar_badge(&display),
+        home_node: None,
     };
     profiles.push(info.clone());
     save_profiles_unlocked(vault, &profiles)?;
@@ -168,11 +241,40 @@ pub fn ensure_profile_exists(
     display_name: Option<&str>,
     kind: Option<&str>,
 ) -> Result<ProfileInfo, String> {
+    ensure_profile_with_style(vault, id, display_name, kind, None, None, None)
+}
+
+pub fn ensure_profile_with_style(
+    vault: &Path,
+    id: &str,
+    display_name: Option<&str>,
+    kind: Option<&str>,
+    avatar_color: Option<&str>,
+    avatar_badge: Option<&str>,
+    home_node: Option<&str>,
+) -> Result<ProfileInfo, String> {
     let _g = PROFILES_IO_LOCK.lock();
     let id = validate_id(id, "profile_id")?.to_string();
     let mut profiles = load_profiles_unlocked(vault);
-    if let Some(existing) = profiles.iter().find(|p| p.id == id) {
-        return Ok(existing.clone());
+    if let Some(existing) = profiles.iter_mut().find(|p| p.id == id) {
+        let mut changed = false;
+        if let Some(c) = avatar_color.map(str::trim).filter(|s| !s.is_empty())
+            && existing.avatar_color != c
+        {
+            existing.avatar_color = c.to_string();
+            changed = true;
+        }
+        if let Some(b) = avatar_badge.map(str::trim).filter(|s| !s.is_empty())
+            && existing.avatar_badge != b
+        {
+            existing.avatar_badge = b.to_ascii_uppercase();
+            changed = true;
+        }
+        let cloned = existing.clone();
+        if changed {
+            save_profiles_unlocked(vault, &profiles)?;
+        }
+        return Ok(cloned);
     }
     let kind_clean = match kind.unwrap_or("friend").trim().to_ascii_lowercase().as_str() {
         "owner" => "owner",
@@ -180,19 +282,71 @@ pub fn ensure_profile_exists(
         _ => "friend",
     }
     .to_string();
+    let display = display_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&id)
+        .to_string();
     let info = ProfileInfo {
         id: id.clone(),
-        display_name: display_name
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&id)
-            .to_string(),
+        display_name: display.clone(),
         kind: kind_clean,
         created_at_utc: chrono::Utc::now().to_rfc3339(),
+        avatar_color: avatar_color
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| default_avatar_color(&id)),
+        avatar_badge: avatar_badge
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(2).collect::<String>().to_ascii_uppercase())
+            .unwrap_or_else(|| default_avatar_badge(&display)),
+        home_node: home_node
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
     };
     profiles.push(info.clone());
     save_profiles_unlocked(vault, &profiles)?;
     Ok(info)
+}
+
+pub fn update_profile(
+    vault: &Path,
+    id: &str,
+    display_name: Option<&str>,
+    avatar_color: Option<&str>,
+    avatar_badge: Option<&str>,
+    kind: Option<&str>,
+) -> Result<ProfileInfo, String> {
+    let _g = PROFILES_IO_LOCK.lock();
+    let id = validate_id(id, "profile_id")?.to_string();
+    let mut profiles = load_profiles_unlocked(vault);
+    let p = profiles
+        .iter_mut()
+        .find(|x| x.id == id)
+        .ok_or_else(|| format!("profile '{id}' not found"))?;
+    if let Some(d) = display_name.map(str::trim).filter(|s| !s.is_empty()) {
+        p.display_name = d.to_string();
+    }
+    if let Some(c) = avatar_color.map(str::trim).filter(|s| !s.is_empty()) {
+        p.avatar_color = c.to_string();
+    }
+    if let Some(b) = avatar_badge.map(str::trim).filter(|s| !s.is_empty()) {
+        p.avatar_badge = b.chars().take(2).collect::<String>().to_ascii_uppercase();
+    }
+    if let Some(k) = kind {
+        p.kind = match k.trim().to_ascii_lowercase().as_str() {
+            "owner" => "owner",
+            "coop" => "coop",
+            _ => "friend",
+        }
+        .to_string();
+    }
+    let out = p.clone();
+    save_profiles_unlocked(vault, &profiles)?;
+    Ok(out)
 }
 
 /// Removes only the metadata record from `profiles.json` (never deletes saved files).
@@ -388,5 +542,90 @@ pub fn snapshot_save(
         "ok": true,
         "manifest": manifest,
         "bundle_summary": summary,
+    }))
+}
+
+/// Mirrors an identical `HRPCBK01` save bundle from `source_manifest` into `target_profile_id`
+/// (used for `CoopSaveMode::SharedMirror` PC games where one save file holds shared co-op progress).
+pub fn mirror_snapshot_to_profile(
+    vault: &Path,
+    source_manifest: &SaveManifest,
+    target_profile_id: &str,
+    peer_id: &str,
+) -> Result<Value, String> {
+    let target_profile = validate_id(target_profile_id, "profile_id")?;
+    let game_id = validate_id(&source_manifest.game_id, "game_id")?;
+    if target_profile == source_manifest.profile_id {
+        return Ok(json!({
+            "ok": true,
+            "profile_id": target_profile,
+            "skipped_same_source": true,
+            "manifest": source_manifest,
+        }));
+    }
+
+    ensure_profile_exists(vault, target_profile, None, Some("friend"))?;
+
+    let src_bundle = PathBuf::from(&source_manifest.bundle_path);
+    if !src_bundle.is_file() {
+        return Err(format!(
+            "source bundle missing for mirror: {}",
+            src_bundle.display()
+        ));
+    }
+    let prev = read_manifest(vault, target_profile, game_id);
+    let rev_seq = prev.as_ref().map(|m| m.revision_seq + 1).unwrap_or(1);
+    let parent_hash = prev.as_ref().map(|m| m.content_blake3.clone());
+    let short_hash: String = source_manifest.content_blake3.chars().take(12).collect();
+    let ts = chrono::Utc::now().timestamp();
+    let gen_dir = vault_generations_dir(vault, target_profile, game_id);
+    fs::create_dir_all(&gen_dir).map_err(|e| format!("mkdir {}: {e}", gen_dir.display()))?;
+    let dst_bundle = gen_dir.join(format!("{ts}_{short_hash}_mirror.bkp"));
+    fs::copy(&src_bundle, &dst_bundle).map_err(|e| {
+        format!(
+            "copy mirror bundle {} -> {}: {e}",
+            src_bundle.display(),
+            dst_bundle.display()
+        )
+    })?;
+
+    let canonical_save = vault_save_dir(vault, target_profile, game_id);
+    fs::create_dir_all(&canonical_save)
+        .map_err(|e| format!("mkdir {}: {e}", canonical_save.display()))?;
+    let _header = bundle::unpack_bundle(&dst_bundle, &canonical_save)?;
+
+    let mirrored = SaveManifest {
+        profile_id: target_profile.to_string(),
+        game_id: game_id.to_string(),
+        revision_seq: rev_seq,
+        parent_revision_hash: parent_hash,
+        content_blake3: source_manifest.content_blake3.clone(),
+        file_count: source_manifest.file_count,
+        total_bytes: source_manifest.total_bytes,
+        non_zero_entropy_bytes: source_manifest.non_zero_entropy_bytes,
+        bundle_path: dst_bundle.to_string_lossy().to_string(),
+        bundle_blake3: source_manifest.bundle_blake3.clone(),
+        updated_by_peer: peer_id.to_string(),
+        updated_at_utc: chrono::Utc::now().to_rfc3339(),
+    };
+    let m_path = vault_manifest_path(vault, target_profile, game_id);
+    if let Some(parent) = m_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    let tmp = m_path.with_extension("json.tmp");
+    fs::write(
+        &tmp,
+        serde_json::to_string_pretty(&mirrored)
+            .unwrap_or_default()
+            .as_bytes(),
+    )
+    .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &m_path).map_err(|e| format!("commit {}: {e}", m_path.display()))?;
+
+    Ok(json!({
+        "ok": true,
+        "profile_id": target_profile,
+        "mirrored_from": source_manifest.profile_id,
+        "manifest": mirrored,
     }))
 }

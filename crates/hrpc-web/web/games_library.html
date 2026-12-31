@@ -181,6 +181,42 @@
   }
   .hidden { display: none !important; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .seats-bar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 10px 14px; margin-bottom: 12px;
+  }
+  .seat-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .seat-pill {
+    display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+    padding: 5px 11px 5px 6px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: rgba(255,255,255,.045); border: 1px solid var(--border); color: var(--muted);
+    transition: .15s ease;
+  }
+  .seat-pill:hover { border-color: rgba(255,255,255,.35); background: rgba(255,255,255,.09); }
+  .seat-pill.filled { color: var(--text); background: rgba(255,255,255,.08); }
+  .seat-tag { font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 999px; background: rgba(255,255,255,.12); color: var(--text); }
+  .avatar-dot {
+    width: 24px; height: 24px; border-radius: 999px; display: inline-flex;
+    align-items: center; justify-content: center; font-size: 10px; font-weight: 800;
+    color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.45); flex-shrink: 0;
+  }
+  .swatch-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .swatch {
+    width: 24px; height: 24px; border-radius: 999px; border: 2px solid transparent;
+    cursor: pointer; transition: transform .1s ease;
+  }
+  .swatch.active { border-color: #fff; transform: scale(1.12); }
+  .lobby-banner {
+    padding: 14px 18px; margin-bottom: 14px;
+    border-color: rgba(16,185,129,.55);
+    background: linear-gradient(120deg, rgba(16,185,129,.12), rgba(59,130,246,.08));
+  }
+  .lobby-flex { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px; }
+  .qr-box {
+    background: #fff; padding: 6px; border-radius: 10px; display: inline-flex;
+    align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .roster-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 </style>
 </head>
 <body>
@@ -195,10 +231,18 @@
       <span class="pill" id="pill-quorum">Quorum —</span>
       <span class="pill ok" id="pill-ready">0 Ready</span>
       <a class="btn" href="/">← Dashboard</a>
-      <button class="btn primary host-only" onclick="openPortalManager()">🌐 Portals &amp; Friends</button>
+      <button class="btn ok host-only" onclick="openHostLobbyModal()">🎮 Host LAN / Co-Op</button>
+      <button class="btn primary host-only" onclick="openPortalManager()">📡 LAN Game Drop</button>
       <button class="btn" id="btn-settings" onclick="openSettings()">⚙ Settings</button>
     </div>
   </header>
+
+  <section class="glass lobby-banner hidden" id="lobby-banner"></section>
+
+  <section class="glass seats-bar" id="seats-bar">
+    <div class="seat-group" id="seats-slots"></div>
+    <div class="seat-group" id="fleet-presence" style="font-size:12px;color:var(--muted)"></div>
+  </section>
 
   <section class="glass heartbeat-bar" id="hb-bar">
     <div class="hb-item"><span class="hb-label">Catalog Host</span><span class="hb-val" id="hb-host">—</span></div>
@@ -242,11 +286,29 @@
   </div>
 </div>
 
+<!-- Xbox Profile Guide / Seat Sign-In Modal -->
+<div class="modal-bg" id="mdl-seat" onclick="if(event.target===this)closeModal('mdl-seat')">
+  <div class="modal" style="width:min(560px,100%)">
+    <button class="modal-close" onclick="closeModal('mdl-seat')">✕</button>
+    <h2 style="margin-top:0" id="mdl-seat-title">Player Seat</h2>
+    <div id="mdl-seat-body"></div>
+  </div>
+</div>
+
+<!-- Host LAN / Co-Op Session Modal -->
+<div class="modal-bg" id="mdl-lobby" onclick="if(event.target===this)closeModal('mdl-lobby')">
+  <div class="modal" style="width:min(620px,100%)">
+    <button class="modal-close" onclick="closeModal('mdl-lobby')">✕</button>
+    <h2 style="margin-top:0">🎮 Host LAN / Couch Co-Op Session</h2>
+    <div id="mdl-lobby-body"></div>
+  </div>
+</div>
+
 <!-- Portal & Friends Manager Modal -->
 <div class="modal-bg" id="mdl-portal" onclick="if(event.target===this)closeModal('mdl-portal')">
   <div class="modal">
     <button class="modal-close" onclick="closeModal('mdl-portal')">✕</button>
-    <h2 style="margin-top:0">Public &amp; Private Transfer Portals (HRPC-Drop v1)</h2>
+    <h2 style="margin-top:0">📡 LAN Game Drop &amp; Gamer Profiles (Local Network)</h2>
     <div id="mdl-portal-body"></div>
   </div>
 </div>
@@ -272,6 +334,127 @@ let HEARTBEAT = {};
 let PRIME_POLL = null;
 let LAST_ISSUED_CRED = null;
 let PENDING_DELETE_USER = null;
+let SEATS = [];
+let FLEET_PRESENCE = [];
+let LOBBY = { active: false };
+let PORTAL_URLS = {};
+let SELECTED_COLOR = '#10b981';
+const AVATAR_SWATCHES = ['#10b981','#3b82f6','#a855f7','#f59e0b','#ef4444','#06b6d4','#ec4899','#84cc16'];
+
+// Compact pure-JS QR Code SVG generator (Byte mode, ECC-L, Versions 1..6, zero external deps).
+function renderQrSvg(text, size = 128) {
+  try {
+    const bytes = [...new TextEncoder().encode(String(text || ''))];
+    const VER_CAP = [0, 17, 32, 53, 78, 106, 134];
+    const VER_SZ  = [0, 21, 25, 29, 33, 37, 41];
+    const VER_EC  = [0, 7, 10, 15, 20, 26, 18]; // per block
+    const VER_BL  = [0, 1, 1, 1, 1, 1, 2];
+    const VER_DC  = [0, 19, 34, 55, 80, 108, 68]; // data cw per block
+    const VER_AL  = [0, [], [6,18], [6,22], [6,26], [6,30], [6,34]];
+    let v = 1;
+    while (v <= 6 && bytes.length > VER_CAP[v]) v++;
+    if (v > 6) return `<div class="mono" style="color:#111;padding:6px;max-width:${size}px;word-break:break-all">URL too long for QR</div>`;
+    const n = VER_SZ[v], ecLen = VER_EC[v], nBlk = VER_BL[v], dBlk = VER_DC[v], totalData = nBlk * dBlk;
+
+    // GF(256) exp/log tables (poly 0x11d)
+    const exp = new Uint8Array(512), log = new Uint8Array(256);
+    let x = 1;
+    for (let i = 0; i < 255; i++) { exp[i] = x; exp[i + 255] = x; log[x] = i; x = (x << 1) ^ (x & 128 ? 0x11d : 0); }
+    const mul = (a, b) => (a && b) ? exp[log[a] + log[b]] : 0;
+    const rsGen = (deg) => {
+      let g = [1];
+      for (let i = 0; i < deg; i++) {
+        const ng = new Array(g.length + 1).fill(0);
+        for (let j = 0; j < g.length; j++) { ng[j] ^= g[j]; ng[j + 1] ^= mul(g[j], exp[i]); }
+        g = ng;
+      }
+      return g;
+    };
+    const rsEnc = (data, deg) => {
+      const gen = rsGen(deg), rem = new Uint8Array(deg);
+      for (const b of data) {
+        const f = b ^ rem[0];
+        for (let j = 0; j < deg - 1; j++) rem[j] = rem[j + 1] ^ mul(gen[j + 1], f);
+        rem[deg - 1] = mul(gen[deg], f);
+      }
+      return rem;
+    };
+
+    const bits = [];
+    const push = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+    push(0b0100, 4); push(bytes.length, 8);
+    bytes.forEach(b => push(b, 8));
+    push(0, Math.min(4, totalData * 8 - bits.length));
+    while (bits.length % 8) bits.push(0);
+    const cw = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let byte = 0; for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j]; cw.push(byte);
+    }
+    const pads = [0xec, 0x11];
+    while (cw.length < totalData) cw.push(pads[(cw.length - Math.floor(bits.length / 8)) & 1]);
+
+    const blocks = [], ecs = [];
+    for (let b = 0; b < nBlk; b++) {
+      const sl = cw.slice(b * dBlk, (b + 1) * dBlk);
+      blocks.push(sl); ecs.push(rsEnc(sl, ecLen));
+    }
+    const stream = [];
+    for (let i = 0; i < dBlk; i++) for (let b = 0; b < nBlk; b++) stream.push(blocks[b][i]);
+    for (let i = 0; i < ecLen; i++) for (let b = 0; b < nBlk; b++) stream.push(ecs[b][i]);
+
+    const grid = Array.from({ length: n }, () => new Int8Array(n).fill(-1));
+    const func = Array.from({ length: n }, () => new Uint8Array(n));
+    const setF = (r, c, val) => { if (r >= 0 && r < n && c >= 0 && c < n) { grid[r][c] = val; func[r][c] = 1; } };
+    const finder = (r0, c0) => {
+      for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+        const inside = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+        const dark = inside && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+        setF(r0 + r, c0 + c, dark ? 1 : 0);
+      }
+    };
+    finder(0, 0); finder(0, n - 7); finder(n - 7, 0);
+    for (let i = 8; i < n - 8; i++) { setF(6, i, i % 2 === 0 ? 1 : 0); setF(i, 6, i % 2 === 0 ? 1 : 0); }
+    for (const r of VER_AL[v]) for (const c of VER_AL[v]) {
+      if (func[r][c]) continue;
+      for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++)
+        setF(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1 ? 1 : 0);
+    }
+    setF(4 * v + 9, 8, 1);
+    for (let i = 0; i < 9; i++) { if (!func[8][i]) setF(8, i, 0); if (!func[i][8]) setF(i, 8, 0); }
+    for (let i = 0; i < 8; i++) { setF(8, n - 1 - i, 0); setF(n - 1 - i, 8, 0); }
+
+    const sbits = [];
+    for (const b of stream) for (let i = 7; i >= 0; i--) sbits.push((b >> i) & 1);
+    let bi = 0, up = true;
+    for (let c = n - 1; c > 0; c -= 2) {
+      if (c === 6) c--;
+      for (let step = 0; step < n; step++) {
+        const r = up ? n - 1 - step : step;
+        for (let dc = 0; dc < 2; dc++) {
+          const cc = c - dc;
+          if (!func[r][cc]) {
+            const bit = bi < sbits.length ? sbits[bi++] : 0;
+            grid[r][cc] = bit ^ (((r + cc) % 2 === 0) ? 1 : 0); // Mask 0
+          }
+        }
+      }
+      up = !up;
+    }
+    // Format info: ECC-L (01), Mask 0 (000) -> BCH + XOR 0x5412 = 0x77c4 (111011111000100)
+    const fmt = 0x77c4;
+    const fbits = []; for (let i = 14; i >= 0; i--) fbits.push((fmt >> i) & 1);
+    const fCoords1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+    fCoords1.forEach(([r, c], i) => { grid[r][c] = fbits[i]; });
+    for (let i = 0; i < 7; i++) grid[n - 1 - i][8] = fbits[i];
+    for (let i = 0; i < 8; i++) grid[8][n - 8 + i] = fbits[7 + i];
+
+    let rects = '';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (grid[r][c] === 1) rects += `<rect x="${c + 2}" y="${r + 2}" width="1" height="1"/>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n + 4} ${n + 4}" width="${size}" height="${size}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><g fill="#090d14">${rects}</g></svg>`;
+  } catch (e) {
+    return '';
+  }
+}
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -330,23 +513,114 @@ async function discoverHostPeer() {
 
 async function refreshAll() {
   try {
-    const [cfgRes, hbRes, catRes, profRes] = await Promise.all([
+    const [cfgRes, hbRes, catRes, profRes, seatRes, presRes, lobRes] = await Promise.all([
       rpc('library.config_get'),
       rpc('library.fleet_heartbeat'),
       rpc('library.catalog_list', {}),
-      rpc('library.profiles_list')
+      rpc('library.profiles_list'),
+      rpc('library.seats_status', {}, 'local').catch(() => ({ seats: [] })),
+      rpc('library.fleet_presence', {}).catch(() => ({ nodes: [] })),
+      rpc('library.lobby_status', {}).catch(() => ({ active: false })),
     ]);
     CONFIG = cfgRes.config || {};
     HEARTBEAT = hbRes || {};
     GAMES = catRes.games || [];
     PROFILES = profRes.profiles || [];
+    SEATS = seatRes.seats || [];
+    FLEET_PRESENCE = presRes.nodes || [];
+    LOBBY = lobRes || { active: false };
     renderHeaderAndHeartbeat();
     renderProfiles();
+    renderSeatsBar();
+    renderLobbyBanner();
     populatePlatforms();
     renderGrid();
   } catch (e) {
     toast(e.message, true);
   }
+}
+
+function renderSeatsBar() {
+  const box = document.getElementById('seats-slots');
+  if (!box) return;
+  let html = '';
+  for (let s = 1; s <= 4; s++) {
+    const p = SEATS.find(x => x.seat === s);
+    if (p) {
+      html += `<div class="seat-pill filled" onclick="openSeatModal(${s})" title="Manage P${s} Gamer Profile">
+        <span class="avatar-dot" style="background:${esc(p.avatar_color || '#10b981')}">${esc(p.avatar_badge || 'PL')}</span>
+        <span class="seat-tag">P${s}</span>
+        <span>${esc(p.display_name)}</span>
+      </div>`;
+    } else {
+      html += `<div class="seat-pill" onclick="openSeatModal(${s})" title="Sign in a gamer profile to seat P${s}">
+        <span class="seat-tag">P${s}</span>
+        <span>+ Sign In</span>
+      </div>`;
+    }
+  }
+  box.innerHTML = html;
+
+  const fp = document.getElementById('fleet-presence');
+  if (fp) {
+    const activePeers = FLEET_PRESENCE.filter(n => !n.local && (n.seats || []).length > 0);
+    fp.innerHTML = activePeers.length
+      ? 'Fleet: ' + activePeers.map(n => `<span class="pill" style="padding:2px 8px;font-size:11px">${esc(n.hostname)}: ${(n.seats||[]).map(s => `P${s.seat} ${esc(s.display_name)}`).join(', ')}</span>`).join(' ')
+      : '<span style="opacity:.7">Tip: Sign in P1–P4 like Xbox profiles for couch co-op or LAN System Link</span>';
+  }
+}
+
+function renderLobbyBanner() {
+  const el = document.getElementById('lobby-banner');
+  if (!el) return;
+  if (!LOBBY || !LOBBY.active) {
+    el.classList.add('hidden');
+    el.innerHTML = '';
+    return;
+  }
+  el.classList.remove('hidden');
+  const parts = LOBBY.participants || [];
+  const dropUrl = PORTAL_URLS.recommended_drop_url || (`http://${LOBBY.host_lan_ip || location.hostname}:7480/drop`);
+  const nextHtml = `
+    <div class="lobby-flex">
+      <div style="flex:1 1 320px">
+        <div class="pills" style="margin-bottom:6px">
+          <span class="pill ok">🎮 ${LOBBY.mode === 'couch_coop' ? 'Couch Co-Op' : 'LAN System Link'} Live</span>
+          <span class="pill">${esc(LOBBY.game_title)}</span>
+          ${LOBBY.target_parity_code ? `<span class="pill ok mono">${esc(LOBBY.target_parity_code)}</span>` : ''}
+          <span class="pill mono">Ready: ${LOBBY.ready_count || 0}/${parts.length}</span>
+        </div>
+        <div class="mono" style="color:var(--text)">
+          Host LAN: <b>${esc(LOBBY.host_lan_ip || LOBBY.host_node)}</b>
+          ${LOBBY.join_address ? ` · Join: <b>${esc(LOBBY.join_address)}</b>` : ''}
+          ${LOBBY.notes ? ` · ${esc(LOBBY.notes)}` : ''}
+        </div>
+        <div class="roster-row">
+          ${parts.map(p => `<span class="pill ${p.ready ? 'ok' : ''}" style="font-size:11px">
+            <span class="avatar-dot" style="width:16px;height:16px;font-size:8px;background:${esc(p.avatar_color||'#10b981')}">${esc((p.display_name||'P').slice(0,2).toUpperCase())}</span>
+            ${esc(p.display_name)} (${esc(p.machine)}${p.seat ? ` P${p.seat}` : ''})
+            ${p.parity_match ? '✓' : ''} ${p.ready ? 'READY' : 'syncing…'}
+          </span>`).join('') || '<span style="color:var(--muted);font-size:12px">Waiting for players to scan the LAN QR code or sign in…</span>'}
+        </div>
+        <div class="row ${READ_ONLY ? 'hidden' : ''}">
+          <button class="btn" onclick="copyText('${esc(dropUrl)}','LAN Drop URL')">Copy LAN Link</button>
+          <button class="btn danger" onclick="stopLobby()">End Session</button>
+        </div>
+      </div>
+      <div style="text-align:center">
+        <div class="qr-box">${renderQrSvg(dropUrl, 96)}</div>
+        <div class="mono" style="font-size:10px;color:var(--muted);margin-top:4px">Scan on LAN</div>
+      </div>
+    </div>`;
+  if (el._last !== nextHtml) { el.innerHTML = nextHtml; el._last = nextHtml; }
+}
+
+async function pollLobbyQuietly() {
+  try {
+    const r = await rpc('library.lobby_status', {});
+    LOBBY = r || { active: false };
+    renderLobbyBanner();
+  } catch (_) {}
 }
 
 function renderHeaderAndHeartbeat() {
@@ -374,7 +648,8 @@ function renderHeaderAndHeartbeat() {
 
 function renderProfiles() {
   const sel = document.getElementById('sel-profile');
-  const cur = sel.value || CONFIG.default_profile || 'owner';
+  const p1 = SEATS.find(s => s.seat === 1);
+  const cur = (p1 ? p1.profile_id : '') || sel.value || CONFIG.default_profile || 'owner';
   sel.innerHTML = PROFILES.map(p => `<option value="${esc(p.id)}">${esc(p.display_name)} (${esc(p.kind)})</option>`).join('');
   if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
 }
@@ -479,13 +754,37 @@ async function openGame(id) {
         </div>
         ${g.executable_path ? `<div class="mono" style="margin-top:6px;color:var(--muted)">Exe: ${esc(g.executable_path)}</div>` : ''}
         <div class="row ${READ_ONLY ? 'hidden' : ''}">
+          <button class="btn ok" onclick="openHostLobbyModal('${esc(g.id)}')">🎮 Host LAN / Co-Op</button>
           <button class="btn" onclick="enrichGame('${esc(g.id)}')">Enrich Metadata (LB / IGDB / SGDB)</button>
-          <select onchange="setSharePolicy('${esc(g.id)}', this.value)" title="Public Portal Share Policy">
+          <select onchange="setSharePolicy('${esc(g.id)}', this.value)" title="LAN Game Drop Share Policy">
             <option value="private_fleet_only" ${(g.share_policy||'private_fleet_only')==='private_fleet_only'?'selected':''}>Private Fleet Only</option>
-            <option value="invite_allowed" ${g.share_policy==='invite_allowed'?'selected':''}>🌐 Public Invite Allowed</option>
+            <option value="invite_allowed" ${g.share_policy==='invite_allowed'?'selected':''}>📡 LAN Drop Allowed</option>
             <option value="hidden" ${g.share_policy==='hidden'?'selected':''}>Hidden</option>
           </select>
           ${g.parity_fingerprint ? `<span class="pill ok mono">${esc(g.parity_fingerprint)}</span>` : ''}
+        </div>
+      </div>
+    </div>
+
+    <div class="section ${READ_ONLY ? 'hidden' : ''}">
+      <h3>🎮 Co-Op &amp; Emulator Save Strategy</h3>
+      <div class="row">
+        <label>Mode: <select id="coop-mode" onchange="toggleCoopModeUi('${esc(g.id)}')">
+          <option value="shared_mirror" ${(g.coop_save_mode||'shared_mirror')==='shared_mirror'?'selected':''}>Shared Co-Op Mirror (PC Games — identical progress)</option>
+          <option value="per_seat_slots" ${g.coop_save_mode==='per_seat_slots'?'selected':''}>Per-Seat Emulator Slots (P1–P4 MemCards / Profiles)</option>
+        </select></label>
+        <button class="btn" onclick="saveCoopConfig('${esc(g.id)}')">Save Strategy</button>
+      </div>
+      <div id="coop-shared-box" class="${g.coop_save_mode==='per_seat_slots'?'hidden':''}" style="margin-top:8px">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Standard PC games store one save file on disk. Clicking below snapshots P1's active save and mirrors the exact same co-op progress to all other seated profiles (P2–P4).</div>
+        <button class="btn primary" onclick="syncCoopSeats('${esc(g.id)}','snapshot')">Mirror P1 Save to All Seated Profiles</button>
+      </div>
+      <div id="coop-slots-box" class="${g.coop_save_mode==='per_seat_slots'?'':'hidden'}" style="margin-top:8px">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Map each player seat to its own emulator memory card / save slot directory (e.g. Dolphin SlotA/SlotB, PCSX2 Mcd001/Mcd002).</div>
+        ${[1,2,3,4].map(s => `<div class="row"><span class="seat-tag">P${s}</span><input id="coop-slot-${s}" style="flex:1" value="${esc((g.seat_save_paths||{})[String(s)] || '')}" placeholder="P${s} emulator memory card / slot folder" /></div>`).join('')}
+        <div class="row">
+          <button class="btn primary" onclick="mountCoopSlots('${esc(g.id)}')">Mount Seated Profiles to Slots</button>
+          <button class="btn ok" onclick="syncCoopSeats('${esc(g.id)}','snapshot')">Snapshot All Seat Slots</button>
         </div>
       </div>
     </div>
@@ -781,30 +1080,43 @@ async function openPortalManager() {
   try {
     const r = await rpc('library.portal_status', {});
     const s = r.settings || {};
+    PORTAL_URLS = {
+      lan_ip: r.lan_ip,
+      lan_urls: r.lan_urls || [],
+      tailscale_url: r.tailscale_url,
+      recommended_drop_url: r.recommended_drop_url || (location.origin + '/drop'),
+    };
+    if (r.lobby) LOBBY = r.lobby;
     const friends = r.friends || [];
     const sharedGames = GAMES.filter(g => g.share_policy === 'invite_allowed');
     const gameChecks = sharedGames.map(g => `<label class="pill" style="cursor:pointer"><input type="checkbox" class="fr-game" value="${esc(g.id)}" /> ${esc(g.title)}</label>`).join('');
     const warnHtml = [
-      !s.enabled ? `<div class="pill warn" style="width:100%;justify-content:flex-start;margin-bottom:8px">⚠ Public Portal is OFF — enable &amp; save before sharing links.</div>` : '',
-      (r.shared_game_count || 0) === 0 ? `<div class="pill warn" style="width:100%;justify-content:flex-start;margin-bottom:8px">⚠ 0 games are marked "Public Invite Allowed" yet — open any game card and change its Share Policy.</div>` : '',
+      !s.enabled ? `<div class="pill warn" style="width:100%;justify-content:flex-start;margin-bottom:8px">⚠ LAN Game Drop is OFF — enable &amp; save so friends can connect.</div>` : '',
+      (r.shared_game_count || 0) === 0 ? `<div class="pill warn" style="width:100%;justify-content:flex-start;margin-bottom:8px">⚠ 0 games are marked "LAN Drop Allowed" yet — start a LAN session or change a game's Share Policy.</div>` : '',
     ].join('');
+
+    const recUrl = PORTAL_URLS.recommended_drop_url;
+    const swatches = AVATAR_SWATCHES.map(c => `<div class="swatch ${SELECTED_COLOR===c?'active':''}" style="background:${c}" onclick="SELECTED_COLOR='${c}';document.querySelectorAll('#fr-swatches .swatch').forEach(el=>el.classList.toggle('active',el.dataset.c==='${c}'))" data-c="${c}"></div>`).join('');
 
     const issuedHtml = LAST_ISSUED_CRED ? `
       <div class="section" style="border-color:rgba(52,211,153,.55);background:rgba(16,185,129,.10)">
         <div class="row" style="justify-content:space-between;margin-top:0">
-          <h3 style="margin:0;color:var(--ok)">One-Time Credentials Ready — ${esc(LAST_ISSUED_CRED.display_name || LAST_ISSUED_CRED.username)}</h3>
+          <h3 style="margin:0;color:var(--ok)">Invite Ready — ${esc(LAST_ISSUED_CRED.display_name || LAST_ISSUED_CRED.username)}</h3>
           <button class="btn" onclick="LAST_ISSUED_CRED=null;openPortalManager()">Dismiss</button>
         </div>
-        <div class="mono" style="margin-top:8px;word-break:break-all">
-          Username: <b>${esc(LAST_ISSUED_CRED.username)}</b><br/>
-          Profile Stub: <b>${esc(LAST_ISSUED_CRED.profile_id)}</b><br/>
-          Passcode: <b>${esc(LAST_ISSUED_CRED.passcode)}</b><br/>
-          Invite URL: <b>${esc(LAST_ISSUED_CRED.invite_url)}</b>
+        <div class="lobby-flex" style="margin-top:8px">
+          <div class="mono" style="flex:1;word-break:break-all">
+            Username: <b>${esc(LAST_ISSUED_CRED.username)}</b><br/>
+            Gamer Profile: <b>${esc(LAST_ISSUED_CRED.profile_id)}</b><br/>
+            Passcode: <b>${esc(LAST_ISSUED_CRED.passcode)}</b><br/>
+            LAN Link: <b>${esc(LAST_ISSUED_CRED.invite_url)}</b>
+          </div>
+          <div class="qr-box">${renderQrSvg(LAST_ISSUED_CRED.invite_url, 112)}</div>
         </div>
         <div class="row">
-          <button class="btn primary" onclick="copyText(LAST_ISSUED_CRED.invite_url,'invite URL')">Copy Invite URL</button>
+          <button class="btn primary" onclick="copyText(LAST_ISSUED_CRED.invite_url,'LAN invite URL')">Copy Invite URL</button>
           <button class="btn" onclick="copyText(LAST_ISSUED_CRED.passcode,'passcode')">Copy Passcode</button>
-          <button class="btn ok" onclick="copyText('HRPC Game Drop Invite\\nURL: '+LAST_ISSUED_CRED.invite_url+'\\nUsername: '+LAST_ISSUED_CRED.username+'\\nPasscode: '+LAST_ISSUED_CRED.passcode,'invite message')">Copy Full Message</button>
+          <button class="btn ok" onclick="copyText('HRPC LAN Game Drop Invite\\nURL: '+LAST_ISSUED_CRED.invite_url+'\\nUsername: '+LAST_ISSUED_CRED.username+'\\nPasscode: '+LAST_ISSUED_CRED.passcode,'invite message')">Copy Full Message</button>
         </div>
       </div>` : '';
 
@@ -817,11 +1129,12 @@ async function openPortalManager() {
         : '';
       return `
       <div class="cand">
-        <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="avatar-dot" style="background:${esc(f.avatar_color||'#3b82f6')}">${esc(f.avatar_badge||'PL')}</span>
           <b>${esc(f.display_name || f.username)}</b> <span class="mono">@${esc(f.username)}</span>
           <span class="pill ${f.enabled?'ok':'bad'}">${f.enabled?'active':'disabled'}</span>
-          <span class="pill ${f.profile_stub_created?'ok':''}">${esc(f.profile_id)}${f.profile_stub_created?' ✓':' (pending login)'}</span>
-          <span style="color:var(--muted);font-size:11px">DL: ${f.download_count||0} · <a href="${esc(f.invite_path)}" target="_blank" style="color:var(--accent)">${esc(f.invite_path)}</a></span>
+          <span class="pill ${f.profile_stub_created?'ok':''}">${esc(f.profile_id)}${f.profile_stub_created?' ✓':' (pending)'}</span>
+          <span style="color:var(--muted);font-size:11px">DL: ${f.download_count||0}</span>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           ${stubBtn}
@@ -836,35 +1149,53 @@ async function openPortalManager() {
       ${warnHtml}
       ${issuedHtml}
       <div class="section">
-        <h3>Public Portal Settings (<a href="/drop" target="_blank" style="color:var(--accent)">Open /drop ↗</a>)</h3>
-        <div class="row">
-          <label class="pill" style="cursor:pointer"><input type="checkbox" id="pt-en" ${s.enabled?'checked':''} /> Enable Public Portal (/drop)</label>
-          <label class="pill" style="cursor:pointer"><input type="checkbox" id="pt-saves" ${s.allow_friend_save_sync!==false?'checked':''} /> Allow Friend Save Sync</label>
+        <div class="lobby-flex">
+          <div style="flex:1 1 320px">
+            <h3 style="margin-top:0">Local Network Access (<a href="${esc(recUrl)}" target="_blank" style="color:var(--accent)">Open /drop ↗</a>)</h3>
+            <div class="mono" style="margin-bottom:8px;word-break:break-all">LAN Drop URL: <b>${esc(recUrl)}</b></div>
+            <div class="row">
+              <button class="btn primary" onclick="copyText('${esc(recUrl)}','LAN Drop URL')">Copy LAN URL</button>
+              ${r.tailscale_url ? `<button class="btn" onclick="copyText('${esc(r.tailscale_url)}','Tailscale URL')">Copy Tailscale URL</button>` : ''}
+            </div>
+            <div class="row">
+              <label class="pill" style="cursor:pointer"><input type="checkbox" id="pt-en" ${s.enabled?'checked':''} /> Enable Game Drop</label>
+              <label class="pill ok" style="cursor:pointer"><input type="checkbox" id="pt-lan" ${s.lan_only!==false?'checked':''} /> Local Network Only (LAN / Tailscale)</label>
+              <label class="pill" style="cursor:pointer"><input type="checkbox" id="pt-saves" ${s.allow_friend_save_sync!==false?'checked':''} /> Allow Friend Save Sync</label>
+            </div>
+          </div>
+          <div style="text-align:center">
+            <div class="qr-box">${renderQrSvg(recUrl, 118)}</div>
+            <div class="mono" style="font-size:10px;color:var(--muted);margin-top:4px">Scan on Wi-Fi</div>
+          </div>
         </div>
         <div class="row"><input id="pt-name" style="flex:1" value="${esc(s.portal_name||'HRPC Game Drop')}" placeholder="Portal Display Name" /></div>
-        <div class="row"><input id="pt-url" style="flex:1" value="${esc(s.public_base_url||'')}" placeholder="Public Base URL for applets (e.g. https://drop.yourdomain.com)" /></div>
-        <div class="row"><input id="pt-bind" style="flex:1" value="${esc(s.dedicated_bind||'')}" placeholder="Optional Dedicated Isolated Bind (e.g. 127.0.0.1:7480 — restart slot after changing)" /></div>
-        <div class="row"><button class="btn primary" onclick="savePortalSettings()">Save Portal Settings</button></div>
+        <div class="row"><input id="pt-bind" style="flex:1" value="${esc(s.dedicated_bind||'0.0.0.0:7480')}" placeholder="Isolated LAN Bind (e.g. 0.0.0.0:7480 — zero private routes, binds live)" /></div>
+        <details style="margin-top:8px;color:var(--muted);font-size:12px">
+          <summary style="cursor:pointer">Advanced: External Public URL (optional)</summary>
+          <div class="row"><input id="pt-url" style="flex:1" value="${esc(s.public_base_url||'')}" placeholder="Optional external URL (leave blank for LAN-only)" /></div>
+        </details>
+        <div class="row"><button class="btn primary" onclick="savePortalSettings()">Save &amp; Apply Live</button></div>
       </div>
       <div class="section">
-        <h3>Create Friend Account</h3>
+        <h3>Create Friend &amp; Gamer Profile</h3>
         <div class="row">
           <input id="fr-user" style="flex:1" placeholder="Username (e.g. alex)" oninput="previewFriendUser(this.value)" />
-          <input id="fr-name" style="flex:1" placeholder="Display Name" />
+          <input id="fr-name" style="flex:1" placeholder="Gamertag / Display Name" />
           <input id="fr-pass" style="flex:1" placeholder="Passcode (blank = auto-generate)" />
         </div>
-        <div id="fr-preview" class="mono" style="margin-top:6px;color:var(--muted)">Profile stub: friend-&lt;username&gt; (created automatically on first login)</div>
+        <div class="row"><span style="font-size:12px;color:var(--muted)">Avatar Color:</span><div class="swatch-row" id="fr-swatches">${swatches}</div></div>
+        <div id="fr-preview" class="mono" style="margin-top:6px;color:var(--muted)">Gamer Profile: friend-&lt;username&gt; (ready for P1–P4 &amp; LAN Drop)</div>
         <div class="row">
           <label class="pill" style="cursor:pointer"><input type="checkbox" id="fr-up" checked /> Allow Save Upload</label>
-          <label class="pill" style="cursor:pointer"><input type="checkbox" id="fr-stub-now" /> Pre-create profile stub now</label>
+          <label class="pill ok" style="cursor:pointer"><input type="checkbox" id="fr-stub-now" checked /> Pre-create Gamer Profile immediately</label>
         </div>
-        <div class="row">${gameChecks || '<span style="color:var(--muted);font-size:12px">Blank allowlist grants access to all games marked "Public Invite Allowed".</span>'}</div>
-        <div class="row"><button class="btn ok" id="btn-fr-create" onclick="createFriend()">Create Friend &amp; Issue Invite</button></div>
+        <div class="row">${gameChecks || '<span style="color:var(--muted);font-size:12px">Blank allowlist grants access to all games marked "LAN Drop Allowed".</span>'}</div>
+        <div class="row"><button class="btn ok" id="btn-fr-create" onclick="createFriend()">Create Gamer Profile &amp; Issue Invite</button></div>
         <div id="fr-err" style="margin-top:8px;color:var(--bad);font-size:12px"></div>
       </div>
       <div class="section">
-        <h3>Friends (${friends.length}) · Public Shared Games (${r.shared_game_count||0})</h3>
-        ${rows || '<div style="color:var(--muted);font-size:12px">No friend accounts yet.</div>'}
+        <h3>Friends (${friends.length}) · LAN Shared Games (${r.shared_game_count||0})</h3>
+        ${rows || '<div style="color:var(--muted);font-size:12px">No friend profiles yet.</div>'}
       </div>`;
     document.getElementById('mdl-portal').classList.add('open');
   } catch (e) { toast(e.message, true); }
@@ -873,19 +1204,21 @@ async function openPortalManager() {
 function previewFriendUser(val) {
   const norm = (val || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
   const el = document.getElementById('fr-preview');
-  if (el) el.textContent = norm ? `Normalized: @${norm} → Profile stub: friend-${norm}` : 'Profile stub: friend-<username>';
+  if (el) el.textContent = norm ? `Normalized: @${norm} → Gamer Profile: friend-${norm}` : 'Gamer Profile: friend-<username>';
 }
 
 async function savePortalSettings() {
   try {
+    const extEl = document.getElementById('pt-url');
     await rpc('library.portal_config_set', {
       enabled: document.getElementById('pt-en').checked,
+      lan_only: document.getElementById('pt-lan').checked,
       allow_friend_save_sync: document.getElementById('pt-saves').checked,
       portal_name: document.getElementById('pt-name').value.trim(),
-      public_base_url: document.getElementById('pt-url').value.trim(),
+      public_base_url: extEl ? extEl.value.trim() : '',
       dedicated_bind: document.getElementById('pt-bind').value.trim(),
     });
-    toast('Portal settings saved');
+    toast('LAN Game Drop settings applied live!');
     await openPortalManager();
   } catch (e) { toast(e.message, true); }
 }
@@ -906,19 +1239,21 @@ async function createFriend() {
       username,
       display_name: document.getElementById('fr-name').value.trim(),
       passcode: document.getElementById('fr-pass').value.trim(),
+      avatar_color: SELECTED_COLOR,
       allow_save_upload: document.getElementById('fr-up').checked,
       create_stub_now: document.getElementById('fr-stub-now').checked,
       allowed_game_ids: allowed,
     });
+    const baseOrigin = (PORTAL_URLS.recommended_drop_url || (location.origin + '/drop')).replace(/\/drop.*$/, '');
     LAST_ISSUED_CRED = {
       username: r.friend.username,
       display_name: r.friend.display_name,
       profile_id: r.friend.profile_id,
       passcode: r.passcode,
-      invite_url: location.origin + r.invite_path,
+      invite_url: baseOrigin + r.invite_path,
     };
     PENDING_DELETE_USER = null;
-    toast(`Friend '${r.friend.username}' created`);
+    toast(`Gamer Profile '${r.friend.username}' ready!`);
     await Promise.all([openPortalManager(), refreshAll()]);
   } catch (e) {
     if (errEl) errEl.textContent = e.message;
@@ -926,6 +1261,167 @@ async function createFriend() {
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+async function openSeatModal(seat) {
+  const current = SEATS.find(s => s.seat === seat);
+  document.getElementById('mdl-seat-title').textContent = `Player P${seat} — Gamer Profile Guide`;
+  const listHtml = PROFILES.map(p => `
+    <div class="cand">
+      <div style="display:flex;align-items:center;gap:8px">
+        <span class="avatar-dot" style="background:${esc(p.avatar_color||'#10b981')}">${esc(p.avatar_badge||'PL')}</span>
+        <div>
+          <b>${esc(p.display_name)}</b> <span class="mono" style="color:var(--muted)">${esc(p.id)}</span>
+          <span class="pill" style="font-size:10px">${esc(p.kind)}</span>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px">
+        <button class="btn primary" onclick="signInSeat(${seat}, '${esc(p.id)}')">Sign In P${seat}</button>
+      </div>
+    </div>`).join('');
+  const swatches = AVATAR_SWATCHES.map(c => `<div class="swatch ${SELECTED_COLOR===c?'active':''}" style="background:${c}" onclick="SELECTED_COLOR='${c}';document.querySelectorAll('#sp-swatches .swatch').forEach(el=>el.classList.toggle('active',el.dataset.c==='${c}'))" data-c="${c}"></div>`).join('');
+  document.getElementById('mdl-seat-body').innerHTML = `
+    ${current ? `<div class="section" style="display:flex;justify-content:space-between;align-items:center;margin-top:0">
+      <div style="display:flex;align-items:center;gap:8px"><span class="avatar-dot" style="background:${esc(current.avatar_color||'#10b981')}">${esc(current.avatar_badge||'PL')}</span><span>Currently signed in: <b>${esc(current.display_name)}</b></span></div>
+      <button class="btn danger" onclick="signOutSeat(${seat})">Sign Out P${seat}</button>
+    </div>` : ''}
+    <div class="section">
+      <h3>Choose Gamer Profile</h3>
+      ${listHtml || '<div style="color:var(--muted)">No profiles yet.</div>'}
+    </div>
+    <div class="section ${READ_ONLY ? 'hidden' : ''}">
+      <h3>Quick-Create New Gamer Profile</h3>
+      <div class="row">
+        <input id="sp-id" style="flex:1" placeholder="Profile ID (e.g. friend-alex)" />
+        <input id="sp-name" style="flex:1" placeholder="Gamertag" />
+      </div>
+      <div class="row"><div class="swatch-row" id="sp-swatches">${swatches}</div></div>
+      <div class="row"><button class="btn ok" onclick="quickCreateAndSeat(${seat})">Create &amp; Sign In P${seat}</button></div>
+    </div>`;
+  document.getElementById('mdl-seat').classList.add('open');
+}
+
+async function signInSeat(seat, profile_id) {
+  try {
+    const prof = PROFILES.find(p => p.id === profile_id);
+    await rpc('library.seat_sign_in', {
+      seat,
+      profile_id,
+      display_name: prof?.display_name,
+      avatar_color: prof?.avatar_color,
+      avatar_badge: prof?.avatar_badge,
+    }, 'local');
+    toast(`P${seat} signed in as ${prof?.display_name || profile_id}`);
+    closeModal('mdl-seat');
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function signOutSeat(seat) {
+  try {
+    await rpc('library.seat_sign_out', { seat }, 'local');
+    toast(`P${seat} signed out`);
+    closeModal('mdl-seat');
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function quickCreateAndSeat(seat) {
+  const id = (document.getElementById('sp-id')?.value || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '-');
+  const display_name = (document.getElementById('sp-name')?.value || '').trim() || id;
+  if (!id) return toast('Enter a profile ID', true);
+  try {
+    await rpc('library.profile_create', { id, display_name, kind: 'friend', avatar_color: SELECTED_COLOR });
+    await rpc('library.seat_sign_in', { seat, profile_id: id, display_name, avatar_color: SELECTED_COLOR }, 'local');
+    toast(`Created & seated P${seat}: ${display_name}`);
+    closeModal('mdl-seat');
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+function toggleCoopModeUi() {
+  const mode = document.getElementById('coop-mode')?.value || 'shared_mirror';
+  document.getElementById('coop-shared-box')?.classList.toggle('hidden', mode === 'per_seat_slots');
+  document.getElementById('coop-slots-box')?.classList.toggle('hidden', mode !== 'per_seat_slots');
+}
+
+async function saveCoopConfig(id) {
+  const mode = document.getElementById('coop-mode')?.value || 'shared_mirror';
+  const paths = {};
+  for (let s = 1; s <= 4; s++) {
+    const el = document.getElementById(`coop-slot-${s}`);
+    if (el) paths[String(s)] = el.value.trim();
+  }
+  try {
+    await rpc('library.coop_save_config_set', { game_id: id, coop_save_mode: mode, seat_save_paths: paths });
+    toast(`Co-op save strategy saved (${mode})`);
+    await refreshAll();
+    openGame(id);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function mountCoopSlots(id) {
+  await saveCoopConfig(id);
+  try {
+    const r = await rpc('library.coop_sync_seats', { game_id: id, action: 'mount' }, 'local');
+    toast(`Mounted seated profiles (${r.coop_save_mode})`);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function syncCoopSeats(id, action) {
+  try {
+    const r = await rpc('library.coop_sync_seats', { game_id: id, action }, 'local');
+    if (r.coop_save_mode === 'shared_mirror') {
+      toast(`Mirrored identical P1 save to ${r.mirrored_count || 0} seated profile(s)!`);
+    } else {
+      const okCount = (r.seats || []).filter(s => s.ok).length;
+      toast(`Snapshotted ${okCount} emulator seat slot(s)!`);
+    }
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function openHostLobbyModal(preGameId) {
+  const opts = GAMES.map(g => `<option value="${esc(g.id)}" ${g.id===preGameId?'selected':''}>${esc(g.title)} (${esc(g.platform)})</option>`).join('');
+  document.getElementById('mdl-lobby-body').innerHTML = `
+    <div class="section" style="margin-top:0">
+      <div class="row"><label style="width:100%">Game:<br/><select id="lob-game" style="width:100%">${opts}</select></label></div>
+      <div class="row"><label>Mode: <select id="lob-mode">
+        <option value="lan_link">LAN System Link (2+ PCs / Friends on Wi-Fi)</option>
+        <option value="couch_coop">Couch Co-Op (Same PC, P1–P4 Seats)</option>
+      </select></label></div>
+      <div class="row"><input id="lob-addr" style="flex:1" placeholder="Optional Join IP:Port / Lobby Code (blank = host LAN IP)" /></div>
+      <div class="row"><input id="lob-notes" style="flex:1" placeholder="Optional notes (e.g. Halo LAN, password 1234, Dolphin Netplay)" /></div>
+      <div class="row"><label class="pill" style="cursor:pointer"><input type="checkbox" id="lob-share" checked /> Auto-allow game on LAN Game Drop &amp; compute parity code</label></div>
+      <div class="row"><button class="btn ok" onclick="startLobby()">🚀 Start Session &amp; Show LAN QR</button></div>
+    </div>`;
+  document.getElementById('mdl-lobby').classList.add('open');
+}
+
+async function startLobby() {
+  try {
+    const r = await rpc('library.lobby_start', {
+      game_id: document.getElementById('lob-game').value,
+      mode: document.getElementById('lob-mode').value,
+      join_address: document.getElementById('lob-addr').value.trim(),
+      notes: document.getElementById('lob-notes').value.trim(),
+      auto_enable_share: document.getElementById('lob-share').checked,
+    });
+    LOBBY = r;
+    closeModal('mdl-lobby');
+    toast(`LAN session started for ${r.game_title}!`);
+    renderLobbyBanner();
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function stopLobby() {
+  try {
+    await rpc('library.lobby_stop', {});
+    LOBBY = { active: false };
+    toast('LAN session ended');
+    renderLobbyBanner();
+  } catch (e) { toast(e.message, true); }
 }
 
 async function ensureFriendStub(username) {
@@ -947,12 +1443,13 @@ async function toggleFriend(username, enabled) {
 async function rotateFriendPass(username) {
   try {
     const r = await rpc('library.friend_update', { username, rotate_passcode: true });
+    const baseOrigin = (PORTAL_URLS.recommended_drop_url || (location.origin + '/drop')).replace(/\/drop.*$/, '');
     LAST_ISSUED_CRED = {
       username: r.friend.username,
       display_name: r.friend.display_name,
       profile_id: r.friend.profile_id,
       passcode: r.new_passcode,
-      invite_url: location.origin + r.friend.invite_path,
+      invite_url: baseOrigin + r.friend.invite_path,
     };
     toast(`New passcode issued for @${username}`);
     await openPortalManager();
@@ -971,7 +1468,17 @@ async function confirmDeleteFriend(username) {
 
 (async () => {
   await discoverHostPeer();
+  try {
+    const pr = await rpc('library.portal_status', {});
+    PORTAL_URLS = {
+      lan_ip: pr.lan_ip,
+      lan_urls: pr.lan_urls || [],
+      tailscale_url: pr.tailscale_url,
+      recommended_drop_url: pr.recommended_drop_url,
+    };
+  } catch (_) {}
   await refreshAll();
+  setInterval(() => { if (!document.hidden && LOBBY && LOBBY.active) pollLobbyQuietly(); }, 5000);
 })();
 </script>
 </body>

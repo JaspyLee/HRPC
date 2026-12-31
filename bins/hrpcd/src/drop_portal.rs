@@ -7,7 +7,7 @@ use crate::DaemonState;
 #[cfg(feature = "library")]
 use axum::body::Body;
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 #[cfg(feature = "web")]
 use axum::response::Html;
@@ -16,12 +16,66 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 #[cfg(feature = "library")]
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 const SESSION_COOKIE: &str = "hrpc_drop_session";
+
+pub(crate) struct MaybeRemoteIp(pub(crate) Option<IpAddr>);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for MaybeRemoteIp {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let ip = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ci| ci.0.ip());
+        Ok(Self(ip))
+    }
+}
+
+#[allow(dead_code)]
+fn check_lan_only(
+    st: &DaemonState,
+    headers: &HeaderMap,
+    remote_ip: Option<IpAddr>,
+) -> Result<(), Response> {
+    #[cfg(feature = "library")]
+    {
+        if !st.library_mod.portal_is_lan_only() {
+            return Ok(());
+        }
+        // Check explicit X-Forwarded-For first (so reverse proxies / spoofed internet tests fail closed).
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+            && let Some(first) = xff.split(',').next().map(str::trim)
+            && let Ok(ip) = first.parse::<IpAddr>()
+        {
+            if !hrpc_mod_library::portal::is_lan_or_tailscale_ip(ip) {
+                return Err(err_resp(
+                    StatusCode::FORBIDDEN,
+                    "LAN-only Game Drop rejected non-local client address",
+                ));
+            }
+            return Ok(());
+        }
+        if let Some(ip) = remote_ip
+            && !hrpc_mod_library::portal::is_lan_or_tailscale_ip(ip)
+        {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "LAN-only Game Drop rejected non-local client address",
+            ));
+        }
+    }
+    let _ = (st, headers, remote_ip);
+    Ok(())
+}
 
 #[derive(Deserialize, Default)]
 #[allow(dead_code)]
@@ -83,7 +137,14 @@ fn err_resp(code: StatusCode, msg: impl Into<String>) -> Response {
     (code, Json(json!({ "ok": false, "error": msg.into() }))).into_response()
 }
 
-async fn serve_drop_html() -> Response {
+async fn serve_drop_html(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
+) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "web")]
     {
         return Html(hrpc_web::DROP_PORTAL_HTML).into_response();
@@ -94,7 +155,14 @@ async fn serve_drop_html() -> Response {
     }
 }
 
-async fn get_info(State(st): State<Arc<DaemonState>>) -> Response {
+async fn get_info(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
+) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         return Json(st.library_mod.portal_public_info()).into_response();
@@ -102,7 +170,7 @@ async fn get_info(State(st): State<Arc<DaemonState>>) -> Response {
     #[cfg(not(feature = "library"))]
     {
         let _ = st;
-        Json(json!({ "ok": true, "enabled": false, "portal_name": "HRPC Game Drop" })).into_response()
+        Json(json!({ "ok": true, "enabled": false, "lan_only": true, "portal_name": "HRPC Game Drop" })).into_response()
     }
 }
 
@@ -115,8 +183,13 @@ struct LoginReq {
 
 async fn post_login(
     State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     Json(req): Json<LoginReq>,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let res = st.library_mod.portal_login(&req.username, &req.passcode);
@@ -151,8 +224,12 @@ async fn post_login(
 async fn post_logout(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     Query(tq): Query<TokenQuery>,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let tok = extract_token(&headers, tq.token.as_deref());
@@ -173,8 +250,12 @@ async fn post_logout(
 async fn get_me(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     Query(tq): Query<TokenQuery>,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let tok = extract_token(&headers, tq.token.as_deref());
@@ -193,8 +274,12 @@ async fn get_me(
 async fn get_games(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     Query(tq): Query<TokenQuery>,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let tok = extract_token(&headers, tq.token.as_deref());
@@ -206,6 +291,83 @@ async fn get_games(
     #[cfg(not(feature = "library"))]
     {
         let _ = (st, headers, tq);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+async fn get_lobby(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
+    Query(tq): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers, tq.token.as_deref());
+        return match st.library_mod.portal_lobby_status(&tok) {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => err_resp(StatusCode::UNAUTHORIZED, e),
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers, tq);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct LobbyReadyReq {
+    #[serde(default = "default_true_req")]
+    ready: bool,
+    #[serde(default)]
+    parity_code: Option<String>,
+    #[serde(default)]
+    machine: Option<String>,
+}
+
+#[allow(dead_code)]
+fn default_true_req() -> bool {
+    true
+}
+
+async fn post_lobby_ready(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
+    Query(tq): Query<TokenQuery>,
+    Json(req): Json<LobbyReadyReq>,
+) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers, tq.token.as_deref());
+        return match st.library_mod.portal_lobby_report_ready(
+            &tok,
+            req.ready,
+            req.parity_code.as_deref(),
+            req.machine.as_deref(),
+        ) {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => {
+                let code = if e.contains("no active LAN") {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::UNAUTHORIZED
+                };
+                err_resp(code, e)
+            }
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers, tq, req);
         err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
     }
 }
@@ -223,8 +385,12 @@ struct ArtQuery {
 async fn get_artwork(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     Query(q): Query<ArtQuery>,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let tok = extract_token(&headers, q.token.as_deref());
@@ -264,9 +430,13 @@ async fn get_artwork(
 async fn get_game_files(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     AxumPath(game_id): AxumPath<String>,
     Query(tq): Query<TokenQuery>,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let tok = extract_token(&headers, tq.token.as_deref());
@@ -289,9 +459,13 @@ async fn get_game_files(
 async fn get_game_manifest(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     AxumPath(game_id): AxumPath<String>,
     Query(tq): Query<TokenQuery>,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let tok = extract_token(&headers, tq.token.as_deref());
@@ -410,9 +584,13 @@ async fn stream_file_response(
 async fn get_game_file(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     AxumPath(game_id): AxumPath<String>,
     Query(q): Query<FileQuery>,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let tok = extract_token(&headers, q.token.as_deref());
@@ -435,9 +613,13 @@ async fn get_game_file(
 async fn get_friend_save(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     AxumPath(game_id): AxumPath<String>,
     Query(tq): Query<TokenQuery>,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let tok = extract_token(&headers, tq.token.as_deref());
@@ -457,10 +639,14 @@ async fn get_friend_save(
 async fn post_friend_save(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     AxumPath(game_id): AxumPath<String>,
     Query(tq): Query<TokenQuery>,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let tok = extract_token(&headers, tq.token.as_deref());
@@ -490,8 +676,12 @@ struct AppletQuery {
 async fn get_applet(
     State(st): State<Arc<DaemonState>>,
     headers: HeaderMap,
+    MaybeRemoteIp(remote_ip): MaybeRemoteIp,
     Query(q): Query<AppletQuery>,
 ) -> Response {
+    if let Err(resp) = check_lan_only(&st, &headers, remote_ip) {
+        return resp;
+    }
     #[cfg(feature = "library")]
     {
         let tok = extract_token(&headers, q.token.as_deref());
@@ -528,6 +718,8 @@ pub fn attach_drop_routes(router: Router<Arc<DaemonState>>) -> Router<Arc<Daemon
         .route("/api/drop/logout", post(post_logout))
         .route("/api/drop/me", get(get_me))
         .route("/api/drop/games", get(get_games))
+        .route("/api/drop/lobby", get(get_lobby))
+        .route("/api/drop/lobby/ready", post(post_lobby_ready))
         .route("/api/drop/artwork", get(get_artwork))
         .route("/api/drop/games/{game_id}/files", get(get_game_files))
         .route("/api/drop/games/{game_id}/manifest", get(get_game_manifest))

@@ -137,6 +137,7 @@
         <button class="btn" onclick="doLogout()">Sign Out</button>
       </div>
     </header>
+    <div id="lobby-box" class="glass hidden" style="padding:16px 18px;margin-bottom:16px;border-color:rgba(52,211,153,.55);background:linear-gradient(120deg,rgba(16,185,129,.12),rgba(96,165,250,.08))"></div>
     <main class="grid" id="drop-grid"></main>
   </section>
 </div>
@@ -154,6 +155,9 @@ let GAMES = [];
 let ME = null;
 let CUR_FILES = [];
 let CUR_GAME_ID = '';
+let LOBBY = { active: false };
+let LOBBY_TIMER = null;
+let MY_READY = false;
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt','"':'&quot;',"'":'&#39;'}[c])); }
 function fmtBytes(n) {
@@ -194,7 +198,8 @@ async function init() {
     document.getElementById('portal-title').textContent = info.portal_name || 'HRPC Game Drop';
     document.getElementById('app-title').textContent = info.portal_name || 'HRPC Game Drop';
     const ps = document.getElementById('portal-status');
-    ps.textContent = info.enabled ? `Online · ${info.host_name || 'Host'}` : 'Portal currently disabled by host';
+    const scope = info.lan_only ? 'Local Network' : 'Online';
+    ps.textContent = info.enabled ? `${scope} · ${info.host_name || 'Host'}` : 'Portal currently disabled by host';
     ps.className = 'pill ' + (info.enabled ? 'ok' : 'bad');
   } catch (e) { toast(e.message, true); }
 
@@ -237,6 +242,7 @@ async function doLogout() {
   await dropFetch('/api/drop/logout', { method: 'POST' });
   setDropToken('');
   ME = null;
+  if (LOBBY_TIMER) { clearInterval(LOBBY_TIMER); LOBBY_TIMER = null; }
   document.getElementById('view-app').classList.add('hidden');
   document.getElementById('view-login').classList.remove('hidden');
 }
@@ -244,8 +250,9 @@ async function doLogout() {
 async function showApp() {
   document.getElementById('view-login').classList.add('hidden');
   document.getElementById('view-app').classList.remove('hidden');
-  document.getElementById('pill-profile').textContent = `Profile: ${ME.profile_id} ✓`;
-  document.getElementById('app-sub').textContent = `Signed in as ${ME.display_name || ME.username} · Isolated save profile ready`;
+  const pp = document.getElementById('pill-profile');
+  pp.innerHTML = `<span style="width:18px;height:18px;border-radius:999px;background:${esc(ME.avatar_color||'#10b981')};display:inline-flex;align-items:center;justify-content:center;font-size:9px;color:#fff;font-weight:800">${esc(ME.avatar_badge||'PL')}</span> ${esc(ME.display_name || ME.username)} (${esc(ME.profile_id)}) ✓`;
+  document.getElementById('app-sub').textContent = `Local Network · Signed in as ${ME.display_name || ME.username} · Gamer profile ready`;
   document.getElementById('lnk-win-applet').href = withTok('/api/drop/applet?os=windows');
   document.getElementById('lnk-sh-applet').href = withTok('/api/drop/applet?os=linux');
   const r = await dropFetch('/api/drop/games');
@@ -253,6 +260,68 @@ async function showApp() {
   const j = await r.json();
   GAMES = j.games || [];
   renderGrid();
+  await refreshLobby();
+  if (LOBBY_TIMER) clearInterval(LOBBY_TIMER);
+  LOBBY_TIMER = setInterval(() => { if (!document.hidden && ME) refreshLobby(); }, 5000);
+}
+
+async function refreshLobby() {
+  try {
+    const r = await dropFetch('/api/drop/lobby');
+    if (!r.ok) return;
+    LOBBY = await r.json();
+    const box = document.getElementById('lobby-box');
+    if (!box) return;
+    if (!LOBBY.active) {
+      box.classList.add('hidden');
+      box._last = '';
+      return;
+    }
+    box.classList.remove('hidden');
+    const parts = LOBBY.participants || [];
+    const mePart = parts.find(p => p.profile_id === ME.profile_id);
+    if (mePart) MY_READY = !!mePart.ready;
+    const html = `
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+        <div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px">
+            <span class="pill ok">🎮 Tonight's ${LOBBY.mode === 'couch_coop' ? 'Couch Co-Op' : 'LAN System Link'}</span>
+            <b style="font-size:16px">${esc(LOBBY.game_title)}</b>
+            ${LOBBY.target_parity_code ? `<span class="pill ok mono">${esc(LOBBY.target_parity_code)}</span>` : ''}
+          </div>
+          <div class="mono" style="color:var(--muted)">
+            Host LAN: <b style="color:var(--text)">${esc(LOBBY.host_lan_ip || LOBBY.host_node)}</b>
+            ${LOBBY.join_address ? ` · Join: <b style="color:var(--text)">${esc(LOBBY.join_address)}</b>` : ''}
+            ${LOBBY.notes ? ` · ${esc(LOBBY.notes)}` : ''}
+          </div>
+          <div class="row">
+            ${parts.map(p => `<span class="pill ${p.ready?'ok':''}">${esc(p.display_name)} (${esc(p.machine)}${p.seat?` P${p.seat}`:''}) ${p.parity_match?'✓':''} ${p.ready?'READY':'…'}</span>`).join('')}
+          </div>
+        </div>
+        <div class="row" style="margin-top:0">
+          <button class="btn ${MY_READY?'ok':'primary'}" onclick="toggleLobbyReady()">${MY_READY ? "Ready ✓" : "I'm Ready"}</button>
+          <a class="btn" href="${esc(withTok(`/api/drop/applet?os=windows&game_id=${encodeURIComponent(LOBBY.game_id)}`))}">↓ Win Sync</a>
+          <a class="btn" href="${esc(withTok(`/api/drop/applet?os=linux&game_id=${encodeURIComponent(LOBBY.game_id)}`))}">↓ Unix Sync</a>
+          <button class="btn" onclick="openGame('${esc(LOBBY.game_id)}')">Open Files</button>
+        </div>
+      </div>`;
+    if (box._last !== html) { box.innerHTML = html; box._last = html; }
+  } catch (_) {}
+}
+
+async function toggleLobbyReady(forceReady, parityCode) {
+  const next = typeof forceReady === 'boolean' ? forceReady : !MY_READY;
+  try {
+    const r = await dropFetch('/api/drop/lobby/ready', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ready: next, parity_code: parityCode || LOBBY.target_parity_code || undefined, machine: navigator.platform || 'LAN Browser' }),
+    });
+    if (!r.ok) { const j = await r.json(); throw new Error(j.error || 'Could not update ready state'); }
+    MY_READY = next;
+    toast(next ? "Marked READY in host lobby!" : "Cleared ready status");
+    await refreshLobby();
+  } catch (e) { toast(e.message, true); }
 }
 
 function renderGrid() {
@@ -357,6 +426,9 @@ async function browserSyncFolder(id) {
       await resp.body.pipeTo(ws);
     }
     toast(`Folder sync complete! PARITY MATCH: ${man.parity_code}`);
+    if (LOBBY && LOBBY.active && LOBBY.game_id === id) {
+      await toggleLobbyReady(true, man.parity_code);
+    }
   } catch (e) {
     if (e.name !== 'AbortError') toast(e.message, true);
   }

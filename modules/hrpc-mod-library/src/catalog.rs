@@ -116,6 +116,16 @@ pub enum SharePolicy {
     Hidden,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CoopSaveMode {
+    /// Standard PC games: single active save mirrored identically across seated co-op profiles.
+    #[default]
+    SharedMirror,
+    /// Console emulators: each seated player (`P1`–`P4`) maps to their own memory card / slot dir.
+    PerSeatSlots,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameEntry {
@@ -133,6 +143,9 @@ pub struct GameEntry {
     pub save_sync_policy: String, // "hrpc_sync" | "steam_cloud" | "manual_select" | "excluded"
     pub share_policy: SharePolicy,
     pub parity_fingerprint: Option<String>,
+    pub coop_save_mode: CoopSaveMode,
+    #[serde(default)]
+    pub seat_save_paths: BTreeMap<u8, String>,
     pub save_spec: Option<SavePathSpec>,
     pub emulator_hint: Option<EmulatorHint>,
     pub readiness: ReadinessStage,
@@ -164,6 +177,8 @@ impl Default for GameEntry {
             save_sync_policy: "hrpc_sync".into(),
             share_policy: SharePolicy::PrivateFleetOnly,
             parity_fingerprint: None,
+            coop_save_mode: CoopSaveMode::SharedMirror,
+            seat_save_paths: BTreeMap::new(),
             save_spec: None,
             emulator_hint: None,
             readiness: ReadinessStage::Discovered,
@@ -603,6 +618,12 @@ fn build_entry_from_fields(
         Vec::new()
     };
 
+    let coop_save_mode = if runtime_kind == RuntimeKind::ConsoleEmulated {
+        CoopSaveMode::PerSeatSlots
+    } else {
+        CoopSaveMode::SharedMirror
+    };
+
     Some(GameEntry {
         id,
         title,
@@ -618,6 +639,8 @@ fn build_entry_from_fields(
         save_sync_policy,
         share_policy: SharePolicy::PrivateFleetOnly,
         parity_fingerprint: None,
+        coop_save_mode,
+        seat_save_paths: BTreeMap::new(),
         save_spec: None,
         emulator_hint,
         readiness: ReadinessStage::Discovered,

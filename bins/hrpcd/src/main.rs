@@ -83,6 +83,53 @@ pub(crate) struct DaemonState {
     pub(crate) started_at: Instant,
     pub(crate) mesh_ai_history: std::sync::Mutex<Vec<mesh_lite::MeshAiEntry>>,
     pub(crate) mesh_ai_auto_bridge: std::sync::atomic::AtomicBool,
+    pub(crate) is_active: std::sync::atomic::AtomicBool,
+    #[allow(dead_code)]
+    pub(crate) drop_listener: std::sync::Mutex<Option<(String, tokio::task::JoinHandle<()>)>>,
+}
+
+fn sync_dedicated_drop_listener(state: &Arc<DaemonState>) {
+    #[cfg(feature = "library")]
+    {
+        let want = if state.is_active.load(std::sync::atomic::Ordering::SeqCst) {
+            state.library_mod.portal_dedicated_bind()
+        } else {
+            None
+        };
+        let mut slot = state.drop_listener.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ref cur_bind, _)) = *slot
+            && want.as_deref() == Some(cur_bind.as_str())
+        {
+            return;
+        }
+        if let Some((_, old_handle)) = slot.take() {
+            old_handle.abort();
+        }
+        if let Some(bind_addr) = want {
+            let st_clone = Arc::clone(state);
+            let bind_clone = bind_addr.clone();
+            let handle = tokio::spawn(async move {
+                match tokio::net::TcpListener::bind(&bind_clone).await {
+                    Ok(pub_listener) => {
+                        let pub_app = drop_portal::dedicated_public_router(st_clone);
+                        let _ = axum::serve(
+                            pub_listener,
+                            pub_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                        )
+                        .await;
+                    }
+                    Err(e) => {
+                        eprintln!("[hrpcd] dedicated drop portal bind '{bind_clone}' failed: {e}");
+                    }
+                }
+            });
+            *slot = Some((bind_addr, handle));
+        }
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = state;
+    }
 }
 
 impl DaemonState {
@@ -270,6 +317,7 @@ async fn post_call(
 
     let mgr = Arc::clone(&st.modules);
     let method = req.method;
+    let is_portal_cfg = method == "library.portal_config_set";
     let params = req.params;
     let hostname = st.hostname.clone();
     let mut resp = tokio::task::spawn_blocking(move || match method.as_str() {
@@ -308,6 +356,9 @@ async fn post_call(
     })
     .await
     .unwrap_or_else(|e| RpcResponse::err(format!("worker join error: {e}")));
+    if is_portal_cfg && resp.ok {
+        sync_dedicated_drop_listener(&st);
+    }
     resp.handled_by = Some(hostname);
     Json(resp)
 }
@@ -724,6 +775,8 @@ async fn internal_assume_active(State(st): State<Arc<DaemonState>>) -> (StatusCo
     let res = tokio::task::spawn_blocking(move || mgr.assume_active())
         .await
         .unwrap_or_else(|e| Err(format!("join error: {e}")));
+    st.is_active.store(true, std::sync::atomic::Ordering::SeqCst);
+    sync_dedicated_drop_listener(&st);
     match res {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "role": "active" }))),
         Err(e) => (
@@ -734,6 +787,9 @@ async fn internal_assume_active(State(st): State<Arc<DaemonState>>) -> (StatusCo
 }
 
 async fn internal_yield_exclusive(State(st): State<Arc<DaemonState>>) -> (StatusCode, Json<Value>) {
+    // Release dedicated LAN drop listener FIRST so the incoming active slot can bind immediately.
+    st.is_active.store(false, std::sync::atomic::Ordering::SeqCst);
+    sync_dedicated_drop_listener(&st);
     let mgr = Arc::clone(&st.modules);
     let res = tokio::task::spawn_blocking(move || mgr.yield_exclusive())
         .await
@@ -1060,6 +1116,8 @@ async fn main() {
         started_at: Instant::now(),
         mesh_ai_history: std::sync::Mutex::new(Vec::new()),
         mesh_ai_auto_bridge: std::sync::atomic::AtomicBool::new(false),
+        is_active: std::sync::atomic::AtomicBool::new(role == SlotRole::Active),
+        drop_listener: std::sync::Mutex::new(None),
     });
 
     // Opt-in inbound @ai / ?ai Meshtastic DM bridge (only active when enabled AND TX armed).
@@ -1193,22 +1251,17 @@ async fn main() {
         .route("/internal/shutdown", post(internal_shutdown))
         .with_state(Arc::clone(&state));
 
-    #[cfg(feature = "library")]
-    if let Some(pub_bind) = state.library_mod.portal_dedicated_bind() {
-        let pub_state = Arc::clone(&state);
-        tokio::spawn(async move {
-            if let Ok(pub_listener) = tokio::net::TcpListener::bind(&pub_bind).await {
-                let pub_app = drop_portal::dedicated_public_router(pub_state);
-                let _ = axum::serve(pub_listener, pub_app).await;
-            }
-        });
-    }
+    sync_dedicated_drop_listener(&state);
 
     let bind = format!("127.0.0.1:{}", args.port);
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .expect("bind hrpcd loopback port");
-    let _ = axum::serve(listener, app).await;
+    let _ = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await;
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 pub mod bundle;
 pub mod catalog;
 pub mod config;
+pub mod lobby;
 pub mod metadata;
 pub mod portal;
 pub mod primer;
@@ -131,6 +132,8 @@ pub struct LibraryModule {
     persist_runtime: bool,
     catalog: RwLock<CatalogData>,
     portal: RwLock<portal::PortalData>,
+    seats: RwLock<lobby::SeatState>,
+    lobby: RwLock<lobby::LanLobbySession>,
     drop_sessions: FastMutex<BTreeMap<String, portal::FriendSession>>,
     priming_sessions: FastMutex<BTreeMap<String, PrimingSession>>,
     spool: Option<SaveRelaySpool>,
@@ -201,6 +204,16 @@ impl LibraryModule {
         } else {
             BTreeMap::new()
         };
+        let seats = if persist_runtime {
+            lobby::SeatState::load(&hrpc_hal::data_dir().join("active_seats.json"))
+        } else {
+            lobby::SeatState::default()
+        };
+        let lan_lobby = if persist_runtime {
+            lobby::LanLobbySession::load(&lc.vault_path())
+        } else {
+            lobby::LanLobbySession::default()
+        };
 
         Arc::new(Self {
             running: AtomicBool::new(false),
@@ -209,6 +222,8 @@ impl LibraryModule {
             persist_runtime,
             catalog: RwLock::new(cat),
             portal: RwLock::new(port),
+            seats: RwLock::new(seats),
+            lobby: RwLock::new(lan_lobby),
             drop_sessions: FastMutex::new(sessions),
             priming_sessions: FastMutex::new(BTreeMap::new()),
             spool,
@@ -422,6 +437,7 @@ impl LibraryModule {
             *self.catalog.write() = catalog::load_catalog(&new_vault);
             *self.portal.write() = portal::PortalData::load(&new_vault);
             *self.drop_sessions.lock() = portal::load_sessions(&new_vault);
+            *self.lobby.write() = lobby::LanLobbySession::load(&new_vault);
         }
         Ok(json!({ "ok": true, "config": config_json }))
     }
@@ -1253,6 +1269,45 @@ impl LibraryModule {
         self.portal.read().save(&vault)
     }
 
+    fn save_seats_if_persistent(&self) {
+        if !self.persist_runtime {
+            return;
+        }
+        let path = hrpc_hal::data_dir().join("active_seats.json");
+        let _ = self.seats.read().save(&path);
+    }
+
+    fn save_lobby_if_persistent(&self) {
+        if !self.persist_runtime {
+            return;
+        }
+        let vault = self.cfg.read().vault_path();
+        let _ = self.lobby.read().save(&vault);
+    }
+
+    fn local_tailscale_ip(&self) -> Option<String> {
+        hrpc_mesh::cached_self_address().filter(|s| !s.trim().is_empty())
+    }
+
+    fn local_drop_urls(&self, settings: &portal::PortalSettings) -> Value {
+        let lan_ip = portal::detect_primary_lan_ip();
+        let ts_ip = self.local_tailscale_ip();
+        portal::build_local_drop_urls(
+            settings,
+            lan_ip.as_deref(),
+            ts_ip.as_deref(),
+            &self.hostname,
+        )
+    }
+
+    pub fn portal_is_lan_only(&self) -> bool {
+        self.portal.read().settings.lan_only
+    }
+
+    pub fn portal_is_enabled(&self) -> bool {
+        self.portal.read().settings.enabled
+    }
+
     pub fn portal_dedicated_bind(&self) -> Option<String> {
         let p = self.portal.read();
         if !p.settings.enabled {
@@ -1268,13 +1323,70 @@ impl LibraryModule {
 
     pub fn portal_public_info(&self) -> Value {
         let p = self.portal.read();
+        let urls = self.local_drop_urls(&p.settings);
+        let lob = self.lobby.read();
         json!({
             "ok": true,
             "enabled": p.settings.enabled,
+            "lan_only": p.settings.lan_only,
             "portal_name": p.settings.portal_name,
             "allow_friend_save_sync": p.settings.allow_friend_save_sync,
             "host_name": self.hostname,
+            "lan_ip": urls["lan_ip"],
+            "recommended_drop_url": urls["recommended_drop_url"],
+            "lobby_active": lob.active,
+            "lobby_game_title": if lob.active { Value::String(lob.game_title.clone()) } else { Value::Null },
         })
+    }
+
+    pub fn portal_lobby_status(&self, token: &str) -> Result<Value, String> {
+        let p = self.portal.read();
+        let sessions = self.drop_sessions.lock();
+        let _acct = portal::validate_session(&p, &sessions, token)?;
+        drop(sessions);
+        drop(p);
+        let mut v = self.lobby.read().to_json();
+        v["ok"] = json!(true);
+        Ok(v)
+    }
+
+    pub fn portal_lobby_report_ready(
+        &self,
+        token: &str,
+        ready: bool,
+        parity_code: Option<&str>,
+        machine: Option<&str>,
+    ) -> Result<Value, String> {
+        let (profile_id, display_name, avatar_color) = {
+            let p = self.portal.read();
+            let sessions = self.drop_sessions.lock();
+            let acct = portal::validate_session(&p, &sessions, token)?;
+            let color = if acct.avatar_color.trim().is_empty() {
+                profiles::default_avatar_color(&acct.profile_id)
+            } else {
+                acct.avatar_color.clone()
+            };
+            (acct.profile_id.clone(), acct.display_name.clone(), color)
+        };
+        let mut lob = self.lobby.write();
+        if !lob.active {
+            return Err("no active LAN session lobby right now".into());
+        }
+        let key = format!("drop:{profile_id}");
+        let entry = lob.upsert_participant(
+            &key,
+            &display_name,
+            &profile_id,
+            &avatar_color,
+            machine.unwrap_or("LAN Drop Device"),
+            None,
+            parity_code,
+            ready,
+        );
+        let out = lob.to_json();
+        drop(lob);
+        self.save_lobby_if_persistent();
+        Ok(json!({ "ok": true, "participant": entry, "lobby": out }))
     }
 
     pub fn portal_login(&self, username: &str, passcode: &str) -> Result<(String, Value), String> {
@@ -1745,9 +1857,649 @@ impl HrpcModule for LibraryModule {
                     .ok_or_else(|| "missing profile id".to_string())?;
                 let display = params.get("display_name").and_then(|v| v.as_str());
                 let kind = params.get("kind").and_then(|v| v.as_str());
+                let avatar_color = params.get("avatar_color").and_then(|v| v.as_str());
+                let avatar_badge = params.get("avatar_badge").and_then(|v| v.as_str());
                 let vault = self.cfg.read().vault_path();
-                let info = profiles::create_profile(&vault, id, display, kind)?;
+                let info = profiles::ensure_profile_with_style(
+                    &vault,
+                    id,
+                    display,
+                    kind,
+                    avatar_color,
+                    avatar_badge,
+                    Some(&self.hostname),
+                )?;
                 Ok(json!({ "ok": true, "profile": info }))
+            }
+            "library.profile_update" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing profile id".to_string())?;
+                let display = params.get("display_name").and_then(|v| v.as_str());
+                let avatar_color = params.get("avatar_color").and_then(|v| v.as_str());
+                let avatar_badge = params.get("avatar_badge").and_then(|v| v.as_str());
+                let kind = params.get("kind").and_then(|v| v.as_str());
+                let vault = self.cfg.read().vault_path();
+                let info = profiles::update_profile(
+                    &vault,
+                    id,
+                    display,
+                    avatar_color,
+                    avatar_badge,
+                    kind,
+                )?;
+                // Sync style back to matching FriendAccount if one exists.
+                if let Some(uname) = id.strip_prefix("friend-") {
+                    let mut changed = false;
+                    if let Some(acct) = self.portal.write().friends.get_mut(uname) {
+                        acct.display_name = info.display_name.clone();
+                        acct.avatar_color = info.avatar_color.clone();
+                        acct.avatar_badge = info.avatar_badge.clone();
+                        changed = true;
+                    }
+                    if changed {
+                        let _ = self.save_portal_if_persistent();
+                    }
+                }
+                Ok(json!({ "ok": true, "profile": info }))
+            }
+            "library.profile_delete" => {
+                let id = params
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing profile id".to_string())?
+                    .trim();
+                if id.eq_ignore_ascii_case("owner") {
+                    return Err("cannot delete the primary owner profile".into());
+                }
+                let vault = self.cfg.read().vault_path();
+                let removed = profiles::remove_profile_entry(&vault, id)?;
+                self.seats.write().sign_out(None, Some(id));
+                self.save_seats_if_persistent();
+                Ok(json!({ "ok": true, "removed": removed, "id": id }))
+            }
+            "library.seats_status" => Ok(self.seats.read().to_json(&self.hostname)),
+            "library.seat_sign_in" => {
+                let seat = params
+                    .get("seat")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1) as u8;
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing profile_id".to_string())?
+                    .trim()
+                    .to_string();
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let vault = self.cfg.read().vault_path();
+                let local_prof = profiles::load_profiles(&vault)
+                    .into_iter()
+                    .find(|p| p.id == profile_id);
+                let (disp, color, badge, kind) = if let Some(p) = local_prof {
+                    (
+                        params
+                            .get("display_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&p.display_name)
+                            .to_string(),
+                        params
+                            .get("avatar_color")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&p.avatar_color)
+                            .to_string(),
+                        params
+                            .get("avatar_badge")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&p.avatar_badge)
+                            .to_string(),
+                        p.kind,
+                    )
+                } else {
+                    (
+                        params
+                            .get("display_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&profile_id)
+                            .to_string(),
+                        params
+                            .get("avatar_color")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        params
+                            .get("avatar_badge")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        "friend".to_string(),
+                    )
+                };
+                let entry = self.seats.write().sign_in(
+                    seat,
+                    &profile_id,
+                    &disp,
+                    &color,
+                    &badge,
+                    &kind,
+                    game_id,
+                )?;
+                self.save_seats_if_persistent();
+                // Reflect local seat sign-in into active lobby on host.
+                {
+                    let mut lob = self.lobby.write();
+                    if lob.active {
+                        let key = format!("host:{}:p{seat}", self.hostname);
+                        let target_p = lob.target_parity_code.clone();
+                        lob.upsert_participant(
+                            &key,
+                            &entry.display_name,
+                            &entry.profile_id,
+                            &entry.avatar_color,
+                            &self.hostname,
+                            Some(seat),
+                            target_p.as_deref(),
+                            seat == 1,
+                        );
+                        drop(lob);
+                        self.save_lobby_if_persistent();
+                    }
+                }
+                Ok(json!({
+                    "ok": true,
+                    "seat": entry,
+                    "seats": self.seats.read().to_json(&self.hostname)["seats"],
+                }))
+            }
+            "library.seat_sign_out" => {
+                let seat = params
+                    .get("seat")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u8);
+                let profile_id = params.get("profile_id").and_then(|v| v.as_str());
+                let removed = self.seats.write().sign_out(seat, profile_id);
+                self.save_seats_if_persistent();
+                Ok(json!({
+                    "ok": true,
+                    "removed": removed,
+                    "seats": self.seats.read().to_json(&self.hostname)["seats"],
+                }))
+            }
+            "library.fleet_presence" => {
+                let mut nodes = vec![json!({
+                    "hostname": self.hostname,
+                    "local": true,
+                    "seats": self.seats.read().to_json(&self.hostname)["seats"],
+                })];
+                if let (Some(peers), Some(rt)) = (&self.peers, &self.rt) {
+                    let snapshot = peers.read().clone();
+                    for p in snapshot.iter() {
+                        if !p.online || p.name.eq_ignore_ascii_case(&self.hostname) {
+                            continue;
+                        }
+                        if !p.modules.iter().any(|m| m.id.eq_ignore_ascii_case("library")) {
+                            continue;
+                        }
+                        let resp = rt.block_on(hrpc_mesh::forward_rpc(
+                            peers,
+                            &p.name,
+                            "library.seats_status",
+                            json!({}),
+                        ));
+                        if resp.ok {
+                            let seats_val = resp
+                                .result
+                                .get("seats")
+                                .cloned()
+                                .unwrap_or_else(|| json!([]));
+                            nodes.push(json!({
+                                "hostname": p.name,
+                                "os": p.os,
+                                "local": false,
+                                "seats": seats_val,
+                            }));
+                        }
+                    }
+                }
+                let active_drop: Vec<Value> = self
+                    .drop_sessions
+                    .lock()
+                    .values()
+                    .filter(|s| s.expires_at_epoch_s > chrono::Utc::now().timestamp())
+                    .map(|s| json!({ "username": s.username, "profile_id": s.profile_id }))
+                    .collect();
+                Ok(json!({
+                    "ok": true,
+                    "nodes": nodes,
+                    "active_drop_sessions": active_drop,
+                }))
+            }
+            "library.coop_save_config_set" => {
+                self.require_host()?;
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let updated = {
+                    let mut cat = self.catalog.write();
+                    let g = cat
+                        .games
+                        .get_mut(game_id)
+                        .ok_or_else(|| format!("game '{game_id}' not found"))?;
+                    if let Some(mode_raw) = params.get("coop_save_mode").and_then(|v| v.as_str()) {
+                        g.coop_save_mode = match mode_raw.trim().to_ascii_lowercase().as_str() {
+                            "per_seat_slots" | "emulator" | "per_seat" => {
+                                catalog::CoopSaveMode::PerSeatSlots
+                            }
+                            _ => catalog::CoopSaveMode::SharedMirror,
+                        };
+                    }
+                    if let Some(obj) = params.get("seat_save_paths").and_then(|v| v.as_object()) {
+                        for (k, v) in obj {
+                            if let Ok(seat_num) = k.trim().parse::<u8>()
+                                && (1..=4).contains(&seat_num)
+                            {
+                                let path_str = v.as_str().unwrap_or("").trim();
+                                if path_str.is_empty() {
+                                    g.seat_save_paths.remove(&seat_num);
+                                } else {
+                                    g.seat_save_paths.insert(seat_num, path_str.to_string());
+                                }
+                            }
+                        }
+                    }
+                    g.updated_at_utc = chrono::Utc::now().to_rfc3339();
+                    g.clone()
+                };
+                self.save_catalog_if_persistent()?;
+                Ok(json!({ "ok": true, "game": updated }))
+            }
+            "library.coop_sync_seats" => {
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let action = params
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("snapshot")
+                    .trim()
+                    .to_ascii_lowercase();
+                let lc = self.cfg.read().clone();
+                let vault = lc.vault_path();
+                let game = self
+                    .catalog
+                    .read()
+                    .games
+                    .get(game_id)
+                    .cloned()
+                    .ok_or_else(|| format!("game '{game_id}' not found"))?;
+                let excludes = bundle::default_shader_excludes();
+
+                // Build ordered (seat, profile_id) list from explicit params or active local seats.
+                let mut seat_map: BTreeMap<u8, String> = BTreeMap::new();
+                if let Some(obj) = params.get("seat_profiles").and_then(|v| v.as_object()) {
+                    for (k, v) in obj {
+                        if let Ok(s) = k.parse::<u8>()
+                            && (1..=4).contains(&s)
+                            && let Some(pid) = v.as_str().map(str::trim).filter(|x| !x.is_empty())
+                        {
+                            seat_map.insert(s, pid.to_string());
+                        }
+                    }
+                } else {
+                    for s in self.seats.read().seats.values() {
+                        seat_map.insert(s.seat, s.profile_id.clone());
+                    }
+                }
+                if seat_map.is_empty() {
+                    seat_map.insert(1, lc.default_profile.clone());
+                }
+
+                match game.coop_save_mode {
+                    catalog::CoopSaveMode::SharedMirror => {
+                        let p1_profile = seat_map
+                            .get(&1)
+                            .cloned()
+                            .or_else(|| seat_map.values().next().cloned())
+                            .unwrap_or_else(|| lc.default_profile.clone());
+                        if action == "mount" {
+                            let res = redirect::switch_profile_redirect(
+                                &vault,
+                                game_id,
+                                &p1_profile,
+                                &lc.redirect_mode,
+                                &excludes,
+                                &self.hostname,
+                            )?;
+                            return Ok(json!({
+                                "ok": true,
+                                "coop_save_mode": "shared_mirror",
+                                "action": "mount",
+                                "primary_profile": p1_profile,
+                                "result": res,
+                            }));
+                        }
+                        // Snapshot once from P1's active save directory, then mirror identical bundle to all other seated profiles.
+                        let src_dir = game
+                            .save_spec
+                            .as_ref()
+                            .and_then(|s| s.windows_override.as_deref().or(Some(&s.canonical_template)))
+                            .filter(|s| !s.trim().is_empty())
+                            .map(PathBuf::from)
+                            .filter(|p| p.is_dir())
+                            .unwrap_or_else(|| profiles::vault_save_dir(&vault, &p1_profile, game_id));
+                        let snap = profiles::snapshot_save(
+                            &vault,
+                            &p1_profile,
+                            game_id,
+                            &src_dir,
+                            &excludes,
+                            &self.hostname,
+                            lc.corruption_guard,
+                        )?;
+                        let src_manifest: profiles::SaveManifest =
+                            serde_json::from_value(snap["manifest"].clone())
+                                .map_err(|e| format!("parse source manifest: {e}"))?;
+                        let mut mirrored = Vec::new();
+                        for (seat_num, pid) in &seat_map {
+                            if pid == &p1_profile {
+                                continue;
+                            }
+                            let mr = profiles::mirror_snapshot_to_profile(
+                                &vault,
+                                &src_manifest,
+                                pid,
+                                &self.hostname,
+                            )?;
+                            mirrored.push(json!({
+                                "seat": seat_num,
+                                "profile_id": pid,
+                                "result": mr,
+                            }));
+                        }
+                        Ok(json!({
+                            "ok": true,
+                            "coop_save_mode": "shared_mirror",
+                            "action": "snapshot",
+                            "source_profile": p1_profile,
+                            "content_blake3": src_manifest.content_blake3,
+                            "mirrored_count": mirrored.len(),
+                            "mirrored": mirrored,
+                        }))
+                    }
+                    catalog::CoopSaveMode::PerSeatSlots => {
+                        let mut seat_results = Vec::new();
+                        for (seat_num, pid) in &seat_map {
+                            let Some(raw_slot_path) = game.seat_save_paths.get(seat_num) else {
+                                seat_results.push(json!({
+                                    "seat": seat_num,
+                                    "profile_id": pid,
+                                    "ok": false,
+                                    "skipped": true,
+                                    "reason": format!("no seat_save_paths[{seat_num}] configured"),
+                                }));
+                                continue;
+                            };
+                            let slot_path = PathBuf::from(raw_slot_path);
+                            if action == "mount" {
+                                let slot_key = format!("{game_id}-p{seat_num}");
+                                let res = redirect::link_save_dir(
+                                    &vault,
+                                    &slot_key,
+                                    pid,
+                                    &slot_path,
+                                    &lc.redirect_mode,
+                                    &excludes,
+                                    &self.hostname,
+                                );
+                                seat_results.push(json!({
+                                    "seat": seat_num,
+                                    "profile_id": pid,
+                                    "slot_path": raw_slot_path,
+                                    "ok": res.is_ok(),
+                                    "result": res.as_ref().ok(),
+                                    "error": res.as_ref().err(),
+                                }));
+                            } else {
+                                let res = profiles::snapshot_save(
+                                    &vault,
+                                    pid,
+                                    game_id,
+                                    &slot_path,
+                                    &excludes,
+                                    &self.hostname,
+                                    lc.corruption_guard,
+                                );
+                                seat_results.push(json!({
+                                    "seat": seat_num,
+                                    "profile_id": pid,
+                                    "slot_path": raw_slot_path,
+                                    "ok": res.is_ok(),
+                                    "result": res.as_ref().ok(),
+                                    "error": res.as_ref().err(),
+                                }));
+                            }
+                        }
+                        Ok(json!({
+                            "ok": true,
+                            "coop_save_mode": "per_seat_slots",
+                            "action": action,
+                            "seats": seat_results,
+                        }))
+                    }
+                }
+            }
+            "library.profile_export_bundle" => {
+                self.require_host()?;
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing profile_id".to_string())?;
+                let vault = self.cfg.read().vault_path();
+                let manifest = profiles::read_manifest(&vault, profile_id, game_id)
+                    .ok_or_else(|| format!("no save bundle for ({profile_id}, {game_id})"))?;
+                let bytes = fs::read(&manifest.bundle_path)
+                    .map_err(|e| format!("read bundle {}: {e}", manifest.bundle_path))?;
+                Ok(json!({
+                    "ok": true,
+                    "profile_id": profile_id,
+                    "game_id": game_id,
+                    "manifest": manifest,
+                    "bundle_b64": encode_b64(&bytes),
+                }))
+            }
+            "library.profile_roam_pull" => {
+                let lc = self.cfg.read().clone();
+                if lc.role == NodeLibraryRole::Observer || !lc.is_local_data_transfer_eligible() {
+                    return Err("roaming save pull disabled on observer node".into());
+                }
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing profile_id".to_string())?;
+                let host_peer = params
+                    .get("host_peer")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&lc.catalog_host_peer);
+                if host_peer.trim().is_empty() {
+                    return Err("catalog_host_peer not configured".into());
+                }
+                let peers = self
+                    .peers
+                    .as_ref()
+                    .ok_or_else(|| "peer table unavailable".to_string())?;
+                let rt = self
+                    .rt
+                    .as_ref()
+                    .ok_or_else(|| "tokio runtime unavailable".to_string())?;
+                let resp = rt.block_on(hrpc_mesh::forward_rpc(
+                    peers,
+                    host_peer,
+                    "library.profile_export_bundle",
+                    json!({ "profile_id": profile_id, "game_id": game_id }),
+                ));
+                if !resp.ok {
+                    return Err(resp.error.unwrap_or_else(|| "host export failed".into()));
+                }
+                let payload = resp.result;
+                self.rpc_save_receive_bundle(json!({
+                    "profile_id": profile_id,
+                    "game_id": game_id,
+                    "manifest": payload["manifest"],
+                    "bundle_b64": payload["bundle_b64"],
+                    "source_peer": host_peer,
+                }))
+            }
+            "library.lobby_status" => {
+                let mut v = self.lobby.read().to_json();
+                v["ok"] = json!(true);
+                Ok(v)
+            }
+            "library.lobby_start" => {
+                self.require_host()?;
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let mode = params
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("lan_link");
+                let join_address = params
+                    .get("join_address")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let notes = params
+                    .get("notes")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let auto_share = params
+                    .get("auto_enable_share")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(!mode.eq_ignore_ascii_case("couch_coop"));
+
+                let (title, parity) = {
+                    let mut cat = self.catalog.write();
+                    let g = cat
+                        .games
+                        .get_mut(game_id)
+                        .ok_or_else(|| format!("game '{game_id}' not found"))?;
+                    if auto_share && g.share_policy != catalog::SharePolicy::InviteAllowed {
+                        g.share_policy = catalog::SharePolicy::InviteAllowed;
+                    }
+                    if g.parity_fingerprint.is_none()
+                        && let Some(ref dir) = g.install_dir
+                        && let Ok(man) =
+                            portal::list_game_files(&g.id, &g.title, Path::new(dir), false)
+                    {
+                        g.parity_fingerprint = Some(man.parity_code);
+                    }
+                    (g.title.clone(), g.parity_fingerprint.clone())
+                };
+                self.save_catalog_if_persistent()?;
+                let lan_ip = portal::detect_primary_lan_ip().unwrap_or_default();
+                let final_join = if join_address.trim().is_empty() && !lan_ip.is_empty() {
+                    lan_ip.clone()
+                } else {
+                    join_address.to_string()
+                };
+                {
+                    let mut lob = self.lobby.write();
+                    lob.start(
+                        mode,
+                        game_id,
+                        &title,
+                        &self.hostname,
+                        &lan_ip,
+                        &final_join,
+                        parity.clone(),
+                        notes,
+                    );
+                    for s in self.seats.read().seats.values() {
+                        let key = format!("host:{}:p{}", self.hostname, s.seat);
+                        lob.upsert_participant(
+                            &key,
+                            &s.display_name,
+                            &s.profile_id,
+                            &s.avatar_color,
+                            &self.hostname,
+                            Some(s.seat),
+                            parity.as_deref(),
+                            true,
+                        );
+                    }
+                }
+                self.save_lobby_if_persistent();
+                let mut v = self.lobby.read().to_json();
+                v["ok"] = json!(true);
+                Ok(v)
+            }
+            "library.lobby_ready" => {
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("owner");
+                let display_name = params
+                    .get("display_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(profile_id);
+                let avatar_color = params
+                    .get("avatar_color")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let machine = params
+                    .get("machine")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&self.hostname);
+                let seat = params
+                    .get("seat")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u8);
+                let parity = params.get("parity_code").and_then(|v| v.as_str());
+                let ready = params
+                    .get("ready")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let mut lob = self.lobby.write();
+                if !lob.active {
+                    return Err("no active LAN lobby session".into());
+                }
+                let key = format!("peer:{machine}:{profile_id}");
+                let entry = lob.upsert_participant(
+                    &key,
+                    display_name,
+                    profile_id,
+                    avatar_color,
+                    machine,
+                    seat,
+                    parity,
+                    ready,
+                );
+                let out = lob.to_json();
+                drop(lob);
+                self.save_lobby_if_persistent();
+                Ok(json!({ "ok": true, "participant": entry, "lobby": out }))
+            }
+            "library.lobby_stop" => {
+                self.require_host()?;
+                self.lobby.write().stop();
+                self.save_lobby_if_persistent();
+                Ok(json!({ "ok": true, "active": false }))
             }
             "library.prime_start" => self.rpc_prime_start(params),
             "library.prime_status" => self.rpc_prime_status(params),
@@ -1928,7 +2680,16 @@ impl HrpcModule for LibraryModule {
                     .values()
                     .filter(|g| g.share_policy == catalog::SharePolicy::InviteAllowed)
                     .count();
-                Ok(self.portal.read().to_admin_json(shared))
+                let p = self.portal.read();
+                let mut v = p.to_admin_json(shared);
+                let urls = self.local_drop_urls(&p.settings);
+                v["lan_ip"] = urls["lan_ip"].clone();
+                v["lan_urls"] = urls["lan_urls"].clone();
+                v["tailscale_url"] = urls["tailscale_url"].clone();
+                v["isolated_port"] = urls["isolated_port"].clone();
+                v["recommended_drop_url"] = urls["recommended_drop_url"].clone();
+                v["lobby"] = self.lobby.read().to_json();
+                Ok(v)
             }
             "library.portal_config_set" => {
                 self.require_host()?;
@@ -1936,6 +2697,9 @@ impl HrpcModule for LibraryModule {
                     let mut p = self.portal.write();
                     if let Some(b) = params.get("enabled").and_then(|v| v.as_bool()) {
                         p.settings.enabled = b;
+                    }
+                    if let Some(b) = params.get("lan_only").and_then(|v| v.as_bool()) {
+                        p.settings.lan_only = b;
                     }
                     if let Some(s) = params.get("portal_name").and_then(|v| v.as_str()) {
                         let t = s.trim();
@@ -1964,7 +2728,15 @@ impl HrpcModule for LibraryModule {
                     .values()
                     .filter(|g| g.share_policy == catalog::SharePolicy::InviteAllowed)
                     .count();
-                Ok(self.portal.read().to_admin_json(shared))
+                let p = self.portal.read();
+                let mut v = p.to_admin_json(shared);
+                let urls = self.local_drop_urls(&p.settings);
+                v["lan_ip"] = urls["lan_ip"].clone();
+                v["lan_urls"] = urls["lan_urls"].clone();
+                v["tailscale_url"] = urls["tailscale_url"].clone();
+                v["isolated_port"] = urls["isolated_port"].clone();
+                v["recommended_drop_url"] = urls["recommended_drop_url"].clone();
+                Ok(v)
             }
             "library.friends_list" => {
                 self.require_host()?;
@@ -2002,7 +2774,17 @@ impl HrpcModule for LibraryModule {
                 let create_stub_now = params
                     .get("create_stub_now")
                     .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                    .unwrap_or(true);
+                let avatar_color = params
+                    .get("avatar_color")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let avatar_badge = params
+                    .get("avatar_badge")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let vault = self.cfg.read().vault_path();
                 let (acct, plain_pass) = {
                     let mut p = self.portal.write();
@@ -2016,13 +2798,20 @@ impl HrpcModule for LibraryModule {
                         allow_save_upload,
                         ttl_days,
                     )?;
-                    if create_stub_now {
-                        let norm_u = username.trim().to_ascii_lowercase();
-                        let cat = self.catalog.read();
-                        if let Some(acct_mut) = p.friends.get_mut(&norm_u) {
-                            portal::ensure_friend_profile_stub(&vault, &cat, acct_mut)?;
-                            redacted = acct_mut.to_redacted_json();
+                    let norm_u = username.trim().to_ascii_lowercase();
+                    if let Some(acct_mut) = p.friends.get_mut(&norm_u) {
+                        if let Some(c) = avatar_color {
+                            acct_mut.avatar_color = c.to_string();
                         }
+                        if let Some(b) = avatar_badge {
+                            acct_mut.avatar_badge =
+                                b.chars().take(2).collect::<String>().to_ascii_uppercase();
+                        }
+                        if create_stub_now {
+                            let cat = self.catalog.read();
+                            portal::ensure_friend_profile_stub(&vault, &cat, acct_mut)?;
+                        }
+                        redacted = acct_mut.to_redacted_json();
                     }
                     (redacted, pass)
                 };
@@ -3088,6 +3877,179 @@ sync_savestates = false
             assert!(root.join("profiles").join(&pid).is_dir());
         }
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lan_or_tailscale_ip_classifier_blocks_public_internet() {
+        use std::net::IpAddr;
+        assert!(portal::is_lan_or_tailscale_ip("127.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(portal::is_lan_or_tailscale_ip("192.168.0.96".parse::<IpAddr>().unwrap()));
+        assert!(portal::is_lan_or_tailscale_ip("10.0.0.5".parse::<IpAddr>().unwrap()));
+        assert!(portal::is_lan_or_tailscale_ip("172.16.4.2".parse::<IpAddr>().unwrap()));
+        assert!(portal::is_lan_or_tailscale_ip("100.89.33.22".parse::<IpAddr>().unwrap()));
+        assert!(portal::is_lan_or_tailscale_ip("::1".parse::<IpAddr>().unwrap()));
+        assert!(portal::is_lan_or_tailscale_ip("fe80::1".parse::<IpAddr>().unwrap()));
+        assert!(portal::is_lan_or_tailscale_ip("fd7a:115c:a1e0::1".parse::<IpAddr>().unwrap()));
+        assert!(!portal::is_lan_or_tailscale_ip("8.8.8.8".parse::<IpAddr>().unwrap()));
+        assert!(!portal::is_lan_or_tailscale_ip("1.1.1.1".parse::<IpAddr>().unwrap()));
+        assert!(!portal::is_lan_or_tailscale_ip("2606:4700:4700::1111".parse::<IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn xbox_seats_couch_coop_sign_in_move_and_sign_out() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_seats_{nanos}"));
+        let m = make_host_module(&root);
+        m.handle_rpc("library.profile_create", json!({ "id": "friend-alex", "display_name": "Alex", "avatar_color": "#3b82f6" })).unwrap();
+
+        m.handle_rpc("library.seat_sign_in", json!({ "seat": 1, "profile_id": "owner" })).unwrap();
+        m.handle_rpc("library.seat_sign_in", json!({ "seat": 2, "profile_id": "friend-alex" })).unwrap();
+        let st = m.handle_rpc("library.seats_status", json!({})).unwrap();
+        assert_eq!(st["count"], 2);
+
+        // Moving friend-alex to P3 clears P2 automatically
+        m.handle_rpc("library.seat_sign_in", json!({ "seat": 3, "profile_id": "friend-alex" })).unwrap();
+        let st2 = m.handle_rpc("library.seats_status", json!({})).unwrap();
+        assert_eq!(st2["count"], 2);
+        assert!(st2["seats"].as_array().unwrap().iter().any(|s| s["seat"] == 3 && s["profile_id"] == "friend-alex"));
+        assert!(!st2["seats"].as_array().unwrap().iter().any(|s| s["seat"] == 2));
+
+        m.handle_rpc("library.seat_sign_out", json!({ "seat": 3 })).unwrap();
+        assert_eq!(m.handle_rpc("library.seats_status", json!({})) .unwrap()["count"], 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn coop_shared_mirror_syncs_identical_pc_save_across_seated_profiles() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_coop_mirror_{nanos}"));
+        let m = make_host_module(&root);
+
+        let save_dir = root.join("pc_game_save");
+        fs::create_dir_all(&save_dir).unwrap();
+        fs::write(save_dir.join("coop.sav"), b"shared-boss-cleared").unwrap();
+        m.catalog.write().games.insert(
+            "split-fiction".into(),
+            GameEntry {
+                id: "split-fiction".into(),
+                title: "Split Fiction".into(),
+                coop_save_mode: catalog::CoopSaveMode::SharedMirror,
+                save_spec: Some(catalog::SavePathSpec {
+                    canonical_template: save_dir.to_string_lossy().to_string(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        m.handle_rpc("library.profile_create", json!({ "id": "friend-sam", "display_name": "Sam" })).unwrap();
+        m.handle_rpc("library.seat_sign_in", json!({ "seat": 1, "profile_id": "owner" })).unwrap();
+        m.handle_rpc("library.seat_sign_in", json!({ "seat": 2, "profile_id": "friend-sam" })).unwrap();
+
+        let res = m.handle_rpc("library.coop_sync_seats", json!({ "game_id": "split-fiction", "action": "snapshot" })).unwrap();
+        assert_eq!(res["coop_save_mode"], "shared_mirror");
+        assert_eq!(res["mirrored_count"], 1);
+        let p1_man = profiles::read_manifest(&root, "owner", "split-fiction").unwrap();
+        let p2_man = profiles::read_manifest(&root, "friend-sam", "split-fiction").unwrap();
+        assert_eq!(p1_man.content_blake3, p2_man.content_blake3);
+        assert_eq!(p1_man.bundle_blake3, p2_man.bundle_blake3);
+        assert_eq!(
+            fs::read(profiles::vault_save_dir(&root, "friend-sam", "split-fiction").join("coop.sav")).unwrap(),
+            b"shared-boss-cleared"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn coop_per_seat_slots_snapshots_emulator_memcards_independently() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_coop_emu_{nanos}"));
+        let m = make_host_module(&root);
+
+        let slot_a = root.join("dolphin_slot_a");
+        let slot_b = root.join("dolphin_slot_b");
+        fs::create_dir_all(&slot_a).unwrap();
+        fs::create_dir_all(&slot_b).unwrap();
+        fs::write(slot_a.join("card.raw"), b"player1-melee-unlocks").unwrap();
+        fs::write(slot_b.join("card.raw"), b"player2-melee-unlocks").unwrap();
+
+        let mut seat_paths = BTreeMap::new();
+        seat_paths.insert(1, slot_a.to_string_lossy().to_string());
+        seat_paths.insert(2, slot_b.to_string_lossy().to_string());
+        m.catalog.write().games.insert(
+            "ssbm".into(),
+            GameEntry {
+                id: "ssbm".into(),
+                title: "Super Smash Bros Melee".into(),
+                runtime_kind: RuntimeKind::ConsoleEmulated,
+                coop_save_mode: catalog::CoopSaveMode::PerSeatSlots,
+                seat_save_paths: seat_paths,
+                ..Default::default()
+            },
+        );
+        m.handle_rpc("library.profile_create", json!({ "id": "friend-kai", "display_name": "Kai" })).unwrap();
+        m.handle_rpc("library.seat_sign_in", json!({ "seat": 1, "profile_id": "owner" })).unwrap();
+        m.handle_rpc("library.seat_sign_in", json!({ "seat": 2, "profile_id": "friend-kai" })).unwrap();
+
+        let res = m.handle_rpc("library.coop_sync_seats", json!({ "game_id": "ssbm", "action": "snapshot" })).unwrap();
+        assert_eq!(res["coop_save_mode"], "per_seat_slots");
+        assert_eq!(
+            fs::read(profiles::vault_save_dir(&root, "owner", "ssbm").join("card.raw")).unwrap(),
+            b"player1-melee-unlocks"
+        );
+        assert_eq!(
+            fs::read(profiles::vault_save_dir(&root, "friend-kai", "ssbm").join("card.raw")).unwrap(),
+            b"player2-melee-unlocks"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lan_lobby_start_parity_match_and_drop_friend_ready() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_lobby_{nanos}"));
+        let m = make_host_module(&root);
+        let gdir = root.join("game_files");
+        fs::create_dir_all(&gdir).unwrap();
+        fs::write(gdir.join("game.bin"), b"lan-game-binary-v1").unwrap();
+        m.catalog.write().games.insert(
+            "halo-lan".into(),
+            GameEntry {
+                id: "halo-lan".into(),
+                title: "Halo LAN".into(),
+                install_dir: Some(gdir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        );
+        m.handle_rpc("library.portal_config_set", json!({ "enabled": true, "lan_only": true })).unwrap();
+        let c = m.handle_rpc("library.friend_create", json!({ "username": "guest1", "display_name": "Guest 1" })).unwrap();
+        assert_eq!(c["friend"]["profile_stub_created"], true);
+        let pass = c["passcode"].as_str().unwrap().to_string();
+        let (tok, _) = m.portal_login("guest1", &pass).unwrap();
+
+        let lob = m.handle_rpc("library.lobby_start", json!({ "game_id": "halo-lan", "mode": "lan_link" })).unwrap();
+        assert_eq!(lob["active"], true);
+        let parity = lob["target_parity_code"].as_str().unwrap().to_string();
+        let rr = m.portal_lobby_report_ready(&tok, true, Some(&parity), Some("Guest-Laptop")).unwrap();
+        assert_eq!(rr["participant"]["parity_match"], true);
+        assert_eq!(rr["participant"]["ready"], true);
+
+        let st = m.portal_lobby_status(&tok).unwrap();
+        assert_eq!(st["ready_count"], 1);
+        m.handle_rpc("library.lobby_stop", json!({})).unwrap();
+        assert_eq!(m.handle_rpc("library.lobby_status", json!({})).unwrap()["active"], false);
         let _ = fs::remove_dir_all(&root);
     }
 }

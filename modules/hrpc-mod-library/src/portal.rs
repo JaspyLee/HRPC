@@ -83,6 +83,8 @@ pub fn hash_passcode(salt: &str, passcode: &str) -> String {
 #[serde(default)]
 pub struct PortalSettings {
     pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub lan_only: bool,
     pub portal_name: String,
     pub public_base_url: String,
     pub dedicated_bind: String,
@@ -95,6 +97,7 @@ impl Default for PortalSettings {
     fn default() -> Self {
         Self {
             enabled: false, // Safety default: fail-closed until explicitly enabled
+            lan_only: true, // Local-network-first default (no external host required)
             portal_name: "HRPC Game Drop".into(),
             public_base_url: String::new(),
             dedicated_bind: String::new(),
@@ -105,11 +108,113 @@ impl Default for PortalSettings {
     }
 }
 
+pub fn is_lan_or_tailscale_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (o[0] == 100 && (64..=127).contains(&o[1])) // Tailscale / CGNAT 100.64.0.0/10
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_lan_or_tailscale_ip(std::net::IpAddr::V4(mapped));
+            }
+            let s = v6.segments();
+            v6.is_loopback()
+                || (s[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
+                || (s[0] & 0xffc0) == 0xfe80 // Link-local fe80::/10
+        }
+    }
+}
+
+pub fn detect_primary_lan_ip() -> Option<String> {
+    let probes = ["192.0.2.1:80", "10.255.255.255:1"];
+    let mut fallback: Option<String> = None;
+    for target in probes {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
+            && sock.connect(target).is_ok()
+            && let Ok(local) = sock.local_addr()
+        {
+            let ip = local.ip();
+            if ip.is_loopback() || ip.is_unspecified() {
+                continue;
+            }
+            if let std::net::IpAddr::V4(v4) = ip {
+                let o = v4.octets();
+                if v4.is_private() && !(o[0] == 100 && (64..=127).contains(&o[1])) {
+                    return Some(v4.to_string());
+                }
+                if fallback.is_none() {
+                    fallback = Some(v4.to_string());
+                }
+            }
+        }
+    }
+    fallback
+}
+
+pub fn extract_bind_port(bind: &str) -> Option<u16> {
+    let trimmed = bind.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed.rsplit(':').next()?.parse::<u16>().ok()
+}
+
+pub fn build_local_drop_urls(
+    settings: &PortalSettings,
+    lan_ip: Option<&str>,
+    tailscale_ip: Option<&str>,
+    hostname: &str,
+) -> Value {
+    let iso_port = extract_bind_port(&settings.dedicated_bind);
+    let mut lan_urls = Vec::new();
+    if let Some(ip) = lan_ip.filter(|s| !s.is_empty()) {
+        if let Some(port) = iso_port {
+            lan_urls.push(format!("http://{ip}:{port}/drop"));
+        }
+        lan_urls.push(format!("http://{ip}:7472/drop"));
+    }
+    let tailscale_url = tailscale_ip
+        .filter(|s| !s.is_empty())
+        .map(|ip| {
+            if let Some(port) = iso_port {
+                format!("http://{ip}:{port}/drop")
+            } else {
+                format!("http://{ip}:7472/drop")
+            }
+        });
+    let recommended_drop_url = if let (Some(ip), Some(port)) = (lan_ip.filter(|s| !s.is_empty()), iso_port) {
+        format!("http://{ip}:{port}/drop")
+    } else if !settings.public_base_url.trim().is_empty() {
+        format!("{}/drop", settings.public_base_url.trim().trim_end_matches('/'))
+    } else if let Some(ip) = lan_ip.filter(|s| !s.is_empty()) {
+        format!("http://{ip}:7472/drop")
+    } else if let Some(ref ts) = tailscale_url {
+        ts.clone()
+    } else {
+        format!("http://{}:7472/drop", hostname.to_ascii_lowercase())
+    };
+    json!({
+        "lan_ip": lan_ip,
+        "lan_urls": lan_urls,
+        "tailscale_url": tailscale_url,
+        "isolated_port": iso_port,
+        "recommended_drop_url": recommended_drop_url,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FriendAccount {
     pub username: String,
     pub display_name: String,
     pub profile_id: String,
+    #[serde(default)]
+    pub avatar_color: String,
+    #[serde(default)]
+    pub avatar_badge: String,
     pub passcode_salt: String,
     pub passcode_hash: String,
     #[serde(default)]
@@ -135,10 +240,22 @@ fn default_true() -> bool {
 
 impl FriendAccount {
     pub fn to_redacted_json(&self) -> Value {
+        let color = if self.avatar_color.trim().is_empty() {
+            profiles::default_avatar_color(&self.profile_id)
+        } else {
+            self.avatar_color.clone()
+        };
+        let badge = if self.avatar_badge.trim().is_empty() {
+            profiles::default_avatar_badge(&self.display_name)
+        } else {
+            self.avatar_badge.clone()
+        };
         json!({
             "username": self.username,
             "display_name": self.display_name,
             "profile_id": self.profile_id,
+            "avatar_color": color,
+            "avatar_badge": badge,
             "allowed_game_ids": self.allowed_game_ids,
             "allow_save_upload": self.allow_save_upload,
             "enabled": self.enabled,
@@ -307,8 +424,10 @@ pub fn create_friend_in_vault(
 
     let acct = FriendAccount {
         username: username.clone(),
-        display_name: display,
-        profile_id,
+        display_name: display.clone(),
+        profile_id: profile_id.clone(),
+        avatar_color: profiles::default_avatar_color(&profile_id),
+        avatar_badge: profiles::default_avatar_badge(&display),
         passcode_salt: salt,
         passcode_hash,
         allowed_game_ids,
@@ -332,11 +451,26 @@ pub fn ensure_friend_profile_stub(
     acct: &mut FriendAccount,
 ) -> Result<Value, String> {
     let profile_id = acct.profile_id.clone();
-    profiles::ensure_profile_exists(
+    let color = if acct.avatar_color.trim().is_empty() {
+        profiles::default_avatar_color(&profile_id)
+    } else {
+        acct.avatar_color.clone()
+    };
+    let badge = if acct.avatar_badge.trim().is_empty() {
+        profiles::default_avatar_badge(&acct.display_name)
+    } else {
+        acct.avatar_badge.clone()
+    };
+    acct.avatar_color = color.clone();
+    acct.avatar_badge = badge.clone();
+    profiles::ensure_profile_with_style(
         vault,
         &profile_id,
         Some(&acct.display_name),
         Some("friend"),
+        Some(&color),
+        Some(&badge),
+        None,
     )?;
     let friend_root = vault.join("profiles").join(&profile_id);
     fs::create_dir_all(&friend_root)
@@ -665,6 +799,11 @@ function Sync-DropGame([string]$Id, [string]$OutRoot) {{
     Invoke-WebRequest -UseBasicParsing -Uri $url -Headers (Get-DropHeaders) -OutFile $target
   }}
   Write-Host "Done! PARITY MATCH: $($man.parity_code)" -ForegroundColor Green
+  try {{
+    $rb = @{{ ready = $true; parity_code = $man.parity_code; machine = $env:COMPUTERNAME }} | ConvertTo-Json
+    Invoke-RestMethod -Method Post -Uri "$BaseUrl/api/drop/lobby/ready?token=$tq" -Headers (Get-DropHeaders) -ContentType 'application/json' -Body $rb | Out-Null
+    Write-Host "Marked READY in host System Link lobby!" -ForegroundColor Green
+  }} catch {{ }}
 }}
 
 Invoke-DropLogin
@@ -737,6 +876,9 @@ while IFS=$'\t' read -r REL SZ ENC; do
   curl -fsSL -C - -H "Authorization: Bearer $TOKEN" -H "X-HRPC-Drop-Token: $TOKEN" "$BASE_URL/api/drop/games/$GAME_ID/file?path=$ENC&token=$TOKEN" -o "$TARGET"
 done
 echo "Done! PARITY MATCH: $PARITY"
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "X-HRPC-Drop-Token: $TOKEN" -H 'Content-Type: application/json' \
+  -d "{{\"ready\":true,\"parity_code\":\"$PARITY\",\"machine\":\"$(hostname)\"}}" \
+  "$BASE_URL/api/drop/lobby/ready?token=$TOKEN" >/dev/null 2>&1 && echo "Marked READY in host System Link lobby!" || true
 "#
     )
 }
