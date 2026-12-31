@@ -1,5 +1,11 @@
 //! Core HRPC runtime: `HrpcModule` trait, crash-isolated `ModuleManager`, `HrpcConfig`, and `NodeIdentity`.
 
+pub mod compute;
+
+pub use compute::{
+    ComputeArbiter, ComputeConfig, ComputeLease, ComputeLeaseRequest, ComputeModule, ComputeTier,
+};
+
 use hrpc_proto::{ModuleDescriptor, ModuleState, ModuleStatus, RpcResponse, SlotRole};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};

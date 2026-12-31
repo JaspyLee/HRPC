@@ -1070,6 +1070,276 @@ pub fn process_rss_bytes() -> u64 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskSpaceInfo {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+impl DiskSpaceInfo {
+    pub fn available_gb(&self) -> f64 {
+        self.available_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+    }
+}
+
+/// Parses POSIX `df -kP` output by locating the `<n>%` capacity column and reading
+/// `1024-blocks` (`total`) and `Available` relative to it.
+pub fn parse_df_kp_output(raw: &str) -> Result<DiskSpaceInfo, String> {
+    let line = raw
+        .lines()
+        .skip(1)
+        .find(|l| !l.trim().is_empty())
+        .ok_or_else(|| "df output missing data row".to_string())?;
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let pct_idx = tokens
+        .iter()
+        .position(|t| t.ends_with('%') && t.len() >= 2 && t[..t.len() - 1].chars().all(|c| c.is_ascii_digit()))
+        .ok_or_else(|| format!("df output missing capacity percentage column: {line}"))?;
+    if pct_idx < 3 {
+        return Err(format!("unexpected df column layout: {line}"));
+    }
+    let total_1k = tokens[pct_idx - 3]
+        .parse::<u64>()
+        .map_err(|e| format!("invalid df total blocks '{}': {e}", tokens[pct_idx - 3]))?;
+    let avail_1k = tokens[pct_idx - 1]
+        .parse::<u64>()
+        .map_err(|e| format!("invalid df available blocks '{}': {e}", tokens[pct_idx - 1]))?;
+    Ok(DiskSpaceInfo {
+        total_bytes: total_1k.saturating_mul(1024),
+        available_bytes: avail_1k.saturating_mul(1024),
+    })
+}
+
+fn nearest_existing_ancestor(path: &Path) -> PathBuf {
+    let mut cur = path;
+    while !cur.exists() {
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() => cur = p,
+            _ => break,
+        }
+    }
+    if cur.exists() {
+        cur.to_path_buf()
+    } else {
+        PathBuf::from(".")
+    }
+}
+
+pub fn disk_space(path: &Path) -> Result<DiskSpaceInfo, String> {
+    let probe = nearest_existing_ancestor(path);
+    #[cfg(unix)]
+    {
+        let out = Command::new("df")
+            .arg("-kP")
+            .arg(&probe)
+            .output()
+            .map_err(|e| format!("df -kP {}: {e}", probe.display()))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("df -kP {} failed: {}", probe.display(), err.trim()));
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        parse_df_kp_output(&stdout)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+        let wide: Vec<u16> = probe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_avail = 0u64;
+        let mut total = 0u64;
+        let mut total_free = 0u64;
+        unsafe {
+            GetDiskFreeSpaceExW(
+                PCWSTR(wide.as_ptr()),
+                Some(&mut free_avail),
+                Some(&mut total),
+                Some(&mut total_free),
+            )
+            .map_err(|e| format!("GetDiskFreeSpaceExW {}: {e}", probe.display()))?;
+        }
+        Ok(DiskSpaceInfo {
+            total_bytes: total,
+            available_bytes: free_avail,
+        })
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = probe;
+        Err("disk_space not implemented on this OS".into())
+    }
+}
+
+pub fn ensure_min_free_disk(path: &Path, min_free_gb: u64) -> Result<DiskSpaceInfo, String> {
+    let info = disk_space(path)?;
+    let required = min_free_gb.saturating_mul(1024 * 1024 * 1024);
+    if info.available_bytes < required {
+        return Err(format!(
+            "insufficient free disk space at {} ({:.2} GiB available < {} GiB required)",
+            path.display(),
+            info.available_gb(),
+            min_free_gb
+        ));
+    }
+    Ok(info)
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternalStorageLayout {
+    pub root: PathBuf,
+    pub min_free_disk_gb: u64,
+    pub scratch_ttl_secs: u64,
+}
+
+impl ExternalStorageLayout {
+    pub fn new(root: impl Into<PathBuf>, min_free_disk_gb: u64, scratch_ttl_secs: u64) -> Self {
+        Self {
+            root: root.into(),
+            min_free_disk_gb,
+            scratch_ttl_secs,
+        }
+    }
+
+    pub fn models_dir(&self) -> PathBuf {
+        self.root.join("models")
+    }
+
+    pub fn scratch_dir(&self) -> PathBuf {
+        self.root.join("scratch")
+    }
+
+    pub fn vaults_dir(&self) -> PathBuf {
+        self.root.join("vaults")
+    }
+
+    pub fn spool_dir(&self) -> PathBuf {
+        self.root.join("spool")
+    }
+
+    pub fn is_available(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mut comps = self.root.components();
+            if comps.next() == Some(std::path::Component::RootDir)
+                && comps.next() == Some(std::path::Component::Normal("Volumes".as_ref()))
+                && let Some(std::path::Component::Normal(vol_name)) = comps.next()
+            {
+                let vol_mount = Path::new("/Volumes").join(vol_name);
+                let Ok(volumes_meta) = std::fs::metadata("/Volumes") else {
+                    return false;
+                };
+                let Ok(mount_meta) = std::fs::metadata(&vol_mount) else {
+                    return false;
+                };
+                // On macOS, a real mounted external volume has a different device ID than /Volumes.
+                return mount_meta.dev() != volumes_meta.dev();
+            }
+        }
+        self.root.exists() || nearest_existing_ancestor(&self.root).exists()
+    }
+
+    pub fn ensure_dirs(&self) -> Result<(), String> {
+        if !self.is_available() {
+            return Err(format!(
+                "storage root '{}' is not mounted or unavailable",
+                self.root.display()
+            ));
+        }
+        ensure_min_free_disk(&self.root, self.min_free_disk_gb)?;
+        for dir in [
+            self.root.clone(),
+            self.models_dir(),
+            self.scratch_dir(),
+            self.vaults_dir(),
+            self.spool_dir(),
+        ] {
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("create storage dir {}: {e}", dir.display()))?;
+        }
+        Ok(())
+    }
+
+    pub fn reap_scratch_ttl(&self, now: std::time::SystemTime) -> Result<u64, String> {
+        let scratch = self.scratch_dir();
+        if !scratch.is_dir() {
+            return Ok(0);
+        }
+        let ttl = std::time::Duration::from_secs(self.scratch_ttl_secs);
+        let mut removed = 0u64;
+        let entries = std::fs::read_dir(&scratch)
+            .map_err(|e| format!("read scratch dir {}: {e}", scratch.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            let Ok(age) = now.duration_since(modified) else {
+                continue;
+            };
+            if age > ttl {
+                let res = if meta.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                };
+                if res.is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
+    }
+}
+
+pub fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let Ok(pid_i32) = i32::try_from(pid) else {
+            return false;
+        };
+        let rc = unsafe { kill(pid_i32, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        const STILL_ACTIVE: u32 = 259;
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let mut exit_code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut exit_code).is_ok();
+            let _ = CloseHandle(handle);
+            ok && exit_code == STILL_ACTIVE
+        }
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1193,5 +1463,59 @@ Video
         assert!(moved2.exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_df_kp_output_handles_spaces() {
+        let sample = "\
+Filesystem                          1024-blocks      Used Available Capacity  Mounted on
+My External Drive                    976556032 632000000 344000000    65%    /Volumes/My Drive
+";
+        let info = parse_df_kp_output(sample).unwrap();
+        assert_eq!(info.total_bytes, 976_556_032 * 1024);
+        assert_eq!(info.available_bytes, 344_000_000 * 1024);
+    }
+
+    #[test]
+    fn disk_space_and_min_free_guard_work() {
+        let tmp = std::env::temp_dir();
+        let info = disk_space(&tmp).unwrap();
+        assert!(info.total_bytes > 0);
+        assert!(info.available_bytes > 0);
+        let ok = ensure_min_free_disk(&tmp, 0);
+        assert!(ok.is_ok());
+        let too_high = ensure_min_free_disk(&tmp, 1_000_000_000);
+        assert!(too_high.is_err());
+    }
+
+    #[test]
+    fn external_storage_layout_creates_dirs_and_reaps_expired_scratch() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_hal_ext_test_{nanos}"));
+        let layout = ExternalStorageLayout::new(&root, 0, 1);
+        assert!(layout.is_available());
+        layout.ensure_dirs().unwrap();
+        assert!(layout.models_dir().is_dir());
+        assert!(layout.scratch_dir().is_dir());
+        assert!(layout.vaults_dir().is_dir());
+        assert!(layout.spool_dir().is_dir());
+
+        let stale = layout.scratch_dir().join("old.tmp");
+        std::fs::write(&stale, b"stale").unwrap();
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        let removed = layout.reap_scratch_ttl(future).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!stale.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_pid_alive_detects_current_process_and_rejects_zero() {
+        assert!(!is_pid_alive(0));
+        assert!(is_pid_alive(std::process::id()));
     }
 }

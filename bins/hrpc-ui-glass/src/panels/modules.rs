@@ -115,6 +115,11 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             lifecycle: "Lightweight math engine with zero exclusive device locks. Preserves session energy counters across preset changes and slot swaps.",
             surface_hint: "Configured and visualized in the Control tab's Power card and shared with energy-policy peers.",
         },
+        "compute" => ModuleOverview {
+            summary: "Coordinates system/unified RAM budgets across AlwaysOnTiny and ExclusiveHeavy detached workers, enforces external storage mount & minimum free-disk guards, and reaps idle leases.",
+            lifecycle: "Persists active worker PID leases across A/B daemon hot-swaps and automatically prunes dead processes without interrupting running workloads.",
+            surface_hint: "Query `compute.status` or release heavy leases via `compute.release` in the Advanced RPC Inspector.",
+        },
         "surfaces" => ModuleOverview {
             summary: "Drives device lighting and visual surfaces—such as pixel matrices, addressable RGB controllers, keyboard backlights, thumbstick rings, and rear chassis zones—including calibrated previews, color balance, and overlay hooks.",
             lifecycle: lifecycle_excl,
@@ -817,6 +822,7 @@ mod tests {
             "telemetry",
             "tuning",
             "power",
+            "compute",
             "surfaces",
             "peripherals",
             "ds_bt_mic",

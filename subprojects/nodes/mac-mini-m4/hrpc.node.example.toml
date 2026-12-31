@@ -38,6 +38,15 @@ psu_rated_w = 155.0
 wall_path = "direct_outlet"
 allow_fuzzy_inference = true
 
+[modules.compute]
+enabled = true
+max_compute_ram_mb = 9216
+tiny_pool_mb = 1536
+default_idle_unload_secs = 600
+storage_root = "/Volumes/External/hrpc"
+min_free_disk_gb = 15
+scratch_ttl_secs = 259200
+
 [modules.workloads]
 enabled = true
 # [[modules.workloads.services]]
@@ -71,6 +80,8 @@ first_boot_monitor = true
 quarantine_on_regression = true
 auto_redirect_new_saves = false  # Relay spool node only; does not redirect local game saves
 save_relay_spool = true          # Encrypted MB-only save delta spool drained by X3D PC on wake
+spool_dir = "/Volumes/External/hrpc/spool"
+max_spool_gb = 20
 host_config_isolation = true
 exclude_shader_caches = true
 

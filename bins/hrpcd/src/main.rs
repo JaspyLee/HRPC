@@ -10,7 +10,9 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
-use hrpc_core::{load_or_create_node_id, HrpcConfig, ModuleManager};
+use hrpc_core::{
+    load_or_create_node_id, ComputeConfig, ComputeModule, HrpcConfig, ModuleManager,
+};
 use hrpc_mesh::PeerTable;
 use hrpc_mod_ai::AiModule;
 use hrpc_mod_lmrunner::LmRunnerModule;
@@ -332,6 +334,10 @@ async fn main() {
     };
     let power_mod = PowerModule::new(PowerModuleConfig::from_hrpc_config(&cfg, default_preset));
     modules.register(power_mod.clone(), cfg.default_module_enabled("power", true));
+
+    // Register cross-platform Compute Arbiter & external storage guard.
+    let compute_mod = ComputeModule::new(ComputeConfig::from_hrpc_config(&cfg));
+    modules.register(compute_mod, cfg.module_enabled("compute").unwrap_or(true));
 
     // Auto-detect ASUS portable hardware first, then macOS Apple Silicon, then Linux handheld,
     // otherwise platform desktop/stub modules.

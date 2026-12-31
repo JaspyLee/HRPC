@@ -17,6 +17,7 @@ hrpc-mod-z13-hw.workspace = true
 hrpc-mod-macos-hw.workspace = true
 hrpc-mod-ai.workspace = true
 hrpc-mod-lmrunner.workspace = true
+hrpc-mod-library.workspace = true
 tokio.workspace = true
 axum.workspace = true
 clap.workspace = true

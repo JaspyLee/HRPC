@@ -13,6 +13,7 @@ members = [
     "modules/hrpc-mod-macos-hw",
     "modules/hrpc-mod-ai",
     "modules/hrpc-mod-lmrunner",
+    "modules/hrpc-mod-library",
     "bins/hrpc-edge",
     "bins/hrpcd",
     "bins/hrpc-tray",
@@ -91,6 +92,7 @@ hrpc-mod-z13-hw = { path = "modules/hrpc-mod-z13-hw" }
 hrpc-mod-macos-hw = { path = "modules/hrpc-mod-macos-hw" }
 hrpc-mod-ai = { path = "modules/hrpc-mod-ai" }
 hrpc-mod-lmrunner = { path = "modules/hrpc-mod-lmrunner" }
+hrpc-mod-library = { path = "modules/hrpc-mod-library" }
 rust-glass = { path = "vendor/rust-glass" }
 
 [profile.dev.package.rust-glass]

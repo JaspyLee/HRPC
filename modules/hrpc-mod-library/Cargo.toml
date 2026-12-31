@@ -1,0 +1,16 @@
+[package]
+name = "hrpc-mod-library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpc-proto.workspace = true
+hrpc-hal.workspace = true
+hrpc-core.workspace = true
+blake3.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+chrono.workspace = true
