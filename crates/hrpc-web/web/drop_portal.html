@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="theme-color" content="#090d14" />
+<title>HRPC Game Drop</title>
+<style>
+  :root {
+    --bg: #090d14;
+    --panel: rgba(255,255,255,.055);
+    --panel2: rgba(255,255,255,.09);
+    --border: rgba(255,255,255,.12);
+    --text: #eef3fb;
+    --muted: #93a1b8;
+    --accent: #60a5fa;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; min-height: 100vh; overflow-x: clip;
+    color: var(--text);
+    background: radial-gradient(1100px 600px at 10% -10%, rgba(96,165,250,.18), transparent),
+                radial-gradient(900px 500px at 95% 0%, rgba(52,211,153,.12), transparent),
+                var(--bg);
+    font: 14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  .shell {
+    max-width: 1280px; margin: 0 auto;
+    padding: calc(env(safe-area-inset-top,0px) + 16px)
+             calc(env(safe-area-inset-right,0px) + 18px)
+             calc(env(safe-area-inset-bottom,0px) + 32px)
+             calc(env(safe-area-inset-left,0px) + 18px);
+  }
+  .glass {
+    background: var(--panel);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+  }
+  .btn {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 13px; font: inherit; font-weight: 600;
+    cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:hover { background: rgba(255,255,255,.15); }
+  .btn.primary { background: rgba(96,165,250,.24); border-color: rgba(96,165,250,.55); color: #dbeafe; }
+  .btn.ok { background: rgba(52,211,153,.20); border-color: rgba(52,211,153,.5); color: #d1fae5; }
+  input {
+    background: rgba(10,14,22,.8); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 9px 12px; font: inherit; width: 100%;
+  }
+  .login-wrap { max-width: 420px; margin: 8vh auto 0; padding: 26px; }
+  .login-wrap h1 { margin: 0 0 6px; font-size: 22px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+    border-radius: 999px; font-size: 12px; font-weight: 600;
+    background: var(--panel2); border: 1px solid var(--border);
+  }
+  .pill.ok { background: rgba(52,211,153,.14); border-color: rgba(52,211,153,.4); color: var(--ok); }
+  .pill.bad { background: rgba(248,113,113,.14); border-color: rgba(248,113,113,.4); color: var(--bad); }
+  header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 12px; padding: 14px 18px; margin-bottom: 16px;
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; }
+  .card {
+    overflow: hidden; cursor: pointer; border-radius: 14px;
+    background: var(--panel); border: 1px solid var(--border);
+    transition: transform .15s ease, border-color .15s ease;
+    display: flex; flex-direction: column;
+  }
+  .card:hover { transform: translateY(-2px); border-color: rgba(96,165,250,.55); }
+  .cover {
+    aspect-ratio: 2/3; background: linear-gradient(135deg, rgba(96,165,250,.18), rgba(15,23,42,.9));
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .cover img { width: 100%; height: 100%; object-fit: cover; }
+  .card-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .modal-bg {
+    position: fixed; inset: 0; z-index: 100; display: none;
+    background: rgba(4,7,12,.8); backdrop-filter: blur(10px);
+    padding: calc(env(safe-area-inset-top,0px) + 12px) 12px calc(env(safe-area-inset-bottom,0px) + 12px);
+    align-items: center; justify-content: center;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    width: min(920px, 100%); max-height: 92vh; overflow-y: auto;
+    background: #101623; border: 1px solid var(--border); border-radius: 18px; padding: 20px;
+  }
+  .file-row {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    padding: 7px 10px; border-bottom: 1px solid rgba(255,255,255,.06);
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  .hidden { display: none !important; }
+  .toast {
+    position: fixed; bottom: 18px; right: 18px; z-index: 150; display: none;
+    padding: 10px 14px; border-radius: 12px; background: #172033; border: 1px solid var(--accent);
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <section id="view-login" class="glass login-wrap">
+    <h1 id="portal-title">HRPC Game Drop</h1>
+    <div style="color:var(--muted);margin-bottom:14px">Sign in with your invited username and passcode.</div>
+    <div id="portal-status" class="pill" style="margin-bottom:14px">Checking portal…</div>
+    <form onsubmit="doLogin(event)">
+      <div style="margin-bottom:10px">
+        <input id="inp-user" placeholder="Username" autocomplete="username" required />
+      </div>
+      <div style="margin-bottom:14px">
+        <input id="inp-pass" type="password" placeholder="Passcode" autocomplete="current-password" required />
+      </div>
+      <button class="btn primary" style="width:100%;justify-content:center" type="submit">Sign In &amp; Open Library</button>
+    </form>
+  </section>
+
+  <section id="view-app" class="hidden">
+    <header class="glass">
+      <div>
+        <h2 style="margin:0" id="app-title">HRPC Game Drop</h2>
+        <div style="color:var(--muted);font-size:12px" id="app-sub"></div>
+      </div>
+      <div class="row" style="margin-top:0">
+        <span class="pill ok" id="pill-profile">Profile —</span>
+        <a class="btn" href="/api/drop/applet?os=windows">↓ Win Applet (.ps1)</a>
+        <a class="btn" href="/api/drop/applet?os=linux">↓ Linux/Mac (.sh)</a>
+        <button class="btn" onclick="doLogout()">Sign Out</button>
+      </div>
+    </header>
+    <main class="grid" id="drop-grid"></main>
+  </section>
+</div>
+
+<div class="modal-bg" id="mdl-game" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal">
+    <button class="btn" style="float:right" onclick="document.getElementById('mdl-game').classList.remove('open')">✕</button>
+    <div id="mdl-body"></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+let GAMES = [];
+let ME = null;
+let CUR_FILES = [];
+let CUR_GAME_ID = '';
+
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt','"':'&quot;',"'":'&#39;'}[c])); }
+function fmtBytes(n) {
+  if (!n) return '0 B';
+  const u = ['B','KB','MB','GB','TB'];
+  let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(i ? 1 : 0) + ' ' + u[i];
+}
+function toast(msg, err) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.style.borderColor = err ? 'var(--bad)' : 'var(--accent)';
+  el.style.display = 'block'; clearTimeout(el._t);
+  el._t = setTimeout(() => el.style.display = 'none', 4000);
+}
+
+async function init() {
+  const params = new URLSearchParams(location.search);
+  const preUser = params.get('u');
+  if (preUser) document.getElementById('inp-user').value = preUser;
+
+  try {
+    const info = await (await fetch('/api/drop/info')).json();
+    document.getElementById('portal-title').textContent = info.portal_name || 'HRPC Game Drop';
+    document.getElementById('app-title').textContent = info.portal_name || 'HRPC Game Drop';
+    const ps = document.getElementById('portal-status');
+    ps.textContent = info.enabled ? `Online · ${info.host_name || 'Host'}` : 'Portal currently disabled by host';
+    ps.className = 'pill ' + (info.enabled ? 'ok' : 'bad');
+  } catch (e) { toast(e.message, true); }
+
+  try {
+    const meR = await fetch('/api/drop/me');
+    if (meR.ok) {
+      const meJ = await meR.json();
+      ME = meJ.friend;
+      showApp();
+    }
+  } catch (_) {}
+}
+
+async function doLogin(e) {
+  e.preventDefault();
+  const username = document.getElementById('inp-user').value.trim();
+  const passcode = document.getElementById('inp-pass').value;
+  try {
+    const r = await fetch('/api/drop/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, passcode })
+    });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || 'Login failed');
+    ME = j.friend;
+    showApp();
+  } catch (err) { toast(err.message, true); }
+}
+
+async function doLogout() {
+  await fetch('/api/drop/logout', { method: 'POST' });
+  ME = null;
+  document.getElementById('view-app').classList.add('hidden');
+  document.getElementById('view-login').classList.remove('hidden');
+}
+
+async function showApp() {
+  document.getElementById('view-login').classList.add('hidden');
+  document.getElementById('view-app').classList.remove('hidden');
+  document.getElementById('pill-profile').textContent = `Profile: ${ME.profile_id} ✓`;
+  document.getElementById('app-sub').textContent = `Signed in as ${ME.display_name || ME.username} · Isolated save profile ready`;
+  const r = await fetch('/api/drop/games');
+  const j = await r.json();
+  GAMES = j.games || [];
+  renderGrid();
+}
+
+function renderGrid() {
+  const el = document.getElementById('drop-grid');
+  if (!GAMES.length) {
+    el.innerHTML = '<div class="glass" style="grid-column:1/-1;padding:24px;text-align:center;color:var(--muted)">No shared games are assigned to your account yet.</div>';
+    return;
+  }
+  el.innerHTML = GAMES.map(g => `
+    <div class="card" onclick="openGame('${esc(g.id)}')">
+      <div class="cover">${g.has_cover ? `<img loading="lazy" src="/api/drop/artwork?game_id=${encodeURIComponent(g.id)}" />` : `<div style="font-size:28px;color:rgba(255,255,255,.3)">${esc(g.title.slice(0,2).toUpperCase())}</div>`}</div>
+      <div class="card-body">
+        <div style="font-weight:700">${esc(g.title)}</div>
+        <div style="font-size:11px;color:var(--muted)">${esc(g.platform)} · ${g.file_count || 0} files · ${fmtBytes(g.total_bytes || 0)}</div>
+        ${g.parity_code ? `<div class="pill ok mono" style="width:fit-content">${esc(g.parity_code)}</div>` : ''}
+      </div>
+    </div>`).join('');
+}
+
+async function openGame(id) {
+  CUR_GAME_ID = id;
+  const g = GAMES.find(x => x.id === id);
+  if (!g) return;
+  document.getElementById('mdl-body').innerHTML = `
+    <h2 style="margin-top:0">${esc(g.title)} ${g.parity_code ? `<span class="pill ok mono">${esc(g.parity_code)}</span>` : ''}</h2>
+    <p style="color:var(--muted);font-size:13px">${esc(g.description || '')}</p>
+    <div class="row">
+      <a class="btn primary" href="/api/drop/applet?os=windows&game_id=${encodeURIComponent(id)}">↓ Win Applet (.ps1)</a>
+      <a class="btn" href="/api/drop/applet?os=linux&game_id=${encodeURIComponent(id)}">↓ Linux/Mac Applet (.sh)</a>
+      <button class="btn ok" onclick="browserSyncFolder('${esc(id)}')">Sync Folder in Browser</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <a class="btn" href="/api/drop/games/${encodeURIComponent(id)}/save">↓ Download My Save (${esc(ME.profile_id)})</a>
+      ${ME.allow_save_upload ? `<label class="btn" style="cursor:pointer">↑ Upload My Save (.bkp)<input type="file" accept=".bkp" style="display:none" onchange="uploadSave('${esc(id)}', this.files[0])" /></label>` : ''}
+    </div>
+    <div style="margin-top:16px">
+      <h3>Direct File Browser</h3>
+      <input id="flt-files" placeholder="Filter files…" oninput="renderFiles()" style="margin-bottom:8px" />
+      <div id="file-list" style="max-height:340px;overflow-y:auto;border:1px solid var(--border);border-radius:10px">Loading files…</div>
+    </div>`;
+  document.getElementById('mdl-game').classList.add('open');
+
+  try {
+    const r = await fetch(`/api/drop/games/${encodeURIComponent(id)}/files`);
+    const j = await r.json();
+    CUR_FILES = j.manifest?.files || [];
+    renderFiles();
+  } catch (e) {
+    document.getElementById('file-list').textContent = 'Error loading files: ' + e.message;
+  }
+}
+
+function renderFiles() {
+  const q = (document.getElementById('flt-files')?.value || '').trim().toLowerCase();
+  const list = CUR_FILES.filter(f => !q || f.rel_path.toLowerCase().includes(q));
+  const box = document.getElementById('file-list');
+  if (!box) return;
+  if (!list.length) { box.innerHTML = '<div style="padding:12px;color:var(--muted)">No files match.</div>'; return; }
+  box.innerHTML = list.slice(0, 400).map(f => `
+    <div class="file-row">
+      <div class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.rel_path)}</div>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+        <span style="color:var(--muted);font-size:11px">${fmtBytes(f.size_bytes)}</span>
+        <a class="btn" style="padding:4px 9px;font-size:12px" href="/api/drop/games/${encodeURIComponent(CUR_GAME_ID)}/file?path=${encodeURIComponent(f.rel_path)}">↓</a>
+      </div>
+    </div>`).join('');
+}
+
+async function uploadSave(id, file) {
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const r = await fetch(`/api/drop/games/${encodeURIComponent(id)}/save`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: buf
+    });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || 'Upload failed');
+    toast(`Save uploaded to ${j.profile_id} (${j.files} files)`);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function browserSyncFolder(id) {
+  if (!window.showDirectoryPicker) {
+    toast('Browser Folder Sync requires Chromium (Chrome/Edge). Use the tiny applet or direct downloads instead.', true);
+    return;
+  }
+  try {
+    const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    const man = await (await fetch(`/api/drop/games/${encodeURIComponent(id)}/manifest`)).json();
+    toast(`Syncing ${man.file_count} files (${man.parity_code})…`);
+    for (const f of man.files) {
+      const parts = f.rel_path.split('/');
+      let cur = dirHandle;
+      for (let i = 0; i < parts.length - 1; i++) {
+        cur = await cur.getDirectoryHandle(parts[i], { create: true });
+      }
+      const fh = await cur.getFileHandle(parts[parts.length - 1], { create: true });
+      const existing = await fh.getFile();
+      if (existing.size === f.size_bytes) continue;
+      const resp = await fetch(`/api/drop/games/${encodeURIComponent(id)}/file?path=${encodeURIComponent(f.rel_path)}`);
+      const ws = await fh.createWritable();
+      await resp.body.pipeTo(ws);
+    }
+    toast(`Folder sync complete! PARITY MATCH: ${man.parity_code}`);
+  } catch (e) {
+    if (e.name !== 'AbortError') toast(e.message, true);
+  }
+}
+
+init();
+</script>
+</body>
+</html>

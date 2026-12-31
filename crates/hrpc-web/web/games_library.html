@@ -195,6 +195,7 @@
       <span class="pill" id="pill-quorum">Quorum —</span>
       <span class="pill ok" id="pill-ready">0 Ready</span>
       <a class="btn" href="/">← Dashboard</a>
+      <button class="btn primary host-only" onclick="openPortalManager()">🌐 Portals &amp; Friends</button>
       <button class="btn" id="btn-settings" onclick="openSettings()">⚙ Settings</button>
     </div>
   </header>
@@ -238,6 +239,15 @@
   <div class="modal">
     <button class="modal-close" onclick="closeModal('mdl-game')">✕</button>
     <div id="mdl-game-body"></div>
+  </div>
+</div>
+
+<!-- Portal & Friends Manager Modal -->
+<div class="modal-bg" id="mdl-portal" onclick="if(event.target===this)closeModal('mdl-portal')">
+  <div class="modal">
+    <button class="modal-close" onclick="closeModal('mdl-portal')">✕</button>
+    <h2 style="margin-top:0">Public &amp; Private Transfer Portals (HRPC-Drop v1)</h2>
+    <div id="mdl-portal-body"></div>
   </div>
 </div>
 
@@ -418,6 +428,7 @@ function renderGrid() {
           ${hasArt ? `<img loading="lazy" src="${artUrl(g.id)}" onerror="this.remove()" />` : `<div class="monogram">${esc(initials)}</div>`}
           ${isReady ? `<div class="ready-check" title="Verified Ready">✓</div>` : ''}
           <span class="stage-badge">${esc(g.readiness)}</span>
+          ${g.share_policy === 'invite_allowed' ? `<span class="pill ok" style="position:absolute;top:8px;left:8px;padding:2px 7px;font-size:10px">🌐 Public</span>` : ''}
         </div>
         <div class="card-body">
           <div class="card-title">${esc(g.title)}</div>
@@ -467,6 +478,12 @@ async function openGame(id) {
         ${g.executable_path ? `<div class="mono" style="margin-top:6px;color:var(--muted)">Exe: ${esc(g.executable_path)}</div>` : ''}
         <div class="row ${READ_ONLY ? 'hidden' : ''}">
           <button class="btn" onclick="enrichGame('${esc(g.id)}')">Enrich Metadata (LB / IGDB / SGDB)</button>
+          <select onchange="setSharePolicy('${esc(g.id)}', this.value)" title="Public Portal Share Policy">
+            <option value="private_fleet_only" ${(g.share_policy||'private_fleet_only')==='private_fleet_only'?'selected':''}>Private Fleet Only</option>
+            <option value="invite_allowed" ${g.share_policy==='invite_allowed'?'selected':''}>🌐 Public Invite Allowed</option>
+            <option value="hidden" ${g.share_policy==='hidden'?'selected':''}>Hidden</option>
+          </select>
+          ${g.parity_fingerprint ? `<span class="pill ok mono">${esc(g.parity_fingerprint)}</span>` : ''}
         </div>
       </div>
     </div>
@@ -738,6 +755,121 @@ async function saveSettings() {
     closeModal('mdl-settings');
     await refreshAll();
   } catch (e) { toast(e.message, true); }
+}
+
+async function setSharePolicy(id, share_policy) {
+  try {
+    const r = await rpc('library.game_share_set', { game_id: id, share_policy });
+    toast(`Share policy set to ${share_policy}${r.game?.parity_fingerprint ? ' ['+r.game.parity_fingerprint+']' : ''}`);
+    await refreshAll();
+    openGame(id);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function openPortalManager() {
+  try {
+    const r = await rpc('library.portal_status', {});
+    const s = r.settings || {};
+    const friends = r.friends || [];
+    const sharedGames = GAMES.filter(g => g.share_policy === 'invite_allowed');
+    const gameChecks = sharedGames.map(g => `<label class="pill" style="cursor:pointer"><input type="checkbox" class="fr-game" value="${esc(g.id)}" /> ${esc(g.title)}</label>`).join('');
+    const rows = friends.map(f => `
+      <div class="cand">
+        <div>
+          <b>${esc(f.display_name || f.username)}</b> <span class="mono">@${esc(f.username)}</span>
+          <span class="pill ${f.enabled?'ok':'bad'}">${f.enabled?'active':'disabled'}</span>
+          <span class="pill">${esc(f.profile_id)}${f.profile_stub_created?' ✓':''}</span>
+          <span style="color:var(--muted);font-size:11px">DL: ${f.download_count||0} · <a href="${esc(f.invite_path)}" target="_blank" style="color:var(--accent)">${esc(f.invite_path)}</a></span>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn" onclick="toggleFriend('${esc(f.username)}', ${!f.enabled})">${f.enabled?'Disable':'Enable'}</button>
+          <button class="btn" onclick="rotateFriendPass('${esc(f.username)}')">Rotate Key</button>
+          <button class="btn danger" onclick="deleteFriend('${esc(f.username)}')">Delete</button>
+        </div>
+      </div>`).join('');
+
+    document.getElementById('mdl-portal-body').innerHTML = `
+      <div class="section">
+        <h3>Public Portal Settings (<a href="/drop" target="_blank" style="color:var(--accent)">Open /drop ↗</a>)</h3>
+        <div class="row">
+          <label class="pill" style="cursor:pointer"><input type="checkbox" id="pt-en" ${s.enabled?'checked':''} /> Enable Public Portal (/drop)</label>
+          <label class="pill" style="cursor:pointer"><input type="checkbox" id="pt-saves" ${s.allow_friend_save_sync!==false?'checked':''} /> Allow Friend Save Sync</label>
+        </div>
+        <div class="row"><input id="pt-name" style="flex:1" value="${esc(s.portal_name||'HRPC Game Drop')}" placeholder="Portal Display Name" /></div>
+        <div class="row"><input id="pt-url" style="flex:1" value="${esc(s.public_base_url||'')}" placeholder="Public Base URL for applets (e.g. https://drop.yourdomain.com)" /></div>
+        <div class="row"><input id="pt-bind" style="flex:1" value="${esc(s.dedicated_bind||'')}" placeholder="Optional Dedicated Isolated Bind (e.g. 0.0.0.0:7480 — restart slot after changing)" /></div>
+        <div class="row"><button class="btn primary" onclick="savePortalSettings()">Save Portal Settings</button></div>
+      </div>
+      <div class="section">
+        <h3>Create Friend Account (Auto-creates friend-&lt;username&gt; profile stub on first login)</h3>
+        <div class="row">
+          <input id="fr-user" style="flex:1" placeholder="Username (e.g. alex)" />
+          <input id="fr-name" style="flex:1" placeholder="Display Name" />
+          <input id="fr-pass" style="flex:1" placeholder="Passcode (blank = auto-generate)" />
+        </div>
+        <div class="row"><label class="pill" style="cursor:pointer"><input type="checkbox" id="fr-up" checked /> Allow Save Upload</label></div>
+        <div class="row">${gameChecks || '<span style="color:var(--muted);font-size:12px">Mark games as "Public Invite Allowed" to restrict per-friend (blank allowlist = all public games).</span>'}</div>
+        <div class="row"><button class="btn ok" onclick="createFriend()">Create Friend &amp; Issue Invite</button></div>
+        <div id="fr-issued" style="margin-top:10px"></div>
+      </div>
+      <div class="section">
+        <h3>Friends (${friends.length}) · Public Shared Games (${r.shared_game_count||0})</h3>
+        ${rows || '<div style="color:var(--muted);font-size:12px">No friend accounts yet.</div>'}
+      </div>`;
+    document.getElementById('mdl-portal').classList.add('open');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function savePortalSettings() {
+  try {
+    await rpc('library.portal_config_set', {
+      enabled: document.getElementById('pt-en').checked,
+      allow_friend_save_sync: document.getElementById('pt-saves').checked,
+      portal_name: document.getElementById('pt-name').value.trim(),
+      public_base_url: document.getElementById('pt-url').value.trim(),
+      dedicated_bind: document.getElementById('pt-bind').value.trim(),
+    });
+    toast('Portal settings saved');
+    openPortalManager();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function createFriend() {
+  const allowed = [...document.querySelectorAll('.fr-game:checked')].map(el => el.value);
+  try {
+    const r = await rpc('library.friend_create', {
+      username: document.getElementById('fr-user').value.trim(),
+      display_name: document.getElementById('fr-name').value.trim(),
+      passcode: document.getElementById('fr-pass').value.trim(),
+      allow_save_upload: document.getElementById('fr-up').checked,
+      allowed_game_ids: allowed,
+    });
+    toast(`Friend '${r.friend.username}' created`);
+    const box = document.getElementById('fr-issued');
+    if (box) {
+      box.innerHTML = `<div class="pill ok mono">USER: ${esc(r.friend.username)} · PASSCODE: ${esc(r.passcode)} · URL: ${esc(location.origin + r.invite_path)}</div>`;
+    } else {
+      openPortalManager();
+    }
+  } catch (e) { toast(e.message, true); }
+}
+
+async function toggleFriend(username, enabled) {
+  try { await rpc('library.friend_update', { username, enabled }); openPortalManager(); }
+  catch (e) { toast(e.message, true); }
+}
+
+async function rotateFriendPass(username) {
+  try {
+    const r = await rpc('library.friend_update', { username, rotate_passcode: true });
+    prompt(`New one-time passcode for ${username} (copy now):`, r.new_passcode);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteFriend(username) {
+  if (!confirm(`Delete friend account '${username}'? Their saved profile files remain untouched.`)) return;
+  try { await rpc('library.friend_delete', { username }); openPortalManager(); }
+  catch (e) { toast(e.message, true); }
 }
 
 (async () => {

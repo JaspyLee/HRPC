@@ -45,6 +45,7 @@ hrpc-mod-lmrunner = { workspace = true, optional = true }
 hrpc-mod-library = { workspace = true, optional = true }
 hrpc-mod-rpi-ext = { workspace = true, optional = true }
 tokio.workspace = true
+futures-util.workspace = true
 axum.workspace = true
 reqwest.workspace = true
 clap.workspace = true

@@ -4,6 +4,7 @@ pub mod bundle;
 pub mod catalog;
 pub mod config;
 pub mod metadata;
+pub mod portal;
 pub mod primer;
 pub mod profiles;
 pub mod redirect;
@@ -129,6 +130,8 @@ pub struct LibraryModule {
     cfg: RwLock<LibraryConfig>,
     persist_runtime: bool,
     catalog: RwLock<CatalogData>,
+    portal: RwLock<portal::PortalData>,
+    drop_sessions: FastMutex<BTreeMap<String, portal::FriendSession>>,
     priming_sessions: FastMutex<BTreeMap<String, PrimingSession>>,
     spool: Option<SaveRelaySpool>,
     peers: Option<PeerTable>,
@@ -188,6 +191,11 @@ impl LibraryModule {
         } else {
             CatalogData::default()
         };
+        let port = if persist_runtime {
+            portal::PortalData::load(&lc.vault_path())
+        } else {
+            portal::PortalData::default()
+        };
 
         Arc::new(Self {
             running: AtomicBool::new(false),
@@ -195,6 +203,8 @@ impl LibraryModule {
             cfg: RwLock::new(lc),
             persist_runtime,
             catalog: RwLock::new(cat),
+            portal: RwLock::new(port),
+            drop_sessions: FastMutex::new(BTreeMap::new()),
             priming_sessions: FastMutex::new(BTreeMap::new()),
             spool,
             peers,
@@ -1220,6 +1230,298 @@ impl LibraryModule {
             "nodes": nodes,
         })
     }
+
+    fn save_portal_if_persistent(&self) -> Result<(), String> {
+        if !self.persist_runtime {
+            return Ok(());
+        }
+        let vault = self.cfg.read().vault_path();
+        self.portal.read().save(&vault)
+    }
+
+    pub fn portal_dedicated_bind(&self) -> Option<String> {
+        let p = self.portal.read();
+        if !p.settings.enabled {
+            return None;
+        }
+        let b = p.settings.dedicated_bind.trim();
+        if b.is_empty() {
+            None
+        } else {
+            Some(b.to_string())
+        }
+    }
+
+    pub fn portal_public_info(&self) -> Value {
+        let p = self.portal.read();
+        json!({
+            "ok": true,
+            "enabled": p.settings.enabled,
+            "portal_name": p.settings.portal_name,
+            "allow_friend_save_sync": p.settings.allow_friend_save_sync,
+            "host_name": self.hostname,
+        })
+    }
+
+    pub fn portal_login(&self, username: &str, passcode: &str) -> Result<(String, Value), String> {
+        let vault = self.cfg.read().vault_path();
+        let cat = self.catalog.read();
+        let (sess, friend_json) = {
+            let mut p = self.portal.write();
+            let mut sessions = self.drop_sessions.lock();
+            portal::authenticate_and_ensure_stub(
+                &mut p,
+                &vault,
+                &cat,
+                username,
+                passcode,
+                &mut sessions,
+            )?
+        };
+        drop(cat);
+        let _ = self.save_portal_if_persistent();
+        Ok((
+            sess.token.clone(),
+            json!({
+                "ok": true,
+                "token": sess.token,
+                "expires_at_epoch_s": sess.expires_at_epoch_s,
+                "friend": friend_json,
+            }),
+        ))
+    }
+
+    pub fn portal_logout(&self, token: &str) {
+        self.drop_sessions.lock().remove(token.trim());
+    }
+
+    pub fn portal_me(&self, token: &str) -> Result<Value, String> {
+        let p = self.portal.read();
+        let sessions = self.drop_sessions.lock();
+        let acct = portal::validate_session(&p, &sessions, token)?;
+        Ok(json!({
+            "ok": true,
+            "portal_name": p.settings.portal_name,
+            "allow_friend_save_sync": p.settings.allow_friend_save_sync,
+            "friend": acct.to_redacted_json(),
+        }))
+    }
+
+    pub fn portal_list_games(&self, token: &str) -> Result<Value, String> {
+        let p = self.portal.read();
+        let sessions = self.drop_sessions.lock();
+        let acct = portal::validate_session(&p, &sessions, token)?;
+        let cat = self.catalog.read();
+        let mut games = Vec::new();
+        for g in cat.games.values() {
+            if !acct.can_access_game(g) {
+                continue;
+            }
+            let (file_count, total_bytes, parity) = if let Some(ref dir) = g.install_dir {
+                match portal::list_game_files(&g.id, &g.title, Path::new(dir), false) {
+                    Ok(m) => (m.file_count, m.total_bytes, g.parity_fingerprint.clone().unwrap_or(m.parity_code)),
+                    Err(_) => (0, 0, g.parity_fingerprint.clone().unwrap_or_default()),
+                }
+            } else {
+                (0, 0, g.parity_fingerprint.clone().unwrap_or_default())
+            };
+            games.push(json!({
+                "id": g.id,
+                "title": g.title,
+                "platform": g.platform,
+                "runtime_kind": g.runtime_kind,
+                "developer": g.metadata.developer,
+                "genre": g.metadata.genre,
+                "description": g.metadata.description,
+                "has_cover": g.metadata.cover_local_path.is_some(),
+                "file_count": file_count,
+                "total_bytes": total_bytes,
+                "parity_code": parity,
+                "readiness": g.readiness,
+                "has_save_slot": p.settings.allow_friend_save_sync && g.save_spec.is_some(),
+            }));
+        }
+        Ok(json!({ "ok": true, "games": games }))
+    }
+
+    fn require_friend_game(&self, token: &str, game_id: &str) -> Result<(String, String, GameEntry), String> {
+        let p = self.portal.read();
+        let sessions = self.drop_sessions.lock();
+        let acct = portal::validate_session(&p, &sessions, token)?;
+        let cat = self.catalog.read();
+        let g = cat
+            .games
+            .get(game_id)
+            .ok_or_else(|| format!("game '{game_id}' not found"))?;
+        if !acct.can_access_game(g) {
+            return Err("forbidden: game is not shared with your account".into());
+        }
+        Ok((acct.username.clone(), acct.profile_id.clone(), g.clone()))
+    }
+
+    pub fn portal_game_files(&self, token: &str, game_id: &str) -> Result<Value, String> {
+        let (_, _, g) = self.require_friend_game(token, game_id)?;
+        let dir = g
+            .install_dir
+            .as_deref()
+            .ok_or_else(|| "game has no install directory on host".to_string())?;
+        let man = portal::list_game_files(&g.id, &g.title, Path::new(dir), false)?;
+        Ok(json!({ "ok": true, "manifest": man }))
+    }
+
+    pub fn portal_game_manifest(&self, token: &str, game_id: &str) -> Result<Value, String> {
+        let (_, _, g) = self.require_friend_game(token, game_id)?;
+        let dir = g
+            .install_dir
+            .as_deref()
+            .ok_or_else(|| "game has no install directory on host".to_string())?;
+        let man = portal::list_game_files(&g.id, &g.title, Path::new(dir), false)?;
+        Ok(serde_json::to_value(man).unwrap_or_else(|_| json!({ "ok": false })))
+    }
+
+    pub fn portal_resolve_file(
+        &self,
+        token: &str,
+        game_id: &str,
+        rel_path: &str,
+    ) -> Result<(PathBuf, String), String> {
+        let (username, _, g) = self.require_friend_game(token, game_id)?;
+        let dir = g
+            .install_dir
+            .as_deref()
+            .ok_or_else(|| "game has no install directory on host".to_string())?;
+        let resolved = portal::resolve_game_file(Path::new(dir), rel_path)?;
+        if let Some(acct) = self.portal.write().friends.get_mut(&username) {
+            acct.download_count = acct.download_count.saturating_add(1);
+        }
+        let _ = self.save_portal_if_persistent();
+        Ok(resolved)
+    }
+
+    pub fn portal_resolve_artwork(
+        &self,
+        token: &str,
+        game_id: &str,
+        kind: &str,
+    ) -> Result<PathBuf, String> {
+        let (_, _, _) = self.require_friend_game(token, game_id)?;
+        self.resolve_artwork_file(game_id, kind)
+    }
+
+    pub fn portal_get_friend_save(
+        &self,
+        token: &str,
+        game_id: &str,
+    ) -> Result<(PathBuf, String), String> {
+        let (username, profile_id, _) = self.require_friend_game(token, game_id)?;
+        if !self.portal.read().settings.allow_friend_save_sync {
+            return Err("friend save sync is disabled by host".into());
+        }
+        let vault = self.cfg.read().vault_path();
+        if let Some(man) = profiles::read_manifest(&vault, &profile_id, game_id) {
+            let p = PathBuf::from(&man.bundle_path);
+            if p.is_file() {
+                return Ok((p, format!("{game_id}-{username}.bkp")));
+            }
+        }
+        let save_dir = profiles::vault_save_dir(&vault, &profile_id, game_id);
+        if save_dir.is_dir()
+            && bundle::hash_directory(&save_dir, &bundle::default_shader_excludes())
+                .is_ok_and(|s| s.file_count > 0)
+        {
+            let tmp_bkp = profiles::vault_generations_dir(&vault, &profile_id, game_id)
+                .join(format!("export_{}.bkp", chrono::Utc::now().timestamp()));
+            let _ = bundle::pack_directory(
+                &save_dir,
+                game_id,
+                &profile_id,
+                &bundle::default_shader_excludes(),
+                &tmp_bkp,
+            )?;
+            return Ok((tmp_bkp, format!("{game_id}-{username}.bkp")));
+        }
+        let base_bkp = profiles::vault_baseline_dir(&vault, game_id).join("baseline.bkp");
+        if base_bkp.is_file() {
+            return Ok((base_bkp, format!("{game_id}-{username}-baseline.bkp")));
+        }
+        Err("no save bundle available yet for your profile".into())
+    }
+
+    pub fn portal_put_friend_save(
+        &self,
+        token: &str,
+        game_id: &str,
+        bytes: &[u8],
+    ) -> Result<Value, String> {
+        let (username, profile_id, _) = self.require_friend_game(token, game_id)?;
+        let (portal_ok, user_ok) = {
+            let p = self.portal.read();
+            let u = p
+                .friends
+                .get(&username)
+                .is_some_and(|a| a.allow_save_upload);
+            (p.settings.allow_friend_save_sync, u)
+        };
+        if !portal_ok || !user_ok {
+            return Err("save upload is disabled for your account".into());
+        }
+        if bytes.is_empty() {
+            return Err("empty save bundle rejected".into());
+        }
+        if bytes.len() > 128 * 1024 * 1024 {
+            return Err("save bundle exceeds 128 MiB limit".into());
+        }
+        let vault = self.cfg.read().vault_path();
+        let gen_dir = profiles::vault_generations_dir(&vault, &profile_id, game_id);
+        fs::create_dir_all(&gen_dir).map_err(|e| format!("mkdir {}: {e}", gen_dir.display()))?;
+        let rx_path = gen_dir.join(format!("friend_up_{}.bkp", chrono::Utc::now().timestamp()));
+        fs::write(&rx_path, bytes).map_err(|e| format!("write upload: {e}"))?;
+        let header = bundle::verify_bundle(&rx_path, None)?;
+        let dest = profiles::vault_save_dir(&vault, &profile_id, game_id);
+        if dest.is_dir() {
+            let _ = profiles::snapshot_save(&vault, &profile_id, game_id, &dest, &[], &username, false);
+        }
+        bundle::unpack_bundle(&rx_path, &dest)?;
+        Ok(json!({
+            "ok": true,
+            "profile_id": profile_id,
+            "game_id": game_id,
+            "files": header.files.len(),
+            "total_uncompressed_bytes": header.total_uncompressed_bytes,
+        }))
+    }
+
+    pub fn portal_render_applet(
+        &self,
+        token: &str,
+        os: &str,
+        fallback_base_url: &str,
+        game_id: Option<&str>,
+    ) -> Result<(String, String), String> {
+        let p = self.portal.read();
+        let sessions = self.drop_sessions.lock();
+        let acct = portal::validate_session(&p, &sessions, token)?;
+        let base_url = if !p.settings.public_base_url.trim().is_empty() {
+            p.settings.public_base_url.trim()
+        } else {
+            fallback_base_url.trim()
+        };
+        let is_unix = matches!(
+            os.trim().to_ascii_lowercase().as_str(),
+            "linux" | "macos" | "darwin" | "unix" | "sh"
+        );
+        if is_unix {
+            Ok((
+                "hrpc-drop-manager.sh".into(),
+                portal::render_unix_applet_sh(base_url, &acct.username, game_id),
+            ))
+        } else {
+            Ok((
+                "hrpc-drop-manager.ps1".into(),
+                portal::render_windows_applet_ps1(base_url, &acct.username, game_id),
+            ))
+        }
+    }
 }
 
 use std::path::Path;
@@ -1592,9 +1894,208 @@ impl HrpcModule for LibraryModule {
                     .map_err(|e| format!("invalid library.quorum_attest params: {e}"))?;
                 self.require_spool()?.quorum_attest(req)
             }
+            "library.portal_status" => {
+                self.require_host()?;
+                let shared = self
+                    .catalog
+                    .read()
+                    .games
+                    .values()
+                    .filter(|g| g.share_policy == catalog::SharePolicy::InviteAllowed)
+                    .count();
+                Ok(self.portal.read().to_admin_json(shared))
+            }
+            "library.portal_config_set" => {
+                self.require_host()?;
+                {
+                    let mut p = self.portal.write();
+                    if let Some(b) = params.get("enabled").and_then(|v| v.as_bool()) {
+                        p.settings.enabled = b;
+                    }
+                    if let Some(s) = params.get("portal_name").and_then(|v| v.as_str()) {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            p.settings.portal_name = t.to_string();
+                        }
+                    }
+                    if let Some(s) = params.get("public_base_url").and_then(|v| v.as_str()) {
+                        p.settings.public_base_url = s.trim().trim_end_matches('/').to_string();
+                    }
+                    if let Some(s) = params.get("dedicated_bind").and_then(|v| v.as_str()) {
+                        p.settings.dedicated_bind = s.trim().to_string();
+                    }
+                    if let Some(b) = params.get("allow_friend_save_sync").and_then(|v| v.as_bool()) {
+                        p.settings.allow_friend_save_sync = b;
+                    }
+                    if let Some(h) = params.get("session_ttl_hours").and_then(|v| v.as_u64()) {
+                        p.settings.session_ttl_hours = h.clamp(1, 720);
+                    }
+                }
+                self.save_portal_if_persistent()?;
+                let shared = self
+                    .catalog
+                    .read()
+                    .games
+                    .values()
+                    .filter(|g| g.share_policy == catalog::SharePolicy::InviteAllowed)
+                    .count();
+                Ok(self.portal.read().to_admin_json(shared))
+            }
+            "library.friends_list" => {
+                self.require_host()?;
+                let friends: Vec<Value> = self
+                    .portal
+                    .read()
+                    .friends
+                    .values()
+                    .map(|f| f.to_redacted_json())
+                    .collect();
+                Ok(json!({ "ok": true, "friends": friends }))
+            }
+            "library.friend_create" => {
+                self.require_host()?;
+                let username = params
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing username".to_string())?;
+                let display_name = params.get("display_name").and_then(|v| v.as_str());
+                let passcode = params.get("passcode").and_then(|v| v.as_str());
+                let allow_save_upload = params
+                    .get("allow_save_upload")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let ttl_days = params.get("ttl_days").and_then(|v| v.as_u64());
+                let allowed_game_ids: Vec<String> = params
+                    .get("allowed_game_ids")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let (acct, plain_pass) = {
+                    let mut p = self.portal.write();
+                    portal::create_friend(
+                        &mut p,
+                        username,
+                        display_name,
+                        passcode,
+                        allowed_game_ids,
+                        allow_save_upload,
+                        ttl_days,
+                    )?
+                };
+                self.save_portal_if_persistent()?;
+                Ok(json!({
+                    "ok": true,
+                    "friend": acct,
+                    "passcode": plain_pass,
+                    "invite_path": acct["invite_path"],
+                }))
+            }
+            "library.friend_update" => {
+                self.require_host()?;
+                let username = params
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing username".to_string())?
+                    .trim()
+                    .to_ascii_lowercase();
+                let mut rotated_pass: Option<String> = None;
+                let updated = {
+                    let mut p = self.portal.write();
+                    let acct = p
+                        .friends
+                        .get_mut(&username)
+                        .ok_or_else(|| format!("friend '{username}' not found"))?;
+                    if let Some(d) = params.get("display_name").and_then(|v| v.as_str()) {
+                        acct.display_name = d.trim().to_string();
+                    }
+                    if let Some(en) = params.get("enabled").and_then(|v| v.as_bool()) {
+                        acct.enabled = en;
+                    }
+                    if let Some(up) = params.get("allow_save_upload").and_then(|v| v.as_bool()) {
+                        acct.allow_save_upload = up;
+                    }
+                    if let Some(arr) = params.get("allowed_game_ids").and_then(|v| v.as_array()) {
+                        acct.allowed_game_ids = arr
+                            .iter()
+                            .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                            .collect();
+                    }
+                    if params.get("rotate_passcode").and_then(|v| v.as_bool()) == Some(true) {
+                        let np = portal::generate_passcode();
+                        let salt = portal::random_hex(16);
+                        acct.passcode_hash = portal::hash_passcode(&salt, &np);
+                        acct.passcode_salt = salt;
+                        rotated_pass = Some(np);
+                    }
+                    acct.to_redacted_json()
+                };
+                if params.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+                    self.drop_sessions.lock().retain(|_, s| s.username != username);
+                }
+                self.save_portal_if_persistent()?;
+                Ok(json!({
+                    "ok": true,
+                    "friend": updated,
+                    "new_passcode": rotated_pass,
+                }))
+            }
+            "library.friend_delete" => {
+                self.require_host()?;
+                let username = params
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing username".to_string())?
+                    .trim()
+                    .to_ascii_lowercase();
+                let removed = self.portal.write().friends.remove(&username).is_some();
+                if !removed {
+                    return Err(format!("friend '{username}' not found"));
+                }
+                self.drop_sessions.lock().retain(|_, s| s.username != username);
+                self.save_portal_if_persistent()?;
+                Ok(json!({ "ok": true, "deleted": username }))
+            }
+            "library.game_share_set" => {
+                self.require_host()?;
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let raw_pol = params
+                    .get("share_policy")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing share_policy".to_string())?;
+                let pol = match raw_pol.trim().to_ascii_lowercase().as_str() {
+                    "invite_allowed" | "public" => catalog::SharePolicy::InviteAllowed,
+                    "hidden" => catalog::SharePolicy::Hidden,
+                    _ => catalog::SharePolicy::PrivateFleetOnly,
+                };
+                let updated = {
+                    let mut cat = self.catalog.write();
+                    let g = cat
+                        .games
+                        .get_mut(game_id)
+                        .ok_or_else(|| format!("game '{game_id}' not found"))?;
+                    g.share_policy = pol;
+                    if pol == catalog::SharePolicy::InviteAllowed
+                        && let Some(ref dir) = g.install_dir
+                        && let Ok(man) = portal::list_game_files(&g.id, &g.title, Path::new(dir), false)
+                    {
+                        g.parity_fingerprint = Some(man.parity_code);
+                    }
+                    g.updated_at_utc = chrono::Utc::now().to_rfc3339();
+                    g.clone()
+                };
+                self.save_catalog_if_persistent()?;
+                Ok(json!({ "ok": true, "game": updated }))
+            }
             "library.create_invite" | "library.host_catalog" | "library.expose_catalog" => {
                 self.require_host()?;
-                Err("host invite/drop endpoint reserved for Phase 4".into())
+                Err("use library.friend_create / library.portal_config_set for HRPC-Drop v1".into())
             }
             _ => Err(format!("unknown method '{method}'")),
         }
@@ -2149,5 +2650,165 @@ sync_savestates = false
         assert_eq!(ok["ok"], true);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn make_host_module(vault: &Path) -> Arc<LibraryModule> {
+        let cfg = LibraryConfig {
+            role: NodeLibraryRole::CatalogHost,
+            library_host: true,
+            member_storage_policy: MemberStoragePolicy::FullMirror,
+            eligible_architectures: vec!["x86_64".into()],
+            allow_disparate_arch_transfer: true,
+            save_vault_dir: vault.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let m = LibraryModule::build(cfg, false, None, "host-id".into(), "host-pc".into(), None);
+        m.start(SlotRole::Active).unwrap();
+        m
+    }
+
+    #[test]
+    fn portal_fail_closed_when_disabled_and_login_creates_friend_profile_stub() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_portal_auth_{nanos}"));
+        let m = make_host_module(&root);
+
+        let created = m
+            .handle_rpc(
+                "library.friend_create",
+                json!({ "username": "alex", "display_name": "Alex" }),
+            )
+            .unwrap();
+        let pass = created["passcode"].as_str().unwrap().to_string();
+        assert_eq!(created["friend"]["profile_id"], "friend-alex");
+
+        // Portal defaults to disabled (fail-closed)
+        assert!(m.portal_login("alex", &pass).is_err());
+
+        m.handle_rpc("library.portal_config_set", json!({ "enabled": true }))
+            .unwrap();
+        let (tok, res) = m.portal_login("alex", &pass).unwrap();
+        assert_eq!(res["friend"]["profile_stub_created"], true);
+        assert!(root.join("profiles/friend-alex").is_dir());
+        assert!(profiles::load_profiles(&root).iter().any(|p| p.id == "friend-alex"));
+        assert!(m.portal_me(&tok).is_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portal_enforces_share_policy_and_friend_game_allowlist() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_portal_acl_{nanos}"));
+        let m = make_host_module(&root);
+        {
+            let mut cat = m.catalog.write();
+            cat.games.insert(
+                "priv-1".into(),
+                GameEntry { id: "priv-1".into(), title: "Private Game".into(), share_policy: catalog::SharePolicy::PrivateFleetOnly, ..Default::default() },
+            );
+            cat.games.insert(
+                "pub-1".into(),
+                GameEntry { id: "pub-1".into(), title: "Shared A".into(), share_policy: catalog::SharePolicy::InviteAllowed, ..Default::default() },
+            );
+            cat.games.insert(
+                "pub-2".into(),
+                GameEntry { id: "pub-2".into(), title: "Shared B".into(), share_policy: catalog::SharePolicy::InviteAllowed, ..Default::default() },
+            );
+        }
+        m.handle_rpc("library.portal_config_set", json!({ "enabled": true }))
+            .unwrap();
+        let created = m
+            .handle_rpc(
+                "library.friend_create",
+                json!({ "username": "sam", "allowed_game_ids": ["pub-1"] }),
+            )
+            .unwrap();
+        let pass = created["passcode"].as_str().unwrap();
+        let (tok, _) = m.portal_login("sam", pass).unwrap();
+        let games = m.portal_list_games(&tok).unwrap();
+        let arr = games["games"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["id"], "pub-1");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portal_blocks_path_traversal_and_computes_mp_parity_manifest() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_portal_files_{nanos}"));
+        let game_dir = root.join("game");
+        fs::create_dir_all(game_dir.join("data")).unwrap();
+        fs::create_dir_all(game_dir.join("saves")).unwrap();
+        fs::write(game_dir.join("data/pack.bin"), b"abcdef").unwrap();
+        fs::write(game_dir.join("saves/secret.sav"), b"do-not-share").unwrap();
+
+        let man = portal::list_game_files("g1", "Test Game", &game_dir, true).unwrap();
+        assert_eq!(man.file_count, 1);
+        assert!(man.parity_code.starts_with("MP-"));
+        assert!(portal::resolve_game_file(&game_dir, "../secret.txt").is_err());
+        assert!(portal::resolve_game_file(&game_dir, "data/pack.bin").is_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portal_friend_save_isolation_never_touches_owner_profile() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_portal_save_{nanos}"));
+        let m = make_host_module(&root);
+        let owner_dir = profiles::vault_save_dir(&root, "owner", "g1");
+        fs::create_dir_all(&owner_dir).unwrap();
+        fs::write(owner_dir.join("slot.sav"), b"owner-veteran").unwrap();
+        m.catalog.write().games.insert(
+            "g1".into(),
+            GameEntry { id: "g1".into(), title: "Game 1".into(), share_policy: catalog::SharePolicy::InviteAllowed, ..Default::default() },
+        );
+        m.handle_rpc("library.portal_config_set", json!({ "enabled": true }))
+            .unwrap();
+        let created = m
+            .handle_rpc("library.friend_create", json!({ "username": "kai" }))
+            .unwrap();
+        let (tok, _) = m.portal_login("kai", created["passcode"].as_str().unwrap()).unwrap();
+
+        let src = root.join("kai_src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("slot.sav"), b"kai-fresh").unwrap();
+        let bkp = root.join("kai.bkp");
+        bundle::pack_directory(&src, "g1", "friend-kai", &[], &bkp).unwrap();
+        m.portal_put_friend_save(&tok, "g1", &fs::read(&bkp).unwrap())
+            .unwrap();
+
+        assert_eq!(fs::read(owner_dir.join("slot.sav")).unwrap(), b"owner-veteran");
+        assert_eq!(
+            fs::read(profiles::vault_save_dir(&root, "friend-kai", "g1").join("slot.sav")).unwrap(),
+            b"kai-fresh"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portal_applet_generator_embeds_url_and_username_safely() {
+        let ps1 = portal::render_windows_applet_ps1("https://drop.example.com", "alex", Some("g1"));
+        assert!(ps1.contains("https://drop.example.com"));
+        assert!(ps1.contains("alex"));
+        assert!(ps1.contains("/api/drop/login"));
+        let sh = portal::render_unix_applet_sh("https://drop.example.com", "alex", Some("g1"));
+        assert!(sh.contains("https://drop.example.com"));
+        assert!(sh.contains("curl -fsSL -C -"));
     }
 }

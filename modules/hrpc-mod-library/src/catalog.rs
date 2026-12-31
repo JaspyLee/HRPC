@@ -107,6 +107,15 @@ pub struct GameMetadata {
     pub updated_at_utc: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SharePolicy {
+    #[default]
+    PrivateFleetOnly,
+    InviteAllowed,
+    Hidden,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameEntry {
@@ -122,6 +131,8 @@ pub struct GameEntry {
     pub installed_on_host: bool,
     pub steam_cloud_detected: bool,
     pub save_sync_policy: String, // "hrpc_sync" | "steam_cloud" | "manual_select" | "excluded"
+    pub share_policy: SharePolicy,
+    pub parity_fingerprint: Option<String>,
     pub save_spec: Option<SavePathSpec>,
     pub emulator_hint: Option<EmulatorHint>,
     pub readiness: ReadinessStage,
@@ -151,6 +162,8 @@ impl Default for GameEntry {
             installed_on_host: false,
             steam_cloud_detected: false,
             save_sync_policy: "hrpc_sync".into(),
+            share_policy: SharePolicy::PrivateFleetOnly,
+            parity_fingerprint: None,
             save_spec: None,
             emulator_hint: None,
             readiness: ReadinessStage::Discovered,
@@ -369,11 +382,15 @@ fn resolve_launchbox_path(launchbox_root: &Path, raw_path: &str) -> Option<PathB
     if p.is_empty() || p.contains("://") {
         return None;
     }
-    let path = Path::new(p);
+    #[cfg(not(target_os = "windows"))]
+    let norm = p.replace('\\', "/");
+    #[cfg(target_os = "windows")]
+    let norm = p.to_string();
+    let path = Path::new(&norm);
     if path.is_absolute() {
         Some(path.to_path_buf())
     } else {
-        Some(bundle_clean_join(launchbox_root, p))
+        Some(bundle_clean_join(launchbox_root, &norm))
     }
 }
 
@@ -599,6 +616,8 @@ fn build_entry_from_fields(
         installed_on_host: path_exists,
         steam_cloud_detected: has_cloud || steam_app_id.is_some(),
         save_sync_policy,
+        share_policy: SharePolicy::PrivateFleetOnly,
+        parity_fingerprint: None,
         save_spec: None,
         emulator_hint,
         readiness: ReadinessStage::Discovered,

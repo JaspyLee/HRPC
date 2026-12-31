@@ -3,6 +3,7 @@
 //! Ultra-light headless HRPC background service daemon (`slot-a` or `slot-b`).
 
 mod client_modules;
+mod drop_portal;
 mod mesh_lite;
 mod setup;
 
@@ -1184,12 +1185,24 @@ async fn main() {
         .route("/hrpc/v1/ai/preview", get(get_ai_preview))
         .route("/hrpc/v1/ai/image", get(get_ai_image))
         .route("/hrpc/v1/library/artwork", get(get_library_artwork));
+    let app = drop_portal::attach_drop_routes(app);
     let app = app
         .route("/internal/health", get(internal_health))
         .route("/internal/assume_active", post(internal_assume_active))
         .route("/internal/yield_exclusive", post(internal_yield_exclusive))
         .route("/internal/shutdown", post(internal_shutdown))
-        .with_state(state);
+        .with_state(Arc::clone(&state));
+
+    #[cfg(feature = "library")]
+    if let Some(pub_bind) = state.library_mod.portal_dedicated_bind() {
+        let pub_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            if let Ok(pub_listener) = tokio::net::TcpListener::bind(&pub_bind).await {
+                let pub_app = drop_portal::dedicated_public_router(pub_state);
+                let _ = axum::serve(pub_listener, pub_app).await;
+            }
+        });
+    }
 
     let bind = format!("127.0.0.1:{}", args.port);
     let listener = tokio::net::TcpListener::bind(&bind)

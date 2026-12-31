@@ -1,0 +1,502 @@
+//! Isolated Public Network Data Transfer Portal (`HRPC-Drop v1`) HTTP handlers.
+//!
+//! Serves `/drop` and `/api/drop/*` (and optional dedicated listener binding with ZERO private
+//! HRPC routes mounted). Compiles cleanly with or without `feature = "library"` / `feature = "web"`.
+
+use crate::DaemonState;
+#[cfg(feature = "library")]
+use axum::body::Body;
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+#[cfg(feature = "web")]
+use axum::response::Html;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+
+#[cfg(feature = "library")]
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+const SESSION_COOKIE: &str = "hrpc_drop_session";
+
+#[allow(dead_code)]
+fn extract_token(headers: &HeaderMap) -> String {
+    if let Some(tok) = headers
+        .get("x-hrpc-drop-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return tok.to_string();
+    }
+    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for part in cookie_hdr.split(';') {
+            let trimmed = part.trim();
+            if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE}=")) {
+                return val.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+#[allow(dead_code)]
+fn infer_base_url(headers: &HeaderMap) -> String {
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("127.0.0.1:7472");
+    format!("{proto}://{host}")
+}
+
+#[allow(dead_code)]
+fn err_resp(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(json!({ "ok": false, "error": msg.into() }))).into_response()
+}
+
+async fn serve_drop_html() -> Response {
+    #[cfg(feature = "web")]
+    {
+        return Html(hrpc_web::DROP_PORTAL_HTML).into_response();
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        err_resp(StatusCode::NOT_FOUND, "web UI not compiled in this build")
+    }
+}
+
+async fn get_info(State(st): State<Arc<DaemonState>>) -> Response {
+    #[cfg(feature = "library")]
+    {
+        return Json(st.library_mod.portal_public_info()).into_response();
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = st;
+        Json(json!({ "ok": true, "enabled": false, "portal_name": "HRPC Game Drop" })).into_response()
+    }
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct LoginReq {
+    username: String,
+    passcode: String,
+}
+
+async fn post_login(
+    State(st): State<Arc<DaemonState>>,
+    Json(req): Json<LoginReq>,
+) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let res = st.library_mod.portal_login(&req.username, &req.passcode);
+        return match res {
+            Ok((token, payload)) => {
+                let mut resp = Json(payload).into_response();
+                let cookie_val = format!(
+                    "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=259200"
+                );
+                if let Ok(hv) = HeaderValue::from_str(&cookie_val) {
+                    resp.headers_mut().append(header::SET_COOKIE, hv);
+                }
+                resp
+            }
+            Err(e) => {
+                let code = if e.contains("disabled") {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::UNAUTHORIZED
+                };
+                err_resp(code, e)
+            }
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, req);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+async fn post_logout(State(st): State<Arc<DaemonState>>, headers: HeaderMap) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers);
+        if !tok.is_empty() {
+            st.library_mod.portal_logout(&tok);
+        }
+    }
+    let _ = (st, headers);
+    let mut resp = Json(json!({ "ok": true })).into_response();
+    if let Ok(hv) = HeaderValue::from_str(&format!(
+        "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+    )) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    resp
+}
+
+async fn get_me(State(st): State<Arc<DaemonState>>, headers: HeaderMap) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers);
+        return match st.library_mod.portal_me(&tok) {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => err_resp(StatusCode::UNAUTHORIZED, e),
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+async fn get_games(State(st): State<Arc<DaemonState>>, headers: HeaderMap) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers);
+        return match st.library_mod.portal_list_games(&tok) {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => err_resp(StatusCode::UNAUTHORIZED, e),
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct ArtQuery {
+    game_id: String,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+async fn get_artwork(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    Query(q): Query<ArtQuery>,
+) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers);
+        let kind = q.kind.unwrap_or_else(|| "cover".into());
+        let Ok(file_path) = st.library_mod.portal_resolve_artwork(&tok, &q.game_id, &kind) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(bytes) = tokio::fs::read(&file_path).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let ext = file_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let mime = match ext.as_str() {
+            "webp" => "image/webp",
+            "png" => "image/png",
+            _ => "image/jpeg",
+        };
+        (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, max-age=300"),
+            ],
+            bytes,
+        )
+            .into_response()
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers, q);
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+async fn get_game_files(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    AxumPath(game_id): AxumPath<String>,
+) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers);
+        let lib = Arc::clone(&st.library_mod);
+        let res = tokio::task::spawn_blocking(move || lib.portal_game_files(&tok, &game_id))
+            .await
+            .unwrap_or_else(|e| Err(format!("worker error: {e}")));
+        return match res {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => err_resp(StatusCode::FORBIDDEN, e),
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers, game_id);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+async fn get_game_manifest(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    AxumPath(game_id): AxumPath<String>,
+) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers);
+        let lib = Arc::clone(&st.library_mod);
+        let res = tokio::task::spawn_blocking(move || lib.portal_game_manifest(&tok, &game_id))
+            .await
+            .unwrap_or_else(|e| Err(format!("worker error: {e}")));
+        return match res {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => err_resp(StatusCode::FORBIDDEN, e),
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers, game_id);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct FileQuery {
+    path: String,
+}
+
+#[cfg(feature = "library")]
+fn parse_range_header(hdr: &str, total: u64) -> Option<(u64, u64)> {
+    let raw = hdr.trim().strip_prefix("bytes=")?;
+    let (s_part, e_part) = raw.split_once('-')?;
+    if total == 0 {
+        return None;
+    }
+    let start: u64 = s_part.trim().parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end: u64 = if e_part.trim().is_empty() {
+        total - 1
+    } else {
+        e_part.trim().parse::<u64>().ok()?.min(total - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+#[cfg(feature = "library")]
+async fn stream_file_response(
+    file_path: std::path::PathBuf,
+    download_name: &str,
+    range_hdr: Option<&str>,
+) -> Response {
+    let Ok(mut file) = tokio::fs::File::open(&file_path).await else {
+        return err_resp(StatusCode::NOT_FOUND, "file missing");
+    };
+    let Ok(meta) = file.metadata().await else {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "stat failed");
+    };
+    let total = meta.len();
+    let (status, start, len) = if let Some(rh) = range_hdr {
+        if let Some((s, e)) = parse_range_header(rh, total) {
+            (StatusCode::PARTIAL_CONTENT, s, e - s + 1)
+        } else {
+            return (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{total}"))],
+            )
+                .into_response();
+        }
+    } else {
+        (StatusCode::OK, 0, total)
+    };
+
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "seek failed");
+    }
+
+    let stream = futures_util::stream::try_unfold((file, len), |(mut f, rem)| async move {
+        if rem == 0 {
+            return Ok::<Option<(Bytes, (tokio::fs::File, u64))>, std::io::Error>(None);
+        }
+        let want = (rem as usize).min(64 * 1024);
+        let mut buf = vec![0u8; want];
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        buf.truncate(n);
+        Ok(Some((Bytes::from(buf), (f, rem - n as u64))))
+    });
+
+    let safe_name = download_name.replace('"', "_");
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, len.to_string())
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{safe_name}\""),
+        );
+    if status == StatusCode::PARTIAL_CONTENT {
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{}/{total}", start + len - 1),
+        );
+    }
+    builder
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn get_game_file(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    AxumPath(game_id): AxumPath<String>,
+    Query(q): Query<FileQuery>,
+) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers);
+        let Ok((file_path, clean_rel)) =
+            st.library_mod.portal_resolve_file(&tok, &game_id, &q.path)
+        else {
+            return err_resp(StatusCode::FORBIDDEN, "access denied or file not found");
+        };
+        let fname = clean_rel.rsplit('/').next().unwrap_or("file.bin");
+        let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+        return stream_file_response(file_path, fname, range).await;
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers, game_id, q);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+async fn get_friend_save(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    AxumPath(game_id): AxumPath<String>,
+) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers);
+        let Ok((bkp_path, fname)) = st.library_mod.portal_get_friend_save(&tok, &game_id) else {
+            return err_resp(StatusCode::NOT_FOUND, "no friend save bundle available");
+        };
+        let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+        return stream_file_response(bkp_path, &fname, range).await;
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers, game_id);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+async fn post_friend_save(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    AxumPath(game_id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers);
+        return match st.library_mod.portal_put_friend_save(&tok, &game_id, &body) {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers, game_id, body);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct AppletQuery {
+    #[serde(default)]
+    os: Option<String>,
+    #[serde(default)]
+    game_id: Option<String>,
+}
+
+async fn get_applet(
+    State(st): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    Query(q): Query<AppletQuery>,
+) -> Response {
+    #[cfg(feature = "library")]
+    {
+        let tok = extract_token(&headers);
+        let os = q.os.unwrap_or_else(|| "windows".into());
+        let base = infer_base_url(&headers);
+        return match st
+            .library_mod
+            .portal_render_applet(&tok, &os, &base, q.game_id.as_deref())
+        {
+            Ok((filename, content)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{filename}\""),
+                )
+                .body(Body::from(content))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+            Err(e) => err_resp(StatusCode::UNAUTHORIZED, e),
+        };
+    }
+    #[cfg(not(feature = "library"))]
+    {
+        let _ = (st, headers, q);
+        err_resp(StatusCode::NOT_FOUND, "library portal not compiled on this node")
+    }
+}
+
+pub fn attach_drop_routes(router: Router<Arc<DaemonState>>) -> Router<Arc<DaemonState>> {
+    router
+        .route("/drop", get(serve_drop_html))
+        .route("/api/drop/info", get(get_info))
+        .route("/api/drop/login", post(post_login))
+        .route("/api/drop/logout", post(post_logout))
+        .route("/api/drop/me", get(get_me))
+        .route("/api/drop/games", get(get_games))
+        .route("/api/drop/artwork", get(get_artwork))
+        .route("/api/drop/games/{game_id}/files", get(get_game_files))
+        .route("/api/drop/games/{game_id}/manifest", get(get_game_manifest))
+        .route("/api/drop/games/{game_id}/file", get(get_game_file))
+        .route("/api/drop/games/{game_id}/save", get(get_friend_save))
+        .route("/api/drop/games/{game_id}/save", post(post_friend_save))
+        .route("/api/drop/applet", get(get_applet))
+}
+
+/// Strictly isolated public router mounting ONLY `/`, `/drop`, and `/api/drop/*`.
+/// Zero private HRPC routes (`/hrpc/v1/*`, `/setup`, `/models`, `/mesh`, `/proxy/*`) exist here.
+#[allow(dead_code)]
+pub fn dedicated_public_router(state: Arc<DaemonState>) -> Router {
+    attach_drop_routes(Router::new().route("/", get(serve_drop_html))).with_state(state)
+}

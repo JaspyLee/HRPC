@@ -153,6 +153,7 @@ impl HrpcModule for AssetsClientModule {
 }
 
 #[cfg(feature = "library")]
+#[allow(unused_imports)]
 pub use hrpc_mod_library::LibraryModule as LibraryClientModule;
 
 #[cfg(all(test, feature = "library"))]
