@@ -426,7 +426,6 @@ async fn edge_deploy(
             message: format!("copy into slot {} failed: {e}", target.as_str()),
         });
     }
-    set_executable_if_unix(&target_bin);
 
     // 2. Launch standby slot and wait for health check.
     {

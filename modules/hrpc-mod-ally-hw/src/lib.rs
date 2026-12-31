@@ -54,32 +54,81 @@ pub fn register_linux_handheld_modules(
     let ally_cfg = AllyHwConfig::load();
     let (cpu_name, board_name, bios_version, gpus) = sysfs::detect_hardware_summary();
     let initial_sensors = sysfs::read_sensors();
-    let initial_supply_str = if !cfg.power.supply_mode.trim().is_empty() {
-        cfg.power.supply_mode.as_str()
-    } else if initial_sensors.battery.ac_online || initial_sensors.battery.usb_pd_online {
-        "usb_c_pd"
-    } else {
-        "battery"
-    };
-    let initial_wall_path = if !cfg.power.wall_path.trim().is_empty() {
-        cfg.power.wall_path.as_str()
-    } else {
-        "direct_outlet"
-    };
-    let initial_psu_w = if cfg.power.psu_rated_w > 0.0 {
-        cfg.power.psu_rated_w
-    } else {
-        100.0
-    };
-    power.apply_config(PowerModuleConfig::from_toml_strings(
-        PlatformPreset::RogAllyX,
-        initial_supply_str,
-        initial_wall_path,
-        initial_psu_w,
-    ));
+    let mut pcfg = PowerModuleConfig::from_hrpc_config(cfg, PlatformPreset::RogAllyX);
+    if cfg.module_str("power", "supply_mode").is_none()
+        && cfg.module_str("power", "supply").is_none()
+    {
+        pcfg.supply = if initial_sensors.battery.ac_online || initial_sensors.battery.usb_pd_online
+        {
+            SupplyMode::UsbCPd
+        } else {
+            SupplyMode::Battery
+        };
+    }
+    if cfg.module_str("power", "wall_path").is_none() {
+        pcfg.wall_path = hrpc_mod_power::engine::WallPathMode::DirectOutlet;
+    }
+    if cfg.module_f64("power", "psu_rated_w").is_none() {
+        pcfg.psu_rated_w = 100.0;
+    }
+    power.apply_config(pcfg);
 
-    let idle_ms = cfg.telemetry.idle_interval_ms.clamp(1000, 60_000);
-    let active_ms = cfg.telemetry.active_interval_ms.clamp(500, idle_ms);
+    let idle_ms = cfg
+        .module_u64("telemetry", "idle_interval_ms")
+        .unwrap_or(10_000)
+        .clamp(1000, 60_000);
+    let active_ms = cfg
+        .module_u64("telemetry", "active_interval_ms")
+        .unwrap_or(1500)
+        .clamp(500, idle_ms);
+
+    let lib_role = cfg
+        .module_str("library", "role")
+        .unwrap_or("client")
+        .to_string();
+    let lib_host = cfg.module_bool("library", "library_host").unwrap_or(false);
+    let lib_host_peer = cfg
+        .module_str("library", "host_peer")
+        .unwrap_or("")
+        .to_string();
+    let lib_skip_tags: Vec<String> = cfg
+        .module_table("library")
+        .and_then(|t| t.get("overlays"))
+        .and_then(|v| v.get("skip_tags"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let lib_save_sync: Value = cfg
+        .module_table("library")
+        .and_then(|t| t.get("save_sync"))
+        .and_then(|v| serde_json::to_value(v).ok())
+        .unwrap_or_else(|| {
+            json!({
+                "corruption_guard": true,
+                "min_sync_peers": 2,
+                "require_quorum_agreement": true,
+                "progress_guard": true,
+                "first_boot_monitor": true,
+                "first_boot_bkp_archive": true,
+                "quarantine_on_regression": true,
+                "auto_redirect_new_saves": true,
+                "redirect_mode": "auto",
+                "relay_spool_peer": "auto",
+                "host_config_isolation": true,
+                "exclude_shader_caches": true,
+            })
+        });
+    let ops_allow_svc = cfg
+        .module_bool("ops", "allow_service_control")
+        .unwrap_or(false);
+    let ops_snapshot_tool = cfg
+        .module_str("ops", "snapshot_tool")
+        .unwrap_or("")
+        .to_string();
 
     struct HandheldHub {
         cpu_name: String,
@@ -93,8 +142,13 @@ pub fn register_linux_handheld_modules(
         idle_ms: u64,
         active_ms: u64,
         power_mod: Arc<PowerModule>,
-        cfg_library: hrpc_core::LibraryConfig,
-        cfg_ops: hrpc_core::OpsModuleConfig,
+        lib_role: String,
+        lib_host: bool,
+        lib_host_peer: String,
+        lib_skip_tags: Vec<String>,
+        lib_save_sync: Value,
+        ops_allow_svc: bool,
+        ops_snapshot_tool: String,
     }
 
     impl HandheldHub {
@@ -462,8 +516,13 @@ pub fn register_linux_handheld_modules(
         idle_ms,
         active_ms,
         power_mod: power,
-        cfg_library: cfg.library.clone(),
-        cfg_ops: cfg.ops.clone(),
+        lib_role,
+        lib_host,
+        lib_host_peer,
+        lib_skip_tags,
+        lib_save_sync,
+        ops_allow_svc,
+        ops_snapshot_tool,
     });
 
     hub.poll_once(false);
@@ -1649,13 +1708,13 @@ pub fn register_linux_handheld_modules(
                         .into();
 
                     Ok(json!({
-                        "library_role": self.hub.cfg_library.role,
-                        "library_host": self.hub.cfg_library.library_host,
-                        "host_peer": self.hub.cfg_library.host_peer,
-                        "skip_tags": self.hub.cfg_library.overlays.skip_tags,
-                        "save_sync": self.hub.cfg_library.save_sync,
-                        "allow_service_control": self.hub.cfg_ops.allow_service_control,
-                        "snapshot_tool": self.hub.cfg_ops.snapshot_tool,
+                        "library_role": self.hub.lib_role,
+                        "library_host": self.hub.lib_host,
+                        "host_peer": self.hub.lib_host_peer,
+                        "skip_tags": self.hub.lib_skip_tags,
+                        "save_sync": self.hub.lib_save_sync,
+                        "allow_service_control": self.hub.ops_allow_svc,
+                        "snapshot_tool": self.hub.ops_snapshot_tool,
                         "detected_paths": detected_paths,
                         "steam_compat_mounts_set": std::env::var_os("STEAM_COMPAT_MOUNTS").is_some(),
                     }))
@@ -1712,7 +1771,7 @@ pub fn register_linux_handheld_modules(
             stop: Mutex::new(None),
             worker: Mutex::new(None),
         }),
-        cfg.telemetry.enabled,
+        cfg.module_enabled("telemetry").unwrap_or(true),
     );
     mgr.register(
         Arc::new(AllyTuningModule {
@@ -1720,7 +1779,7 @@ pub fn register_linux_handheld_modules(
             running: AtomicBool::new(false),
             role: Mutex::new(SlotRole::Standby),
         }),
-        cfg.tuning.enabled,
+        cfg.module_enabled("tuning").unwrap_or(true),
     );
     mgr.register(
         Arc::new(AllySurfacesModule {
@@ -1729,7 +1788,7 @@ pub fn register_linux_handheld_modules(
             role: Mutex::new(SlotRole::Standby),
             lease: Mutex::new(None),
         }),
-        true,
+        cfg.module_enabled("surfaces").unwrap_or(true),
     );
     mgr.register(
         Arc::new(AllyAvModule {
@@ -1740,7 +1799,7 @@ pub fn register_linux_handheld_modules(
             dock_connected: Arc::new(AtomicBool::new(false)),
             dock_outputs: Arc::new(Mutex::new(Vec::new())),
         }),
-        true,
+        cfg.module_enabled("av").unwrap_or(true),
     );
     mgr.register(
         Arc::new(AllyPeripheralsModule {
@@ -1750,7 +1809,7 @@ pub fn register_linux_handheld_modules(
             audio: Mutex::new(Vec::new()),
             bt_devices: Mutex::new(Vec::new()),
         }),
-        true,
+        cfg.module_enabled("peripherals").unwrap_or(true),
     );
     mgr.register(
         Arc::new(AllyOpsModule {
@@ -1758,7 +1817,7 @@ pub fn register_linux_handheld_modules(
             running: AtomicBool::new(false),
             role: Mutex::new(SlotRole::Standby),
         }),
-        cfg.ops.enabled,
+        cfg.module_enabled("ops").unwrap_or(true),
     );
 
     Some(HardwareSummary {

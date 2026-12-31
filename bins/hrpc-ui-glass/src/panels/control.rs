@@ -270,6 +270,11 @@ impl ControlPanel {
                         "tuning.set_bios_fan_override",
                         json!({ "enabled": !is_on }),
                         Some("BIOS fan override toggled (may require reboot)".into()),
+                        true,
+                    );
+                }
+            }
+
             if ctx.snap.has_capability("tdp_ppt") {
                 let lo = tuning
                     .and_then(|t| t.pointer("/spl_bounds/min").and_then(|v| v.as_f64()))
