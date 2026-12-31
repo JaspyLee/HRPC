@@ -1,5 +1,5 @@
 use super::{DesktopLensFrame, PlatformCapabilities};
-use crate::config::OsBackdropMode;
+use crate::config::{sanitize_window_bounds, OsBackdropMode, WindowBounds};
 use parking_lot::Mutex;
 use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rust_glass::winit::window::Window;
@@ -19,9 +19,9 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
-    GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, SetStretchBltMode,
-    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HBITMAP,
-    HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+    GetDC, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, ReleaseDC, SelectObject,
+    SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -94,40 +94,130 @@ impl PlatformHost {
         if let Ok(handle) = window.window_handle()
             && let RawWindowHandle::Win32(win32) = handle.as_raw()
         {
-            let raw = win32.hwnd.get();
-            self.hwnd.store(raw, Ordering::Relaxed);
-            let hwnd = HWND(raw as *mut c_void);
-            unsafe {
-                let mut work = RECT::default();
-                let mut win = RECT::default();
-                if SystemParametersInfoW(
-                    SPI_GETWORKAREA,
-                    0,
-                    Some((&mut work as *mut RECT).cast()),
-                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-                )
-                .is_ok()
-                    && GetWindowRect(hwnd, &mut win).is_ok()
-                {
-                    let work_w = (work.right - work.left).max(400);
-                    let work_h = (work.bottom - work.top).max(320);
-                    let win_w = (win.right - win.left).min(work_w - 24);
-                    let win_h = (win.bottom - win.top).min(work_h - 24);
-                    let margin = 12;
-                    let x = (work.right - win_w - margin).max(work.left);
-                    let y = (work.bottom - win_h - margin).max(work.top);
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        x,
-                        y,
-                        win_w,
-                        win_h,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
+            self.hwnd.store(win32.hwnd.get(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn restore_window_bounds(&self, window: &Window, saved: Option<WindowBounds>) {
+        let Some(hwnd) = self.resolve_hwnd() else {
+            return;
+        };
+        let scale = window.scale_factor().max(1.0);
+        let min_w = (680.0 * scale).round() as u32;
+        let min_h = (520.0 * scale).round() as u32;
+
+        unsafe {
+            if let Some(b) = saved.filter(|b| b.width >= 320 && b.height >= 240) {
+                let target_rc = RECT {
+                    left: b.x,
+                    top: b.y,
+                    right: b.x + b.width as i32,
+                    bottom: b.y + b.height as i32,
+                };
+                let mon = MonitorFromRect(&target_rc, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                let work = if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    mi.rcWork
+                } else {
+                    let mut w = RECT::default();
+                    let _ = SystemParametersInfoW(
+                        SPI_GETWORKAREA,
+                        0,
+                        Some((&mut w as *mut RECT).cast()),
+                        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
                     );
-                }
+                    w
+                };
+                let work_w = (work.right - work.left).max(400);
+                let work_h = (work.bottom - work.top).max(320);
+                let clean = sanitize_window_bounds(
+                    b,
+                    min_w,
+                    min_h,
+                    work.left,
+                    work.top,
+                    work_w,
+                    work_h,
+                );
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    clean.x,
+                    clean.y,
+                    clean.width as i32,
+                    clean.height as i32,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                *self.saved_window_rect.lock() = Some(RECT {
+                    left: clean.x,
+                    top: clean.y,
+                    right: clean.x + clean.width as i32,
+                    bottom: clean.y + clean.height as i32,
+                });
+                return;
+            }
+
+            let mut work = RECT::default();
+            let mut win = RECT::default();
+            if SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&mut work as *mut RECT).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+                && GetWindowRect(hwnd, &mut win).is_ok()
+            {
+                let work_w = (work.right - work.left).max(400);
+                let work_h = (work.bottom - work.top).max(320);
+                let max_w = (work_w - 24).max(320);
+                let max_h = (work_h - 24).max(240);
+                let win_w = (win.right - win.left).clamp((min_w as i32).min(max_w), max_w);
+                let win_h = (win.bottom - win.top).clamp((min_h as i32).min(max_h), max_h);
+                let margin = 12;
+                let x = (work.right - win_w - margin).max(work.left);
+                let y = (work.bottom - win_h - margin).max(work.top);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    x,
+                    y,
+                    win_w,
+                    win_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                *self.saved_window_rect.lock() = Some(RECT {
+                    left: x,
+                    top: y,
+                    right: x + win_w,
+                    bottom: y + win_h,
+                });
             }
         }
+    }
+
+    pub fn current_window_bounds(&self) -> Option<WindowBounds> {
+        if self.fullscreen_active.load(Ordering::Relaxed) || self.is_window_minimized() {
+            return None;
+        }
+        let hwnd = self.resolve_hwnd()?;
+        let mut rc = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+            let w = rc.right - rc.left;
+            let h = rc.bottom - rc.top;
+            if w >= 320 && h >= 240 {
+                return Some(WindowBounds {
+                    x: rc.left,
+                    y: rc.top,
+                    width: w as u32,
+                    height: h as u32,
+                });
+            }
+        }
+        None
     }
 
     pub fn attach_waker(&self, waker: Option<Waker>) {
@@ -264,7 +354,9 @@ impl PlatformHost {
                 self.fullscreen_active.store(true, Ordering::Relaxed);
                 self.notify_window_moved();
             } else {
-                self.fullscreen_active.store(false, Ordering::Relaxed);
+                if !self.fullscreen_active.swap(false, Ordering::Relaxed) {
+                    return;
+                }
                 self.set_taskbar_hidden(false);
                 let target = self.saved_window_rect.lock().take();
                 let (x, y, w, h) = if let Some(rc) = target {
@@ -279,8 +371,10 @@ impl PlatformHost {
                     );
                     let work_w = (work.right - work.left).max(400);
                     let work_h = (work.bottom - work.top).max(320);
-                    let w = 1100.min((work_w - 24).max(400));
-                    let h = 740.min((work_h - 24).max(320));
+                    let max_w = (work_w - 24).max(320);
+                    let max_h = (work_h - 24).max(240);
+                    let w = ((work_w as f32 * 0.65).round() as i32).clamp(680.min(max_w), max_w);
+                    let h = ((work_h as f32 * 0.72).round() as i32).clamp(520.min(max_h), max_h);
                     let x = (work.right - w - 12).max(work.left);
                     let y = (work.bottom - h - 12).max(work.top);
                     (x, y, w, h)

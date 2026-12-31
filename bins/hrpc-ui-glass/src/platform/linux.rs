@@ -1,5 +1,5 @@
 use super::{DesktopLensFrame, PlatformCapabilities};
-use crate::config::{has_handheld_session_env, OsBackdropMode};
+use crate::config::{has_handheld_session_env, sanitize_window_bounds, OsBackdropMode, WindowBounds};
 use rust_glass::winit::window::Window;
 use rust_glass::Waker;
 use std::fs::{File, OpenOptions};
@@ -117,6 +117,32 @@ impl PlatformHost {
     }
 
     pub fn attach_window(&self, _window: &Window) {}
+
+    pub fn restore_window_bounds(&self, window: &Window, saved: Option<WindowBounds>) {
+        if let Some(b) = saved.filter(|b| b.width >= 320 && b.height >= 240) {
+            let scale = window.scale_factor().max(1.0);
+            let min_w = (680.0 * scale).round() as u32;
+            let min_h = (520.0 * scale).round() as u32;
+            let clean = if let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) {
+                let (msz, mpos) = (m.size(), m.position());
+                sanitize_window_bounds(b, min_w, min_h, mpos.x, mpos.y, msz.width as i32, msz.height as i32)
+            } else {
+                b
+            };
+            let _ = window.request_inner_size(rust_glass::winit::dpi::PhysicalSize::new(
+                clean.width,
+                clean.height,
+            ));
+            window.set_outer_position(rust_glass::winit::dpi::PhysicalPosition::new(
+                clean.x,
+                clean.y,
+            ));
+        }
+    }
+
+    pub fn current_window_bounds(&self) -> Option<WindowBounds> {
+        None
+    }
 
     pub fn attach_waker(&self, _waker: Option<Waker>) {}
 

@@ -448,6 +448,37 @@ impl Default for CardTileLayout {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn sanitize_window_bounds(
+    bounds: WindowBounds,
+    min_w: u32,
+    min_h: u32,
+    work_x: i32,
+    work_y: i32,
+    work_w: i32,
+    work_h: i32,
+) -> WindowBounds {
+    let max_w = work_w.max(320) as u32;
+    let max_h = work_h.max(240) as u32;
+    let width = bounds.width.clamp(min_w.min(max_w), max_w);
+    let height = bounds.height.clamp(min_h.min(max_h), max_h);
+    let max_x = work_x + (work_w - width as i32).max(0);
+    let max_y = work_y + (work_h - height as i32).max(0);
+    WindowBounds {
+        x: bounds.x.clamp(work_x, max_x),
+        y: bounds.y.clamp(work_y, max_y),
+        width,
+        height,
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelGridLayout {
@@ -483,6 +514,8 @@ pub struct UiGlassConfig {
     pub borderless_fullscreen: bool,
     pub fullscreen_hide_taskbar: bool,
     pub fullscreen_backdrop: FullscreenBackdropMode,
+    pub window_bounds: Option<WindowBounds>,
+    pub window_bounds_by_display: HashMap<String, WindowBounds>,
 }
 
 impl Default for UiGlassConfig {
@@ -514,11 +547,22 @@ impl Default for UiGlassConfig {
             borderless_fullscreen: false,
             fullscreen_hide_taskbar: true,
             fullscreen_backdrop: FullscreenBackdropMode::SystemWallpaper,
+            window_bounds: None,
+            window_bounds_by_display: HashMap::new(),
         }
     }
 }
 
 impl UiGlassConfig {
+    pub fn preferred_window_bounds(&self, display_key: Option<&str>) -> Option<WindowBounds> {
+        if let Some(key) = display_key
+            && let Some(bounds) = self.window_bounds_by_display.get(key)
+        {
+            return Some(*bounds);
+        }
+        self.window_bounds
+    }
+
     pub fn path() -> PathBuf {
         hrpc_hal::config_dir().join("ui_glass_config.json")
     }
@@ -636,5 +680,45 @@ mod tests {
         assert_eq!(hh.touch_target, 50.0);
         assert!(hh.is_touch());
         assert_eq!(hh.columns(FormFactor::Handheld, 1200.0, 330.0, 3), 1);
+    }
+
+    #[test]
+    fn window_bounds_round_trip_and_sanitize() {
+        let mut cfg = UiGlassConfig::default();
+        let b = WindowBounds {
+            x: 120,
+            y: 80,
+            width: 1920,
+            height: 1200,
+        };
+        cfg.window_bounds = Some(b);
+        cfg.window_bounds_by_display.insert("3840x2160@200%".into(), b);
+        let raw = serde_json::to_string(&cfg).unwrap();
+        let back: UiGlassConfig = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.preferred_window_bounds(Some("3840x2160@200%")), Some(b));
+        assert_eq!(back.preferred_window_bounds(Some("other")), Some(b));
+
+        // Tiny window gets clamped up to minimum; off-screen coordinates get pulled inside work area
+        let tiny_offscreen = WindowBounds {
+            x: 5000,
+            y: -200,
+            width: 240,
+            height: 180,
+        };
+        let clean = sanitize_window_bounds(tiny_offscreen, 1360, 1040, 0, 0, 3840, 2100);
+        assert_eq!(clean.width, 1360);
+        assert_eq!(clean.height, 1040);
+        assert_eq!(clean.x, 3840 - 1360);
+        assert_eq!(clean.y, 0);
+
+        // Multi-monitor negative/secondary coordinates stay intact when inside work area
+        let sec = WindowBounds {
+            x: -1600,
+            y: 100,
+            width: 1400,
+            height: 900,
+        };
+        let clean_sec = sanitize_window_bounds(sec, 680, 520, -1920, 0, 1920, 1040);
+        assert_eq!(clean_sec, sec);
     }
 }

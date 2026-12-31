@@ -5,7 +5,7 @@ use crate::client::{ClientHandle, UiSnapshot};
 use crate::config::{
     has_handheld_session_env, resolve_display_metrics, resolve_effective_form_factor, DensityMode,
     DisplayMetrics, EffectiveFormFactor, FormFactor, FullscreenBackdropMode, OsBackdropMode,
-    UiGlassConfig,
+    UiGlassConfig, WindowBounds,
 };
 use crate::panels::{badge_pill, PanelContext, PanelRegistry};
 use crate::platform::PlatformHost;
@@ -38,6 +38,7 @@ pub struct HrpcGlassApp {
     last_topmost: Option<bool>,
     last_borderless_fullscreen: Option<bool>,
     last_taskbar_hidden: Option<bool>,
+    last_window_bounds: Option<WindowBounds>,
     config_dirty_since: Option<Instant>,
     gamescope_env: bool,
 }
@@ -49,6 +50,7 @@ impl HrpcGlassApp {
         cfg: UiGlassConfig,
         initial_tab: Option<String>,
     ) -> Self {
+        let initial_bounds = cfg.window_bounds;
         Self {
             client,
             platform,
@@ -69,8 +71,9 @@ impl HrpcGlassApp {
             last_capture_excluded: None,
             last_os_backdrop: None,
             last_topmost: None,
-            last_borderless_fullscreen: None,
+            last_borderless_fullscreen: Some(false),
             last_taskbar_hidden: None,
+            last_window_bounds: initial_bounds,
             config_dirty_since: None,
             gamescope_env: has_handheld_session_env(),
         }
@@ -678,6 +681,19 @@ impl App for HrpcGlassApp {
 
     fn window_created(&mut self, window: &Window) {
         self.platform.attach_window(window);
+        let display_key = window
+            .current_monitor()
+            .or_else(|| window.primary_monitor())
+            .map(|m| {
+                let sz = m.size();
+                let sc = (m.scale_factor().max(0.1) * 100.0).round() as u32;
+                format!("{}x{}@{}%", sz.width, sz.height, sc)
+            });
+        let saved = self.cfg.preferred_window_bounds(display_key.as_deref());
+        self.platform.restore_window_bounds(window, saved);
+        if let Some(bounds) = self.platform.current_window_bounds() {
+            self.last_window_bounds = Some(bounds);
+        }
         if self.cfg.borderless_fullscreen
             && self.platform.capabilities().supports_native_borderless_fullscreen
         {
@@ -688,10 +704,13 @@ impl App for HrpcGlassApp {
     }
 
     fn close_requested(&mut self, _ctx: &mut Context) -> bool {
-        if self.config_dirty_since.is_some() {
-            let _ = self.cfg.save();
-            self.config_dirty_since = None;
+        if !self.cfg.borderless_fullscreen
+            && let Some(bounds) = self.platform.current_window_bounds()
+        {
+            self.cfg.window_bounds = Some(bounds);
         }
+        let _ = self.cfg.save();
+        self.config_dirty_since = None;
         self.client.shutdown();
         self.platform.shutdown();
         true
@@ -718,6 +737,24 @@ impl App for HrpcGlassApp {
         );
         self.client.set_poll_interval_ms(form.poll_interval_ms);
         self.sync_theme(ctx, &display);
+
+        if !self.cfg.borderless_fullscreen
+            && let Some(bounds) = self.platform.current_window_bounds()
+        {
+            let min_phys_w = (680.0 * display.os_scale).round() as u32;
+            let min_phys_h = (520.0 * display.os_scale).round() as u32;
+            if bounds.width >= min_phys_w.min(680)
+                && bounds.height >= min_phys_h.min(520)
+                && self.last_window_bounds != Some(bounds)
+            {
+                self.last_window_bounds = Some(bounds);
+                self.cfg.window_bounds = Some(bounds);
+                self.cfg
+                    .window_bounds_by_display
+                    .insert(display.display_key.clone(), bounds);
+                self.config_dirty_since = Some(Instant::now());
+            }
+        }
 
         let visible = self.registry.visible_indices(&snap);
         if let Some(tab_id) = self.initial_tab.take()
