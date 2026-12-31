@@ -1,5 +1,6 @@
 use super::{badge_pill, GlassPanel, PanelContext};
 use crate::client::UiSnapshot;
+use crate::layout::{render_modular_grid, TileSpec};
 use rust_glass::prelude::*;
 use serde_json::json;
 
@@ -43,7 +44,7 @@ impl LmRunnerPanel {
             .and_then(|v| v.get("large_context").and_then(|x| x.as_bool()))
             .unwrap_or(false);
 
-        ui.card(|ui| {
+        {
             ui.horizontal(|ui| {
                 ui.heading("Inference Endpoints");
                 ui.space(8.0);
@@ -241,7 +242,7 @@ impl LmRunnerPanel {
                     );
                 }
             });
-        });
+        }
     }
 
     fn render_dispatcher_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
@@ -257,7 +258,7 @@ impl LmRunnerPanel {
             .and_then(|v| v.get("count").and_then(|x| x.as_u64()))
             .unwrap_or(0);
 
-        ui.card(|ui| {
+        {
             ui.horizontal(|ui| {
                 ui.heading("Remote Job Dispatcher");
                 ui.space(8.0);
@@ -347,10 +348,10 @@ impl LmRunnerPanel {
                     ));
                 }
             }
-        });
+        }
     }
 
-    fn render_models_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+    fn render_presets_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         let gresp = ctx.snap.rpc("lmrunner.gufo_models");
         let gufo_presets = gresp
             .and_then(|v| v.get("models").and_then(|x| x.as_array()))
@@ -360,53 +361,51 @@ impl LmRunnerPanel {
             .and_then(|v| v.get("active_model").and_then(|x| x.as_str()))
             .unwrap_or("");
 
-        if !gufo_presets.is_empty() {
-            ui.card(|ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("Quick Presets");
-                    ui.space(8.0);
-                    badge_pill(
-                        ui,
-                        &format!("{} presets", gufo_presets.len()),
-                        ui.ctx.theme.accent,
+        ui.horizontal(|ui| {
+            ui.heading("Quick Presets");
+            ui.space(8.0);
+            badge_pill(
+                ui,
+                &format!("{} presets", gufo_presets.len()),
+                ui.ctx.theme.accent,
+            );
+        });
+        for p in &gufo_presets {
+            let key = p.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            let label = p.get("label").and_then(|v| v.as_str()).unwrap_or(key);
+            let est = p.get("est_vram_gb").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let fits = p.get("fits_vram").and_then(|v| v.as_bool()).unwrap_or(true);
+            let is_act = key.eq_ignore_ascii_case(active_gufo);
+            ui.horizontal_wrap(|ui| {
+                badge_pill(
+                    ui,
+                    if fits { "FITS" } else { ">VRAM" },
+                    if fits {
+                        Color::hex(0x34D399)
+                    } else {
+                        Color::hex(0xFBBF24)
+                    },
+                );
+                ui.space(6.0);
+                ui.label(&format!("{label}  (~{est:.0} GB)"));
+                let btn = if is_act {
+                    ui.prominent_button("Active")
+                } else {
+                    ui.button("Switch")
+                };
+                if btn.clicked() && fits {
+                    ctx.client.call_rpc(
+                        "lmrunner.switch_runner",
+                        json!({ "runner": "gufo", "model": key }),
+                        Some(format!("Loading preset {key}…")),
+                        true,
                     );
-                });
-                for p in &gufo_presets {
-                    let key = p.get("key").and_then(|v| v.as_str()).unwrap_or("");
-                    let label = p.get("label").and_then(|v| v.as_str()).unwrap_or(key);
-                    let est = p.get("est_vram_gb").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    let fits = p.get("fits_vram").and_then(|v| v.as_bool()).unwrap_or(true);
-                    let is_act = key.eq_ignore_ascii_case(active_gufo);
-                    ui.horizontal(|ui| {
-                        badge_pill(
-                            ui,
-                            if fits { "FITS" } else { ">VRAM" },
-                            if fits {
-                                Color::hex(0x34D399)
-                            } else {
-                                Color::hex(0xFBBF24)
-                            },
-                        );
-                        ui.space(6.0);
-                        ui.label(&format!("{label}  (~{est:.0} GB)"));
-                        let btn = if is_act {
-                            ui.prominent_button("Active")
-                        } else {
-                            ui.button("Switch")
-                        };
-                        if btn.clicked() && fits {
-                            ctx.client.call_rpc(
-                                "lmrunner.switch_runner",
-                                json!({ "runner": "gufo", "model": key }),
-                                Some(format!("Loading preset {key}…")),
-                                true,
-                            );
-                        }
-                    });
                 }
             });
         }
+    }
 
+    fn render_models_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         let mresp = ctx.snap.rpc("lmrunner.models");
         let models = mresp
             .and_then(|v| v.get("models").and_then(|x| x.as_array()))
@@ -419,7 +418,7 @@ impl LmRunnerPanel {
             self.selected_runner = "halobox".to_string();
         }
 
-        ui.card(|ui| {
+        {
             ui.horizontal(|ui| {
                 ui.heading("Zero-Copy GGUF Models");
                 ui.space(8.0);
@@ -454,7 +453,7 @@ impl LmRunnerPanel {
                     });
                 }
             }
-        });
+        }
     }
 }
 
@@ -498,20 +497,42 @@ impl GlassPanel for LmRunnerPanel {
             return;
         }
 
-        let cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 440.0, 2);
-        if cols >= 2 {
-            ui.grid(2, 10.0, |ui, col| {
-                if col == 0 {
-                    self.render_endpoints_card(ui, ctx);
-                } else {
-                    self.render_dispatcher_card(ui, ctx);
-                }
+        let has_presets = ctx
+            .snap
+            .rpc("lmrunner.gufo_models")
+            .and_then(|v| v.get("models").and_then(|x| x.as_array()))
+            .is_some_and(|arr| !arr.is_empty());
+        let mut specs = vec![
+            TileSpec {
+                id: "endpoints",
+                default_width_frac: 0.5,
+                min_width_pt: 320.0,
+            },
+            TileSpec {
+                id: "dispatcher",
+                default_width_frac: 0.5,
+                min_width_pt: 320.0,
+            },
+        ];
+        if has_presets {
+            specs.push(TileSpec {
+                id: "presets",
+                default_width_frac: 0.5,
+                min_width_pt: 300.0,
             });
-        } else {
-            self.render_endpoints_card(ui, ctx);
-            self.render_dispatcher_card(ui, ctx);
         }
+        specs.push(TileSpec {
+            id: "models",
+            default_width_frac: if has_presets { 0.5 } else { 1.0 },
+            min_width_pt: 340.0,
+        });
 
-        self.render_models_card(ui, ctx);
+        render_modular_grid(ui, ctx, "lmrunner", &specs, |ui, ctx, id| match id {
+            "endpoints" => self.render_endpoints_card(ui, ctx),
+            "dispatcher" => self.render_dispatcher_card(ui, ctx),
+            "presets" => self.render_presets_card(ui, ctx),
+            "models" => self.render_models_card(ui, ctx),
+            _ => {}
+        });
     }
 }

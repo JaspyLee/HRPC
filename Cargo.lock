@@ -1744,6 +1744,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpc-mod-lmrunner"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hrpc-core",
+ "hrpc-hal",
+ "hrpc-mesh",
+ "hrpc-proto",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "walkdir",
+ "windows",
+]
+
+[[package]]
 name = "hrpc-mod-power"
 version = "0.1.0"
 dependencies = [
@@ -1765,6 +1783,23 @@ dependencies = [
  "hrpc-mod-power",
  "hrpc-proto",
  "image",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "hrpc-mod-z13-hw"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crossbeam-channel",
+ "hrpc-core",
+ "hrpc-hal",
+ "hrpc-mod-power",
+ "hrpc-mod-x3d-hw",
+ "hrpc-proto",
  "parking_lot",
  "serde",
  "serde_json",
@@ -1835,8 +1870,10 @@ dependencies = [
  "hrpc-mesh",
  "hrpc-mod-ai",
  "hrpc-mod-ally-hw",
+ "hrpc-mod-lmrunner",
  "hrpc-mod-power",
  "hrpc-mod-x3d-hw",
+ "hrpc-mod-z13-hw",
  "hrpc-proto",
  "hrpc-web",
  "serde",

@@ -115,22 +115,24 @@ pub fn register_z13_modules(
             let had_saved = Z13Config::path().exists();
             let mut cfg = Z13Config::load();
             if !had_saved
-                && let Some(ref def) = hrpc_cfg.tuning_default_profile
+                && let Some(def) = hrpc_cfg.module_str("tuning", "default_profile")
                 && let Some(mode) = PerformanceMode::parse(def)
             {
                 cfg.active_mode = mode;
             }
 
             // Initialize PowerModule with portable Flow Z13 USB-C PD defaults, then overlay hrpc.toml.
-            power_mod.apply_config(PowerModuleConfig {
-                preset: PlatformPreset::RogFlowZ13,
-                supply: SupplyMode::UsbCPd,
-                wall_path: WallPathMode::DirectOutlet,
-                psu_rated_w: 130.0,
-                peripherals_w: 0.0,
-                kwh_cost_cents: 14.0,
-            });
-            power_mod.apply_hrpc_config(hrpc_cfg, PlatformPreset::RogFlowZ13);
+            let mut pcfg = PowerModuleConfig::from_hrpc_config(hrpc_cfg, PlatformPreset::RogFlowZ13);
+            if hrpc_cfg.module_str("power", "supply_mode").is_none() {
+                pcfg.supply = SupplyMode::UsbCPd;
+            }
+            if hrpc_cfg.module_str("power", "wall_path").is_none() {
+                pcfg.wall_path = WallPathMode::DirectOutlet;
+            }
+            if hrpc_cfg.module_f64("power", "psu_rated_w").is_none() {
+                pcfg.psu_rated_w = 130.0;
+            }
+            power_mod.apply_config(pcfg);
 
             // Connect ATKACPI directly (fast CreateFileW); leave SMU, sensors & services lazy so Standby stays minimal.
             let acpi = Arc::new(AsusAcpi::connect());
@@ -144,8 +146,14 @@ pub fn register_z13_modules(
                 cfg.max_refresh_rate = d.max_hz();
             }
 
-            let active_interval_ms = hrpc_cfg.telemetry_active_interval_ms.clamp(500, 10_000);
-            let idle_interval_ms = hrpc_cfg.telemetry_idle_interval_ms.clamp(1000, 30_000);
+            let active_interval_ms = hrpc_cfg
+                .module_u64("telemetry", "active_interval_ms")
+                .unwrap_or(1500)
+                .clamp(500, 10_000);
+            let idle_interval_ms = hrpc_cfg
+                .module_u64("telemetry", "idle_interval_ms")
+                .unwrap_or(1500)
+                .clamp(1000, 30_000);
             let init_keep_awake = cfg.keep_awake;
 
             Arc::new(Self {
@@ -457,7 +465,7 @@ pub fn register_z13_modules(
 
                         // Feed live power source & telemetry into hrpc-mod-power without resetting session Wh.
                         let supply = Z13Hub::map_supply_mode(snap.power_source);
-                        hub.power_mod.set_live_supply(supply);
+                        hub.power_mod.set_supply(supply);
                         let fan_rpms: Vec<u32> = [snap.cpu_fan_rpm, snap.gpu_fan_rpm]
                             .into_iter()
                             .flatten()

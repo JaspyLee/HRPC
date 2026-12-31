@@ -48,7 +48,7 @@ impl FleetPanel {
             ui.secondary("Edge status unavailable.");
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             if ui.prominent_button("Hot-Swap Slot A ↔ B").clicked() {
                 ctx.client.edge_post("/edge/v1/swap", "Hot-swapping slots…");
             }
@@ -80,7 +80,7 @@ impl FleetPanel {
         } else {
             for p in &ctx.snap.peers {
                 let is_target = ctx.snap.target.eq_ignore_ascii_case(&p.name);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrap(|ui| {
                     let status_col = if p.online {
                         Color::hex(0x34D399)
                     } else {

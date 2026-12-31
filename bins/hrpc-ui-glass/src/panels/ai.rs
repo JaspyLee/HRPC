@@ -60,7 +60,7 @@ impl AiPanel {
             ui.caption(&format!("{nodes_cnt} custom nodes{vram_str}"));
         });
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             if ui.prominent_button("Launch").clicked() {
                 ctx.client.call_rpc(
                     "ai.comfy_launch",

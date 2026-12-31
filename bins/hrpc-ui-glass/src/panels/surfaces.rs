@@ -893,212 +893,212 @@ impl SurfacesPanel {
             ("White", [255, 255, 255]),
         ];
 
-        let cols = ctx.display.columns(ctx.form.kind, ui.available_width(), 420.0, 2);
-        let render_kb = |ui: &mut Ui| {
-            ui.card(|ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("Keyboard Lighting");
-                    ui.space(8.0);
-                    badge_pill(
-                        ui,
-                        if kb_det { "CONNECTED" } else { "NOT DETECTED" },
-                        if kb_det {
-                            Color::hex(0x34D399)
-                        } else {
-                            Color::gray(0.6)
-                        },
-                    );
-                });
-                ui.horizontal_wrap(|ui| {
-                    ui.caption("Backlight Level:");
-                    for lvl in 0..=3u8 {
-                        let lbl = format!("{lvl}");
-                        let btn = if kb_bright == lvl {
-                            ui.prominent_button(&lbl)
-                        } else {
-                            ui.button(&lbl)
-                        };
-                        if btn.clicked() {
-                            ctx.client.call_rpc(
-                                "surfaces.set_keyboard_brightness",
-                                json!({ "level": lvl }),
-                                Some(format!("Keyboard backlight -> {lvl}")),
-                                true,
-                            );
-                        }
+        let render_kb = |ui: &mut Ui, ctx: &mut PanelContext<'_>| {
+            ui.horizontal(|ui| {
+                ui.heading("Keyboard Lighting");
+                ui.space(8.0);
+                badge_pill(
+                    ui,
+                    if kb_det { "CONNECTED" } else { "NOT DETECTED" },
+                    if kb_det {
+                        Color::hex(0x34D399)
+                    } else {
+                        Color::gray(0.6)
+                    },
+                );
+            });
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Backlight Level:");
+                for lvl in 0..=3u8 {
+                    let lbl = format!("{lvl}");
+                    let btn = if kb_bright == lvl {
+                        ui.prominent_button(&lbl)
+                    } else {
+                        ui.button(&lbl)
+                    };
+                    if btn.clicked() {
+                        ctx.client.call_rpc(
+                            "surfaces.set_keyboard_brightness",
+                            json!({ "level": lvl }),
+                            Some(format!("Keyboard backlight -> {lvl}")),
+                            true,
+                        );
                     }
-                });
-                ui.horizontal_wrap(|ui| {
-                    ui.caption("Effect:");
-                    for m in ["Static", "Breathe", "ColorCycle", "Rainbow"] {
-                        let btn = if aura_mode.eq_ignore_ascii_case(m) {
-                            ui.prominent_button(m)
-                        } else {
-                            ui.button(m)
-                        };
-                        if btn.clicked() {
-                            ctx.client.call_rpc(
-                                "surfaces.set_keyboard_rgb",
-                                json!({ "mode": m }),
-                                Some(format!("Keyboard mode -> {m}")),
-                                true,
-                            );
-                        }
+                }
+            });
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Effect:");
+                for m in ["Static", "Breathe", "ColorCycle", "Rainbow"] {
+                    let btn = if aura_mode.eq_ignore_ascii_case(m) {
+                        ui.prominent_button(m)
+                    } else {
+                        ui.button(m)
+                    };
+                    if btn.clicked() {
+                        ctx.client.call_rpc(
+                            "surfaces.set_keyboard_rgb",
+                            json!({ "mode": m }),
+                            Some(format!("Keyboard mode -> {m}")),
+                            true,
+                        );
                     }
-                });
-                ui.horizontal_wrap(|ui| {
-                    ui.caption("Color:");
-                    for (name, rgb) in presets {
-                        if ui.button(*name).clicked() {
-                            ctx.client.call_rpc(
-                                "surfaces.set_keyboard_rgb",
-                                json!({ "color1": rgb }),
-                                Some(format!("Keyboard color -> {name}")),
-                                true,
-                            );
-                        }
+                }
+            });
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Color:");
+                for (name, rgb) in presets {
+                    if ui.button(*name).clicked() {
+                        ctx.client.call_rpc(
+                            "surfaces.set_keyboard_rgb",
+                            json!({ "color1": rgb }),
+                            Some(format!("Keyboard color -> {name}")),
+                            true,
+                        );
                     }
-                });
+                }
             });
         };
 
-        let render_rear = |ui: &mut Ui| {
-            ui.card(|ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("Rear Zone & Device Toggles");
-                    ui.space(8.0);
-                    badge_pill(
-                        ui,
-                        if rear_det { "CONNECTED" } else { "NOT DETECTED" },
-                        if rear_det {
-                            Color::hex(0x34D399)
-                        } else {
-                            Color::gray(0.6)
-                        },
+        let render_rear = |ui: &mut Ui, ctx: &mut PanelContext<'_>| {
+            ui.horizontal(|ui| {
+                ui.heading("Rear Zone & Device Toggles");
+                ui.space(8.0);
+                badge_pill(
+                    ui,
+                    if rear_det { "CONNECTED" } else { "NOT DETECTED" },
+                    if rear_det {
+                        Color::hex(0x34D399)
+                    } else {
+                        Color::gray(0.6)
+                    },
+                );
+            });
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Effect:");
+                for m in ["Static", "Breathe", "ColorCycle", "Rainbow"] {
+                    let btn = if rear_mode.eq_ignore_ascii_case(m) {
+                        ui.prominent_button(m)
+                    } else {
+                        ui.button(m)
+                    };
+                    if btn.clicked() {
+                        ctx.client.call_rpc(
+                            "surfaces.set_rear_rgb",
+                            json!({ "mode": m }),
+                            Some(format!("Rear lighting -> {m}")),
+                            true,
+                        );
+                    }
+                }
+            });
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Color:");
+                for (name, rgb) in presets {
+                    if ui.button(*name).clicked() {
+                        ctx.client.call_rpc(
+                            "surfaces.set_rear_rgb",
+                            json!({ "color": rgb }),
+                            Some(format!("Rear color -> {name}")),
+                            true,
+                        );
+                    }
+                }
+            });
+            ui.separator();
+            ui.horizontal_wrap(|ui| {
+                if ui
+                    .button(if fn_lock { "Fn-Lock: ON" } else { "Fn-Lock: OFF" })
+                    .clicked()
+                {
+                    ctx.client.call_rpc(
+                        "surfaces.set_device_toggles",
+                        json!({ "fn_lock": !fn_lock }),
+                        Some(format!("Fn-Lock -> {}", !fn_lock)),
+                        true,
                     );
-                });
-                ui.horizontal_wrap(|ui| {
-                    ui.caption("Effect:");
-                    for m in ["Static", "Breathe", "ColorCycle", "Rainbow"] {
-                        let btn = if rear_mode.eq_ignore_ascii_case(m) {
-                            ui.prominent_button(m)
-                        } else {
-                            ui.button(m)
-                        };
-                        if btn.clicked() {
-                            ctx.client.call_rpc(
-                                "surfaces.set_rear_rgb",
-                                json!({ "mode": m }),
-                                Some(format!("Rear lighting -> {m}")),
-                                true,
-                            );
-                        }
-                    }
-                });
-                ui.horizontal_wrap(|ui| {
-                    ui.caption("Color:");
-                    for (name, rgb) in presets {
-                        if ui.button(*name).clicked() {
-                            ctx.client.call_rpc(
-                                "surfaces.set_rear_rgb",
-                                json!({ "color": rgb }),
-                                Some(format!("Rear color -> {name}")),
-                                true,
-                            );
-                        }
-                    }
-                });
+                }
+                if ui
+                    .button(if status_led {
+                        "Status LED: ON"
+                    } else {
+                        "Status LED: OFF"
+                    })
+                    .clicked()
+                {
+                    ctx.client.call_rpc(
+                        "surfaces.set_device_toggles",
+                        json!({ "status_led": !status_led }),
+                        Some(format!("Status LED -> {}", !status_led)),
+                        true,
+                    );
+                }
+                if ui
+                    .button(if boot_sound {
+                        "Boot Sound: ON"
+                    } else {
+                        "Boot Sound: OFF"
+                    })
+                    .clicked()
+                {
+                    ctx.client.call_rpc(
+                        "surfaces.set_device_toggles",
+                        json!({ "boot_sound": !boot_sound }),
+                        Some(format!("Boot Sound -> {}", !boot_sound)),
+                        true,
+                    );
+                }
+            });
+            if ctx.snap.has_capability("side_button") || st.get("side_button_action").is_some() {
+                let cur_act = st
+                    .get("side_button_action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("toggle_window");
                 ui.separator();
+                ui.caption("Hardware Action Button:");
                 ui.horizontal_wrap(|ui| {
-                    if ui
-                        .button(if fn_lock { "Fn-Lock: ON" } else { "Fn-Lock: OFF" })
-                        .clicked()
-                    {
-                        ctx.client.call_rpc(
-                            "surfaces.set_device_toggles",
-                            json!({ "fn_lock": !fn_lock }),
-                            Some(format!("Fn-Lock -> {}", !fn_lock)),
-                            true,
-                        );
-                    }
-                    if ui
-                        .button(if status_led {
-                            "Status LED: ON"
+                    for (key, lbl) in [
+                        ("toggle_window", "Toggle UI"),
+                        ("cycle_performance", "Cycle Mode"),
+                        ("toggle_refresh_rate", "Toggle Hz"),
+                        ("toggle_builtin_display", "Toggle Panel"),
+                        ("toggle_backlight", "Backlight"),
+                        ("none", "Off"),
+                    ] {
+                        let btn = if cur_act.eq_ignore_ascii_case(key) {
+                            ui.prominent_button(lbl)
                         } else {
-                            "Status LED: OFF"
-                        })
-                        .clicked()
-                    {
-                        ctx.client.call_rpc(
-                            "surfaces.set_device_toggles",
-                            json!({ "status_led": !status_led }),
-                            Some(format!("Status LED -> {}", !status_led)),
-                            true,
-                        );
-                    }
-                    if ui
-                        .button(if boot_sound {
-                            "Boot Sound: ON"
-                        } else {
-                            "Boot Sound: OFF"
-                        })
-                        .clicked()
-                    {
-                        ctx.client.call_rpc(
-                            "surfaces.set_device_toggles",
-                            json!({ "boot_sound": !boot_sound }),
-                            Some(format!("Boot Sound -> {}", !boot_sound)),
-                            true,
-                        );
+                            ui.button(lbl)
+                        };
+                        if btn.clicked() {
+                            ctx.client.call_rpc(
+                                "surfaces.set_side_button",
+                                json!({ "action": key }),
+                                Some(format!("Action button -> {lbl}")),
+                                true,
+                            );
+                        }
                     }
                 });
-                if ctx.snap.has_capability("side_button") || st.get("side_button_action").is_some() {
-                    let cur_act = st
-                        .get("side_button_action")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("toggle_window");
-                    ui.separator();
-                    ui.caption("Hardware Action Button:");
-                    ui.horizontal_wrap(|ui| {
-                        for (key, lbl) in [
-                            ("toggle_window", "Toggle UI"),
-                            ("cycle_performance", "Cycle Mode"),
-                            ("toggle_refresh_rate", "Toggle Hz"),
-                            ("toggle_builtin_display", "Toggle Panel"),
-                            ("toggle_backlight", "Backlight"),
-                            ("none", "Off"),
-                        ] {
-                            let btn = if cur_act.eq_ignore_ascii_case(key) {
-                                ui.prominent_button(lbl)
-                            } else {
-                                ui.button(lbl)
-                            };
-                            if btn.clicked() {
-                                ctx.client.call_rpc(
-                                    "surfaces.set_side_button",
-                                    json!({ "action": key }),
-                                    Some(format!("Action button -> {lbl}")),
-                                    true,
-                                );
-                            }
-                        }
-                    });
-                }
-            });
+            }
         };
 
-        if cols >= 2 {
-            ui.grid(2, 10.0, |ui, col| {
-                if col == 0 {
-                    render_kb(ui);
-                } else {
-                    render_rear(ui);
-                }
-            });
-        } else {
-            render_kb(ui);
-            render_rear(ui);
-        }
+        const PORTABLE_SPECS: &[TileSpec] = &[
+            TileSpec {
+                id: "keyboard_rgb",
+                default_width_frac: 0.5,
+                min_width_pt: 300.0,
+            },
+            TileSpec {
+                id: "rear_rgb",
+                default_width_frac: 0.5,
+                min_width_pt: 300.0,
+            },
+        ];
+        render_modular_grid(ui, ctx, "surfaces", PORTABLE_SPECS, |ui, ctx, id| match id {
+            "keyboard_rgb" => render_kb(ui, ctx),
+            "rear_rgb" => render_rear(ui, ctx),
+            _ => {}
+        });
     }
 }
 

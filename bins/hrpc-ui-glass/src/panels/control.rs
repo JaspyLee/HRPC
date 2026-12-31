@@ -51,7 +51,15 @@ pub struct ControlPanel {
     custom_fans: bool,
     auto_power_switch: bool,
     sched_idx: usize,
+    spl_w: f32,
+    sppt_w: f32,
+    fppt_w: f32,
+    apu_co_cpu: f32,
+    apu_co_igpu: f32,
+    apu_temp_limit: f32,
+    apu_smu_apply: bool,
     charge_limit_pct: f32,
+    vram_idx: usize,
     synced_limits: bool,
     synced_thermal: bool,
     supply_idx: usize,
@@ -83,7 +91,7 @@ impl ControlPanel {
                 ui.caption(backend);
             });
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 for (key, label) in [
                     ("silent", "Silent (Eco)"),
                     ("balanced", "Balanced"),
@@ -450,6 +458,109 @@ impl ControlPanel {
                 });
             }
 
+            if ctx.snap.has_capability("apu_tdp") {
+                let min_w = tuning
+                    .and_then(|v| v.get("min_watts").and_then(|x| x.as_f64()))
+                    .unwrap_or(5.0) as f32;
+                let max_w = tuning
+                    .and_then(|v| v.get("max_watts").and_then(|x| x.as_f64()))
+                    .unwrap_or(93.0) as f32;
+                ui.separator();
+                ui.label(&format!(
+                    "APU Power Limits — SPL {:.0}W  •  sPPT {:.0}W  •  fPPT {:.0}W",
+                    self.spl_w, self.sppt_w, self.fppt_w
+                ));
+                ui.add(Slider::new(&mut self.spl_w, min_w..=max_w).step(1.0).width(slider_w));
+                ui.add(Slider::new(&mut self.sppt_w, min_w..=max_w).step(1.0).width(slider_w));
+                ui.add(Slider::new(&mut self.fppt_w, min_w..=max_w).step(1.0).width(slider_w));
+                if ui.prominent_button("Apply TDP Limits").clicked() {
+                    ctx.client.call_rpc(
+                        "tuning.set_tdp",
+                        json!({
+                            "spl_watts": self.spl_w.round() as u32,
+                            "sppt_watts": self.sppt_w.round() as u32,
+                            "fppt_watts": self.fppt_w.round() as u32,
+                        }),
+                        Some(format!(
+                            "TDP -> {:.0}/{:.0}/{:.0}W",
+                            self.spl_w, self.sppt_w, self.fppt_w
+                        )),
+                        true,
+                    );
+                }
+            }
+
+            if ctx.snap.has_capability("apu_smu") {
+                let smu_ok = tuning
+                    .and_then(|v| v.get("smu_connected").and_then(|x| x.as_bool()))
+                    .unwrap_or(false);
+                let smu_label = tuning
+                    .and_then(|v| v.get("smu_status").and_then(|x| x.as_str()))
+                    .unwrap_or("Unavailable");
+                let smu_info = tuning
+                    .and_then(|v| v.get("smu_info").and_then(|x| x.as_str()))
+                    .unwrap_or("");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.subheading("APU Curve Optimizer & Thermal Cap");
+                    ui.space(6.0);
+                    badge_pill(
+                        ui,
+                        smu_label,
+                        if smu_ok {
+                            Color::hex(0x34D399)
+                        } else {
+                            Color::hex(0xFBBF24)
+                        },
+                    );
+                });
+                if !smu_info.is_empty() {
+                    ui.caption(smu_info);
+                }
+                ui.toggle(&mut self.apu_smu_apply, "Apply SMU tuning with profile");
+                ui.label(&format!("CPU Undervolt: {:.0}", self.apu_co_cpu));
+                ui.add(
+                    Slider::new(&mut self.apu_co_cpu, -40.0..=0.0)
+                        .step(1.0)
+                        .width(slider_w),
+                );
+                ui.label(&format!("iGPU Undervolt: {:.0}", self.apu_co_igpu));
+                ui.add(
+                    Slider::new(&mut self.apu_co_igpu, -30.0..=0.0)
+                        .step(1.0)
+                        .width(slider_w),
+                );
+                ui.label(&format!("Temp Limit: {:.0}°C", self.apu_temp_limit));
+                ui.add(
+                    Slider::new(&mut self.apu_temp_limit, 60.0..=95.0)
+                        .step(1.0)
+                        .width(slider_w),
+                );
+                ui.horizontal_wrap(|ui| {
+                    if ui.prominent_button("Apply SMU Tuning").clicked() {
+                        ctx.client.call_rpc(
+                            "tuning.set_smu",
+                            json!({
+                                "apply_smu": self.apu_smu_apply,
+                                "cpu_undervolt": self.apu_co_cpu.round() as i32,
+                                "igpu_undervolt": self.apu_co_igpu.round() as i32,
+                                "cpu_temp_limit": self.apu_temp_limit.round() as u32,
+                            }),
+                            Some("SMU tuning applied".into()),
+                            true,
+                        );
+                    }
+                    if !smu_ok && ui.button("Reconnect SMU").clicked() {
+                        ctx.client.call_rpc(
+                            "tuning.smu_reconnect",
+                            json!({}),
+                            Some("SMU reconnect attempted".into()),
+                            true,
+                        );
+                    }
+                });
+            }
+
             if ctx.snap.has_capability("fan_pwm_experimental") {
                 ui.horizontal(|ui| {
                     if ui.button("Probe SMM Fan").clicked() {
@@ -526,7 +637,7 @@ impl ControlPanel {
             }
 
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrap(|ui| {
                 if ComboBox::new(&mut self.preset_idx, PRESET_LABELS)
                     .width(155.0)
                     .show(ui)
@@ -571,6 +682,227 @@ impl ControlPanel {
             });
         }
     }
+
+    fn render_portable_tile(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let tuning = ctx.snap.rpc("tuning.status");
+        let tel = ctx.snap.rpc("telemetry.snapshot");
+        let has_bat = ctx.snap.has_capability("battery_limit");
+        let has_gpu_mode = ctx.snap.has_capability("gpu_mode");
+        let has_vram = ctx.snap.has_capability("vram_alloc");
+        let slider_w = ctx.display.slider_width(ui.available_width());
+
+        ui.heading("Portable Power & GPU");
+        if has_bat {
+            let bat_pct = tel
+                .and_then(|t| {
+                    t.pointer("/battery/percent")
+                        .or_else(|| t.pointer("/battery/capacity_pct"))
+                        .and_then(|v| v.as_u64())
+                })
+                .unwrap_or(0);
+            let full_once = tuning
+                .and_then(|t| t.get("charge_full_once").and_then(|v| v.as_bool()))
+                .unwrap_or(false);
+            let src = tel
+                .and_then(|t| t.get("power_source_label").and_then(|v| v.as_str()))
+                .unwrap_or("DC");
+            ui.horizontal_wrap(|ui| {
+                ui.secondary(&format!("Battery: {bat_pct}%"));
+                ui.space(6.0);
+                badge_pill(ui, src, ui.ctx.theme.accent);
+            });
+            ui.label(&format!("Charge Limit Cap: {:.0}%", self.charge_limit_pct));
+            ui.add(
+                Slider::new(&mut self.charge_limit_pct, 40.0..=100.0)
+                    .step(5.0)
+                    .width(slider_w),
+            );
+            ui.horizontal_wrap(|ui| {
+                if ui.prominent_button("Apply Charge Cap").clicked() {
+                    ctx.client.call_rpc(
+                        "tuning.set_battery_limit",
+                        json!({ "limit": self.charge_limit_pct.round() as u8, "charge_full_once": false }),
+                        Some(format!("Charge cap -> {:.0}%", self.charge_limit_pct)),
+                        true,
+                    );
+                }
+                if ui
+                    .button(if full_once {
+                        "Cancel 100% Once"
+                    } else {
+                        "Charge 100% Once"
+                    })
+                    .clicked()
+                {
+                    ctx.client.call_rpc(
+                        "tuning.set_battery_limit",
+                        json!({ "charge_full_once": !full_once }),
+                        Some(if full_once {
+                            "Charge cap restored".into()
+                        } else {
+                            "Charging to 100% once".into()
+                        }),
+                        true,
+                    );
+                }
+            });
+        }
+
+        if has_gpu_mode {
+            let cur_gpu = tuning
+                .and_then(|t| t.get("gpu_mode").and_then(|v| v.as_str()))
+                .unwrap_or("standard");
+            let eco_supported = tuning
+                .and_then(|t| t.get("gpu_eco_supported").and_then(|v| v.as_bool()))
+                .unwrap_or(false);
+            ui.separator();
+            ui.horizontal_wrap(|ui| {
+                ui.caption(if eco_supported {
+                    "GPU Mode:"
+                } else {
+                    "GPU Mode (Unified APU):"
+                });
+                for (key, lbl) in [
+                    ("eco", "Eco"),
+                    ("standard", "Standard"),
+                    ("optimized", "Optimized"),
+                ] {
+                    let btn = if cur_gpu.eq_ignore_ascii_case(key) {
+                        ui.prominent_button(lbl)
+                    } else {
+                        ui.button(lbl)
+                    };
+                    if btn.clicked() {
+                        ctx.client.call_rpc(
+                            "tuning.set_gpu_mode",
+                            json!({ "mode": key }),
+                            Some(format!("GPU mode -> {lbl}")),
+                            true,
+                        );
+                    }
+                }
+            });
+        }
+
+        if has_vram
+            && let Some(opts) = tuning
+                .and_then(|t| t.pointer("/vram_config/options").and_then(|v| v.as_array()))
+            && !opts.is_empty()
+        {
+            let labels: Vec<String> = opts
+                .iter()
+                .filter_map(|o| o.get(1).and_then(|s| s.as_str()).map(|s| s.to_string()))
+                .collect();
+            let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            if self.vram_idx >= label_refs.len() {
+                self.vram_idx = 0;
+            }
+            ui.separator();
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Unified VRAM:");
+                ComboBox::new(&mut self.vram_idx, &label_refs)
+                    .width(120.0)
+                    .show(ui);
+                if ui.button("Apply (Reboot)").clicked()
+                    && let Some(raw_val) = opts
+                        .get(self.vram_idx)
+                        .and_then(|o| o.get(0).and_then(|v| v.as_u64()))
+                {
+                    ctx.client.call_rpc(
+                        "tuning.set_vram",
+                        json!({ "raw_value": raw_val }),
+                        Some("VRAM allocation queued (reboot required)".into()),
+                        true,
+                    );
+                }
+            });
+        }
+    }
+
+    fn render_ops_tile(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
+        let ops = ctx.snap.rpc("ops.status");
+        let svcs = ctx.snap.rpc("ops.services");
+        let upd = ctx.snap.rpc("ops.updates");
+        let keep_awake = ops
+            .and_then(|v| v.get("keep_awake").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+        let running_svcs = svcs
+            .and_then(|v| v.get("running_count").and_then(|x| x.as_u64()))
+            .or_else(|| ops.and_then(|v| v.get("services_running").and_then(|x| x.as_u64())))
+            .unwrap_or(0);
+        let new_upd = upd
+            .and_then(|v| v.get("new_count").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        let upd_loading = upd
+            .and_then(|v| v.get("loading").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+
+        ui.horizontal_wrap(|ui| {
+            ui.heading("System Ops & Keep-Awake");
+            ui.space(8.0);
+            if ctx.snap.has_capability("keep_awake") {
+                badge_pill(
+                    ui,
+                    if keep_awake { "AWAKE" } else { "NORMAL SLEEP" },
+                    if keep_awake {
+                        Color::hex(0x38BDF8)
+                    } else {
+                        Color::gray(0.6)
+                    },
+                );
+            }
+        });
+        ui.horizontal_wrap(|ui| {
+            if ctx.snap.has_capability("keep_awake") {
+                let lbl = if keep_awake {
+                    "Disable Keep-Awake"
+                } else {
+                    "Enable Keep-Awake"
+                };
+                if ui.button(lbl).clicked() {
+                    ctx.client.call_rpc(
+                        "ops.keep_awake",
+                        json!({ "enabled": !keep_awake }),
+                        Some(format!("Keep-Awake -> {}", !keep_awake)),
+                        true,
+                    );
+                }
+            }
+            if ctx.snap.has_capability("os_services") {
+                let next_act = if running_svcs > 0 { "stop" } else { "start" };
+                let lbl = if running_svcs > 0 {
+                    format!("Stop Vendor Services ({running_svcs})")
+                } else {
+                    "Start Vendor Services".into()
+                };
+                if ui.button(&lbl).clicked() {
+                    ctx.client.call_rpc(
+                        "ops.toggle_asus_services",
+                        json!({ "action": next_act }),
+                        Some(format!("Vendor services -> {next_act}")),
+                        true,
+                    );
+                }
+            }
+            if ctx.snap.has_capability("driver_updates") {
+                let lbl = if upd_loading {
+                    "Checking Updates…".into()
+                } else if new_upd > 0 {
+                    format!("Updates ({new_upd} new)")
+                } else {
+                    "Check Updates".into()
+                };
+                if ui.button(&lbl).clicked() {
+                    ctx.client.call_rpc(
+                        "ops.check_updates",
+                        json!({}),
+                        Some("Update check started".into()),
+                        true,
+                    );
+                }
+            }
+        });
+    }
 }
 
 impl GlassPanel for ControlPanel {
@@ -588,6 +920,16 @@ impl GlassPanel for ControlPanel {
 
     fn is_available(&self, _snap: &UiSnapshot) -> bool {
         true
+    }
+
+    fn poll_methods(&self, snap: &UiSnapshot) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if snap.module_enabled("ops") {
+            v.push("ops.status");
+            v.push("ops.services");
+            v.push("ops.updates");
+        }
+        v
     }
 
     fn render(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
@@ -633,9 +975,38 @@ impl GlassPanel for ControlPanel {
             let raw_lim = t
                 .get("configured_charge_limit_pct")
                 .or_else(|| t.get("charge_limit_pct"))
+                .or_else(|| t.get("charge_limit"))
                 .and_then(|v| v.as_f64())
                 .unwrap_or(100.0) as f32;
             self.charge_limit_pct = if raw_lim <= 0.0 { 100.0 } else { raw_lim.clamp(40.0, 100.0) };
+            self.spl_w = t
+                .pointer("/profile/spl_watts")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(50.0) as f32;
+            self.sppt_w = t
+                .pointer("/profile/sppt_watts")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(62.0) as f32;
+            self.fppt_w = t
+                .pointer("/profile/fppt_watts")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(84.0) as f32;
+            self.apu_smu_apply = t
+                .pointer("/profile/apply_smu")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            self.apu_co_cpu = t
+                .pointer("/profile/cpu_undervolt")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32;
+            self.apu_co_igpu = t
+                .pointer("/profile/igpu_undervolt")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32;
+            self.apu_temp_limit = t
+                .pointer("/profile/cpu_temp_limit")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(95.0) as f32;
             self.tdp_spl_w = t
                 .get("ppt_spl_w")
                 .or_else(|| t.pointer("/profile/spl_w"))
@@ -738,6 +1109,28 @@ impl GlassPanel for ControlPanel {
                 min_width_pt: 320.0,
             });
         }
+        if ctx.snap.has_capability("battery_limit")
+            || ctx.snap.has_capability("gpu_mode")
+            || ctx.snap.has_capability("vram_alloc")
+        {
+            specs.push(TileSpec {
+                id: "portable",
+                default_width_frac: 0.5,
+                min_width_pt: 300.0,
+            });
+        }
+        if ctx.snap.has_module("ops")
+            && ctx.snap.module_enabled("ops")
+            && (ctx.snap.has_capability("keep_awake")
+                || ctx.snap.has_capability("os_services")
+                || ctx.snap.has_capability("driver_updates"))
+        {
+            specs.push(TileSpec {
+                id: "ops",
+                default_width_frac: 0.5,
+                min_width_pt: 280.0,
+            });
+        }
 
         let tel_opt = ctx.snap.rpc("telemetry.snapshot").cloned();
         let has_fans = tel_opt.as_ref().is_some_and(|tel| {
@@ -783,6 +1176,8 @@ impl GlassPanel for ControlPanel {
         render_modular_grid(ui, ctx, "control", &specs, |ui, ctx, tile_id| match tile_id {
             "tuning" => self.render_tuning_card(ui, ctx),
             "power" => self.render_power_card(ui, ctx),
+            "portable" => self.render_portable_tile(ui, ctx),
+            "ops" => self.render_ops_tile(ui, ctx),
             "cpu" => {
                 if let Some(ref tel) = tel_opt {
                     ui.subheading("Processor / APU");
@@ -881,6 +1276,7 @@ impl GlassPanel for ControlPanel {
                 }) {
                     let soc = bat
                         .get("capacity_pct")
+                        .or_else(|| bat.get("percent"))
                         .and_then(|v| v.as_u64())
                         .map(|c| format!("{c}%"))
                         .unwrap_or_else(|| "—".into());

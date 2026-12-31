@@ -40,7 +40,7 @@ impl PeripheralsPanel {
             }
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrap(|ui| {
             if ui.button("Scan").clicked() {
                 ctx.client.call_rpc("peripherals.refresh", json!({}), None, true);
             }
@@ -170,8 +170,71 @@ impl PeripheralsPanel {
                 }
             });
         }
-        ui.horizontal(|ui| {
-            if ui.prominent_button("Toggle 60 / Max Hz").clicked() {
+        if let Some(rates) = av
+            .and_then(|v| v.pointer("/display/available_hz").and_then(|x| x.as_array()))
+            && !rates.is_empty()
+        {
+            let cur_hz = av
+                .and_then(|v| v.pointer("/display/current_hz").and_then(|x| x.as_u64()))
+                .unwrap_or(0);
+            ui.horizontal_wrap(|ui| {
+                ui.caption("Refresh:");
+                for r in rates.iter().filter_map(|v| v.as_u64()) {
+                    let lbl = format!("{r} Hz");
+                    let btn = if r == cur_hz {
+                        ui.prominent_button(&lbl)
+                    } else {
+                        ui.button(&lbl)
+                    };
+                    if btn.clicked() {
+                        ctx.client.call_rpc(
+                            "av.set_hz",
+                            json!({ "hz": r }),
+                            Some(format!("Display -> {r} Hz")),
+                            true,
+                        );
+                    }
+                }
+            });
+        }
+        if ctx.snap.has_capability("panel_power_off") {
+            let vdd_ready = av
+                .and_then(|v| v.pointer("/builtin_display/vdd_ready").and_then(|x| x.as_bool()))
+                .unwrap_or(false);
+            let vdd_label = av
+                .and_then(|v| v.pointer("/builtin_display/vdd_label").and_then(|x| x.as_str()))
+                .unwrap_or("Display Power");
+            let powered_off = av
+                .and_then(|v| v.pointer("/builtin_display/powered_off").and_then(|x| x.as_bool()))
+                .unwrap_or(false);
+            ui.horizontal_wrap(|ui| {
+                badge_pill(
+                    ui,
+                    vdd_label,
+                    if vdd_ready {
+                        Color::hex(0x34D399)
+                    } else {
+                        Color::hex(0xFBBF24)
+                    },
+                );
+                ui.space(6.0);
+                let lbl = if powered_off {
+                    "Wake Built-In Panel"
+                } else {
+                    "Turn Off Built-In Panel"
+                };
+                if ui.button(lbl).clicked() {
+                    ctx.client.call_rpc(
+                        "av.toggle_panel",
+                        json!({}),
+                        Some("Toggled built-in panel".into()),
+                        true,
+                    );
+                }
+            });
+        }
+        ui.horizontal_wrap(|ui| {
+            if ui.prominent_button("Toggle Min / Max Hz").clicked() {
                 ctx.client.call_rpc(
                     "av.toggle_hz",
                     json!({}),
@@ -179,7 +242,36 @@ impl PeripheralsPanel {
                     true,
                 );
             }
-            if ctx.snap.has_capability("tv_wake")
+            if ctx.snap.has_capability("display_overdrive") {
+                let od = av
+                    .and_then(|v| v.get("overdrive").and_then(|x| x.as_bool()))
+                    .unwrap_or(false);
+                if ui
+                    .button(if od { "Overdrive: ON" } else { "Overdrive: OFF" })
+                    .clicked()
+                {
+                    ctx.client.call_rpc(
+                        "av.set_overdrive",
+                        json!({ "enabled": !od }),
+                        Some(format!("Overdrive -> {}", !od)),
+                        true,
+                    );
+                }
+                let auto_hz = av
+                    .and_then(|v| v.get("auto_refresh_rate").and_then(|x| x.as_bool()))
+                    .unwrap_or(false);
+                if ui
+                    .button(if auto_hz { "Auto Hz: ON" } else { "Auto Hz: OFF" })
+                    .clicked()
+                {
+                    ctx.client.call_rpc(
+                        "av.set_auto_hz",
+                        json!({ "enabled": !auto_hz }),
+                        Some(format!("Auto Hz -> {}", !auto_hz)),
+                        true,
+                    );
+                }
+            } else if ctx.snap.has_capability("tv_wake")
                 && ui.button("Wake Display / TV").clicked()
             {
                 ctx.client.call_rpc(
