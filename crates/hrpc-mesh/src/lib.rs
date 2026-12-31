@@ -76,19 +76,34 @@ pub fn parse_tailscale_peers(raw_json: &str) -> Vec<PeerInfo> {
 }
 
 fn discover_tailscale_candidates() -> Vec<PeerInfo> {
-    let mut cmd = Command::new("tailscale");
-    cmd.args(["status", "--json"]);
-    hrpc_hal::hide_console_command(&mut cmd);
-    let Ok(output) = cmd.output() else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
+    #[cfg(target_os = "macos")]
+    let bins = [
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/usr/local/bin/tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "tailscale",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let bins = ["tailscale"];
+
+    for bin in bins {
+        let mut cmd = Command::new(bin);
+        cmd.args(["status", "--json"]);
+        hrpc_hal::hide_console_command(&mut cmd);
+        let Ok(output) = cmd.output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let Ok(raw) = String::from_utf8(output.stdout) else {
+            continue;
+        };
+        if serde_json::from_str::<Value>(&raw).is_ok() {
+            return parse_tailscale_peers(&raw);
+        }
     }
-    let Ok(raw) = String::from_utf8(output.stdout) else {
-        return Vec::new();
-    };
-    parse_tailscale_peers(&raw)
+    Vec::new()
 }
 
 fn push_unique_alias(peer: &mut PeerInfo, candidate: &str) {

@@ -225,6 +225,27 @@ impl PlatformProfile {
             thermal_load_c: 80.0,
         }
     }
+
+    pub fn apple_silicon_desktop() -> Self {
+        Self {
+            id: "apple-silicon-desktop",
+            name: "Apple Silicon Desktop",
+            base_board_w: 2.2,
+            vrm_efficiency: 0.93,
+            psu_rated_w: 155.0,
+            psu_quiescent_w: 0.8,
+            dc_harness_ohm: 0.025,
+            default_supply: SupplyMode::BarrelAdapter,
+            display_base_w: 0.0,
+            display_hz_extra_w: 0.0,
+            fan_max_rpm: 4900.0,
+            fan_max_w_each: 1.5,
+            idle_apu_w: 3.0,
+            typical_tdp_w: 40.0,
+            thermal_idle_c: 36.0,
+            thermal_load_c: 92.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]

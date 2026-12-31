@@ -21,6 +21,7 @@ pub enum PlatformPreset {
     RogAllyX,
     RogFlowZ13,
     GenericDesktop,
+    AppleSiliconDesktop,
 }
 
 impl PlatformPreset {
@@ -30,6 +31,7 @@ impl PlatformPreset {
             PlatformPreset::RogAllyX => PlatformProfile::rog_ally_x(),
             PlatformPreset::RogFlowZ13 => PlatformProfile::rog_flow_z13(),
             PlatformPreset::GenericDesktop => PlatformProfile::generic_desktop(),
+            PlatformPreset::AppleSiliconDesktop => PlatformProfile::apple_silicon_desktop(),
         };
         if psu_rated_w > 0.0 {
             p.psu_rated_w = psu_rated_w;
@@ -72,6 +74,9 @@ fn parse_preset(s: &str) -> Option<PlatformPreset> {
         "rog_ally_x" | "rogallyx" | "ally_x" => Some(PlatformPreset::RogAllyX),
         "rog_flow_z13" | "rogflowz13" | "flow_z13" => Some(PlatformPreset::RogFlowZ13),
         "generic_desktop" | "genericdesktop" | "generic" => Some(PlatformPreset::GenericDesktop),
+        "apple_silicon_desktop" | "applesilicondesktop" | "mac_mini" | "apple_silicon" => {
+            Some(PlatformPreset::AppleSiliconDesktop)
+        }
         _ => None,
     }
 }
@@ -107,11 +112,19 @@ impl PowerModuleConfig {
         let mut out = Self {
             preset: default_preset,
             psu_rated_w: default_preset.to_profile(0.0).psu_rated_w,
+            peripherals_w: if default_preset == PlatformPreset::AppleSiliconDesktop {
+                0.0
+            } else {
+                8.0
+            },
             ..Self::default()
         };
         if let Some(s) = cfg.module_str("power", "preset").and_then(parse_preset) {
             out.preset = s;
             out.psu_rated_w = s.to_profile(0.0).psu_rated_w;
+            if s == PlatformPreset::AppleSiliconDesktop {
+                out.peripherals_w = 0.0;
+            }
         }
         if let Some(s) = cfg
             .module_str("power", "supply_mode")
@@ -470,5 +483,46 @@ allow_fuzzy_inference = true
             .unwrap();
         assert_eq!(e2.wall_w, 0.0);
         assert!(e2.session_wh >= wh_before);
+    }
+
+    #[test]
+    fn apple_silicon_desktop_barrel_155w_idle_and_load() {
+        let raw = r#"
+[modules.power]
+enabled = true
+supply_mode = "barrel"
+psu_rated_w = 155.0
+wall_path = "direct_outlet"
+allow_fuzzy_inference = true
+"#;
+        let cfg = hrpc_core::HrpcConfig::from_toml_str(raw).unwrap();
+        let pcfg = PowerModuleConfig::from_hrpc_config(&cfg, PlatformPreset::AppleSiliconDesktop);
+        assert_eq!(pcfg.preset, PlatformPreset::AppleSiliconDesktop);
+        assert_eq!(pcfg.supply, SupplyMode::BarrelAdapter);
+        assert_eq!(pcfg.wall_path, WallPathMode::DirectOutlet);
+        assert_eq!(pcfg.psu_rated_w, 155.0);
+
+        let m = PowerModule::new(pcfg);
+        m.start(SlotRole::Active).unwrap();
+        let idle = m
+            .ingest(PowerTelemetryInput {
+                apu_package_w: None,
+                cpu_temp_c: Some(38.0),
+                cpu_util_pct: Some(6.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(idle.wall_w >= 5.0 && idle.wall_w <= 15.0, "idle wall={}", idle.wall_w);
+
+        let load = m
+            .ingest(PowerTelemetryInput {
+                apu_package_w: Some(28.0),
+                dgpu_power_w: Some(8.0),
+                cpu_temp_c: Some(72.0),
+                cpu_util_pct: Some(85.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(load.wall_w >= 35.0 && load.wall_w <= 60.0, "load wall={}", load.wall_w);
     }
 }

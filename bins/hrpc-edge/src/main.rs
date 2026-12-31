@@ -582,9 +582,40 @@ fn acquire_single_instance() -> bool {
     true
 }
 
+#[cfg(unix)]
+fn acquire_single_instance() -> bool {
+    use std::os::unix::io::AsRawFd;
+    use std::sync::OnceLock;
+    static EDGE_LOCK: OnceLock<fs::File> = OnceLock::new();
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+
+    let lock_path = hrpc_hal::runtime_dir().join("hrpc-edge.lock");
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let Ok(file) = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+    else {
+        return true;
+    };
+    if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+        return false;
+    }
+    let _ = EDGE_LOCK.set(file);
+    true
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", unix))]
     if !acquire_single_instance() {
         return;
     }

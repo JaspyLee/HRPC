@@ -10,6 +10,7 @@ members = [
     "modules/hrpc-mod-x3d-hw",
     "modules/hrpc-mod-ally-hw",
     "modules/hrpc-mod-z13-hw",
+    "modules/hrpc-mod-macos-hw",
     "modules/hrpc-mod-ai",
     "modules/hrpc-mod-lmrunner",
     "bins/hrpc-edge",
@@ -87,6 +88,7 @@ hrpc-mod-power = { path = "modules/hrpc-mod-power" }
 hrpc-mod-x3d-hw = { path = "modules/hrpc-mod-x3d-hw" }
 hrpc-mod-ally-hw = { path = "modules/hrpc-mod-ally-hw" }
 hrpc-mod-z13-hw = { path = "modules/hrpc-mod-z13-hw" }
+hrpc-mod-macos-hw = { path = "modules/hrpc-mod-macos-hw" }
 hrpc-mod-ai = { path = "modules/hrpc-mod-ai" }
 hrpc-mod-lmrunner = { path = "modules/hrpc-mod-lmrunner" }
 rust-glass = { path = "vendor/rust-glass" }

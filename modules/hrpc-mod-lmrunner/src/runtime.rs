@@ -287,7 +287,14 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
     #[cfg(unix)]
     {
-        Path::new(&format!("/proc/{pid}")).exists()
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let rc = unsafe { kill(pid as i32, 0) };
+        if rc == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(1)
     }
 }
 
@@ -958,6 +965,12 @@ llamacpp:requests_deferred 0
         assert_eq!(m.kv_cache_tokens, Some(16384));
         assert_eq!(m.requests_processing, Some(1));
         assert_eq!(m.requests_deferred, Some(0));
+    }
+
+    #[test]
+    fn current_pid_is_alive() {
+        assert!(is_pid_alive(std::process::id()));
+        assert!(!is_pid_alive(0));
     }
 
     #[test]

@@ -41,6 +41,19 @@ pub fn hostname() -> String {
                 return trimmed.to_string();
             }
         }
+        unsafe extern "C" {
+            fn gethostname(name: *mut std::ffi::c_char, len: usize) -> i32;
+        }
+        let mut buf = [0u8; 256];
+        if unsafe { gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            if let Ok(s) = std::str::from_utf8(&buf[..end]) {
+                let clean = s.trim().strip_suffix(".local").unwrap_or(s.trim());
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
     }
     "hrpc-node".to_string()
 }
@@ -58,7 +71,7 @@ pub fn config_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         std::env::var_os("HOME")
-            .map(|p| PathBuf::from(p).join("Library/Application Support/HRPC"))
+            .map(|p| PathBuf::from(p).join("Library/Application Support/hrpc"))
             .unwrap_or_else(|| PathBuf::from(".").join("hrpc-config"))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -167,7 +180,7 @@ pub fn ipc_socket_path() -> PathBuf {
     }
 }
 
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn percent_encode_trash_path(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let mut out = String::with_capacity(raw.len());
@@ -183,7 +196,7 @@ fn percent_encode_trash_path(path: &Path) -> String {
     out
 }
 
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn format_deletion_date(now: std::time::SystemTime) -> String {
     let secs = now
         .duration_since(std::time::UNIX_EPOCH)
@@ -208,7 +221,7 @@ fn format_deletion_date(now: std::time::SystemTime) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}")
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
@@ -338,12 +351,220 @@ fn default_trash_root() -> PathBuf {
         .unwrap_or_else(|| data_dir().join("Trash"))
 }
 
+/// Non-destructive Trash move helper operating on an explicit trash directory (macOS).
+#[cfg(target_os = "macos")]
+pub fn trash_delete_in(path: &Path, trash_root: &Path) -> Result<PathBuf, String> {
+    if !path.exists() && path.symlink_metadata().is_err() {
+        return Err(format!("trash source does not exist: {}", path.display()));
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("current_dir: {e}"))?
+            .join(path)
+    };
+    let file_name = abs
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("cannot determine filename for {}", abs.display()))?;
+    let stem = abs
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_name.clone());
+    let ext = abs
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+
+    std::fs::create_dir_all(trash_root)
+        .map_err(|e| format!("mkdir {}: {e}", trash_root.display()))?;
+
+    let mut attempt: u32 = 0;
+    let dest = loop {
+        let candidate = if attempt == 0 {
+            file_name.clone()
+        } else {
+            format!("{stem} {attempt}{ext}")
+        };
+        let dp = trash_root.join(&candidate);
+        if !dp.exists() && dp.symlink_metadata().is_err() {
+            break dp;
+        }
+        attempt += 1;
+        if attempt > 10_000 {
+            return Err("failed to reserve unique trash destination name".into());
+        }
+    };
+
+    match std::fs::rename(&abs, &dest) {
+        Ok(()) => Ok(dest),
+        Err(e) if e.raw_os_error() == Some(18) /* EXDEV */ => {
+            let meta = std::fs::symlink_metadata(&abs)
+                .map_err(|me| format!("stat {}: {me}", abs.display()))?;
+            if meta.is_dir() {
+                copy_dir_recursive(&abs, &dest)
+                    .and_then(|()| std::fs::remove_dir_all(&abs))
+                    .map_err(|ce| format!("cross-device dir move: {ce}"))?;
+            } else if meta.is_symlink() {
+                let target = std::fs::read_link(&abs)
+                    .map_err(|le| format!("readlink: {le}"))?;
+                std::os::unix::fs::symlink(target, &dest)
+                    .and_then(|()| std::fs::remove_file(&abs))
+                    .map_err(|ce| format!("cross-device symlink move: {ce}"))?;
+            } else {
+                std::fs::copy(&abs, &dest)
+                    .and_then(|_| std::fs::remove_file(&abs))
+                    .map_err(|ce| format!("cross-device file move: {ce}"))?;
+            }
+            Ok(dest)
+        }
+        Err(e) => Err(format!("rename {} -> {}: {e}", abs.display(), dest.display())),
+    }
+}
+
+/// Calls Foundation `[[NSFileManager defaultManager] trashItemAtURL:resultingItemURL:error:]`
+/// so Finder "Put Back" metadata is preserved with zero Finder Automation TCC prompts.
+#[cfg(target_os = "macos")]
+fn macos_nsfilemanager_trash(path: &Path) -> Result<PathBuf, String> {
+    use std::ffi::{c_char, c_void, CStr, CString};
+
+    #[link(name = "Foundation", kind = "framework")]
+    unsafe extern "C" {}
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+        fn objc_autoreleasePoolPush() -> *mut c_void;
+        fn objc_autoreleasePoolPop(pool: *mut c_void);
+    }
+
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("current_dir: {e}"))?
+            .join(path)
+    };
+    let c_path = CString::new(abs.to_string_lossy().as_bytes())
+        .map_err(|_| "path contains interior NUL byte".to_string())?;
+
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let res = (|| -> Result<PathBuf, String> {
+            let msg_ptr_cstr: extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_ptr_ptr: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_ptr0: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_cstr0: extern "C" fn(*mut c_void, *mut c_void) -> *const c_char =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_trash: extern "C" fn(
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+                *mut *mut c_void,
+                *mut *mut c_void,
+            ) -> i8 = std::mem::transmute(objc_msgSend as *const ());
+
+            let ns_string_cls = objc_getClass(c"NSString".as_ptr());
+            let ns_url_cls = objc_getClass(c"NSURL".as_ptr());
+            let ns_fm_cls = objc_getClass(c"NSFileManager".as_ptr());
+            if ns_string_cls.is_null() || ns_url_cls.is_null() || ns_fm_cls.is_null() {
+                return Err("Foundation Objective-C classes unavailable".into());
+            }
+
+            let ns_str = msg_ptr_cstr(
+                ns_string_cls,
+                sel_registerName(c"stringWithUTF8String:".as_ptr()),
+                c_path.as_ptr(),
+            );
+            if ns_str.is_null() {
+                return Err("failed to create NSString for path".into());
+            }
+            let url = msg_ptr_ptr(
+                ns_url_cls,
+                sel_registerName(c"fileURLWithPath:".as_ptr()),
+                ns_str,
+            );
+            if url.is_null() {
+                return Err("failed to create NSURL for path".into());
+            }
+            let fm = msg_ptr0(ns_fm_cls, sel_registerName(c"defaultManager".as_ptr()));
+            if fm.is_null() {
+                return Err("failed to acquire NSFileManager".into());
+            }
+
+            let mut resulting_url: *mut c_void = std::ptr::null_mut();
+            let mut err_obj: *mut c_void = std::ptr::null_mut();
+            let ok = msg_trash(
+                fm,
+                sel_registerName(c"trashItemAtURL:resultingItemURL:error:".as_ptr()),
+                url,
+                &mut resulting_url,
+                &mut err_obj,
+            );
+            if ok == 0 {
+                let err_msg = if !err_obj.is_null() {
+                    let desc =
+                        msg_ptr0(err_obj, sel_registerName(c"localizedDescription".as_ptr()));
+                    if !desc.is_null() {
+                        let utf8 = msg_cstr0(desc, sel_registerName(c"UTF8String".as_ptr()));
+                        if !utf8.is_null() {
+                            CStr::from_ptr(utf8).to_string_lossy().into_owned()
+                        } else {
+                            "trashItemAtURL failed".into()
+                        }
+                    } else {
+                        "trashItemAtURL failed".into()
+                    }
+                } else {
+                    "trashItemAtURL failed".into()
+                };
+                return Err(err_msg);
+            }
+
+            if !resulting_url.is_null() {
+                let path_obj = msg_ptr0(resulting_url, sel_registerName(c"path".as_ptr()));
+                if !path_obj.is_null() {
+                    let utf8 = msg_cstr0(path_obj, sel_registerName(c"UTF8String".as_ptr()));
+                    if !utf8.is_null() {
+                        return Ok(PathBuf::from(CStr::from_ptr(utf8).to_string_lossy().into_owned()));
+                    }
+                }
+            }
+            Ok(std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join(".Trash"))
+                .unwrap_or_else(|| PathBuf::from(".Trash")))
+        })();
+        objc_autoreleasePoolPop(pool);
+        res
+    }
+}
+
 pub fn trash_delete(path: &Path) -> Result<PathBuf, String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         trash_delete_in(path, &default_trash_root())
     }
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    #[cfg(target_os = "macos")]
+    {
+        if !path.exists() && path.symlink_metadata().is_err() {
+            return Err(format!("trash source does not exist: {}", path.display()));
+        }
+        match macos_nsfilemanager_trash(path) {
+            Ok(dest) => Ok(dest),
+            Err(_) => {
+                let trash_root = std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(".Trash"))
+                    .unwrap_or_else(|| data_dir().join("Trash"));
+                trash_delete_in(path, &trash_root)
+            }
+        }
+    }
+    #[cfg(not(unix))]
     {
         let _ = path;
         Err("trash_delete not implemented on this OS".into())
@@ -460,6 +681,200 @@ pub fn parse_alsa_pcm(raw: &str) -> Vec<AudioDevice> {
     devices
 }
 
+#[cfg(target_os = "macos")]
+fn list_coreaudio_devices() -> Vec<AudioDevice> {
+    use std::ffi::{c_char, c_void};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct AudioObjectPropertyAddress {
+        selector: u32,
+        scope: u32,
+        element: u32,
+    }
+
+    const K_AUDIO_OBJECT_SYSTEM_OBJECT: u32 = 1;
+    const K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN: u32 = 0;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    let sel_devices = u32::from_be_bytes(*b"dev#");
+    let sel_def_out = u32::from_be_bytes(*b"dOut");
+    let sel_def_in = u32::from_be_bytes(*b"dIn ");
+    let sel_name = u32::from_be_bytes(*b"lnam");
+    let sel_uid = u32::from_be_bytes(*b"uid ");
+    let sel_streams = u32::from_be_bytes(*b"stm#");
+    let scope_global = u32::from_be_bytes(*b"glob");
+    let scope_output = u32::from_be_bytes(*b"outp");
+    let scope_input = u32::from_be_bytes(*b"inpt");
+
+    #[link(name = "CoreAudio", kind = "framework")]
+    unsafe extern "C" {
+        fn AudioObjectGetPropertyDataSize(
+            in_object_id: u32,
+            in_address: *const AudioObjectPropertyAddress,
+            in_qualifier_data_size: u32,
+            in_qualifier_data: *const c_void,
+            out_data_size: *mut u32,
+        ) -> i32;
+        fn AudioObjectGetPropertyData(
+            in_object_id: u32,
+            in_address: *const AudioObjectPropertyAddress,
+            in_qualifier_data_size: u32,
+            in_qualifier_data: *const c_void,
+            io_data_size: *mut u32,
+            out_data: *mut c_void,
+        ) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringGetCString(
+            the_string: *const c_void,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> u8;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    let get_default_id = |selector: u32| -> u32 {
+        let addr = AudioObjectPropertyAddress {
+            selector,
+            scope: scope_global,
+            element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+        };
+        let mut dev_id = 0u32;
+        let mut sz = std::mem::size_of::<u32>() as u32;
+        let rc = unsafe {
+            AudioObjectGetPropertyData(
+                K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                &addr,
+                0,
+                std::ptr::null(),
+                &mut sz,
+                (&mut dev_id as *mut u32).cast(),
+            )
+        };
+        if rc == 0 { dev_id } else { 0 }
+    };
+
+    let get_cf_string = |dev_id: u32, selector: u32| -> Option<String> {
+        let addr = AudioObjectPropertyAddress {
+            selector,
+            scope: scope_global,
+            element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+        };
+        let mut cf_ref: *const c_void = std::ptr::null();
+        let mut sz = std::mem::size_of::<*const c_void>() as u32;
+        let rc = unsafe {
+            AudioObjectGetPropertyData(
+                dev_id,
+                &addr,
+                0,
+                std::ptr::null(),
+                &mut sz,
+                (&mut cf_ref as *mut *const c_void).cast(),
+            )
+        };
+        if rc != 0 || cf_ref.is_null() {
+            return None;
+        }
+        let mut buf = [0u8; 512];
+        let ok = unsafe {
+            CFStringGetCString(
+                cf_ref,
+                buf.as_mut_ptr().cast(),
+                buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            )
+        };
+        unsafe { CFRelease(cf_ref) };
+        if ok == 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        let s = std::str::from_utf8(&buf[..end]).ok()?.trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    };
+
+    let has_streams = |dev_id: u32, scope: u32| -> bool {
+        let addr = AudioObjectPropertyAddress {
+            selector: sel_streams,
+            scope,
+            element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+        };
+        let mut sz = 0u32;
+        let rc = unsafe {
+            AudioObjectGetPropertyDataSize(dev_id, &addr, 0, std::ptr::null(), &mut sz)
+        };
+        rc == 0 && sz > 0
+    };
+
+    let devs_addr = AudioObjectPropertyAddress {
+        selector: sel_devices,
+        scope: scope_global,
+        element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
+    };
+    let mut size = 0u32;
+    let rc = unsafe {
+        AudioObjectGetPropertyDataSize(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &devs_addr,
+            0,
+            std::ptr::null(),
+            &mut size,
+        )
+    };
+    if rc != 0 || size == 0 {
+        return Vec::new();
+    }
+    let count = size as usize / std::mem::size_of::<u32>();
+    let mut ids = vec![0u32; count];
+    let rc = unsafe {
+        AudioObjectGetPropertyData(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            &devs_addr,
+            0,
+            std::ptr::null(),
+            &mut size,
+            ids.as_mut_ptr().cast(),
+        )
+    };
+    if rc != 0 {
+        return Vec::new();
+    }
+
+    let def_out = get_default_id(sel_def_out);
+    let def_in = get_default_id(sel_def_in);
+    let mut devices = Vec::new();
+
+    for dev_id in ids {
+        if dev_id == 0 {
+            continue;
+        }
+        let name = get_cf_string(dev_id, sel_name).unwrap_or_else(|| format!("Device {dev_id}"));
+        let uid = get_cf_string(dev_id, sel_uid).unwrap_or_else(|| dev_id.to_string());
+        if has_streams(dev_id, scope_output) {
+            devices.push(AudioDevice {
+                id: format!("{uid}:out"),
+                name: name.clone(),
+                backend: "coreaudio".to_string(),
+                direction: AudioDirection::Sink,
+                is_default: dev_id == def_out,
+            });
+        }
+        if has_streams(dev_id, scope_input) {
+            devices.push(AudioDevice {
+                id: format!("{uid}:in"),
+                name,
+                backend: "coreaudio".to_string(),
+                direction: AudioDirection::Source,
+                is_default: dev_id == def_in,
+            });
+        }
+    }
+    devices
+}
+
 pub fn list_audio_devices() -> Vec<AudioDevice> {
     #[cfg(target_os = "linux")]
     {
@@ -477,7 +892,11 @@ pub fn list_audio_devices() -> Vec<AudioDevice> {
         }
         Vec::new()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        list_coreaudio_devices()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         Vec::new()
     }
@@ -604,7 +1023,48 @@ pub fn process_rss_bytes() -> u64 {
             .unwrap_or(0);
         pages.saturating_mul(4096)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct TimeValue {
+            seconds: i32,
+            microseconds: i32,
+        }
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct MachTaskBasicInfo {
+            virtual_size: u64,
+            resident_size: u64,
+            resident_size_max: u64,
+            user_time: TimeValue,
+            system_time: TimeValue,
+            policy: i32,
+            suspend_count: i32,
+        }
+
+        const MACH_TASK_BASIC_INFO: u32 = 20;
+        unsafe extern "C" {
+            fn mach_task_self() -> u32;
+            fn task_info(
+                target_task: u32,
+                flavor: u32,
+                task_info_out: *mut MachTaskBasicInfo,
+                task_info_out_cnt: *mut u32,
+            ) -> i32;
+        }
+
+        let mut info = MachTaskBasicInfo::default();
+        let mut count = (std::mem::size_of::<MachTaskBasicInfo>() / std::mem::size_of::<u32>()) as u32;
+        let rc = unsafe { task_info(mach_task_self(), MACH_TASK_BASIC_INFO, &mut info, &mut count) };
+        if rc == 0 {
+            info.resident_size
+        } else {
+            0
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         0
     }
@@ -626,7 +1086,7 @@ mod tests {
         assert!(slots_dir().ends_with("slots"));
     }
 
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     #[test]
     fn rss_is_nonzero() {
         assert!(process_rss_bytes() > 0);
@@ -705,6 +1165,32 @@ Video
         let moved2 = trash_delete_in(&file, &trash_root).unwrap();
         assert!(moved2.ends_with("files/save file.bin.1"));
         assert!(trash_root.join("info/save file.bin.1.trashinfo").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn trash_delete_moves_file_safely_on_macos() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("hrpc_hal_mac_trash_test_{nanos}"));
+        let trash_root = base.join("Trash");
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("sample.txt");
+        std::fs::write(&file, b"hello mac").unwrap();
+
+        let moved = trash_delete_in(&file, &trash_root).unwrap();
+        assert!(!file.exists());
+        assert!(moved.exists());
+        assert_eq!(std::fs::read(&moved).unwrap(), b"hello mac");
+
+        std::fs::write(&file, b"second").unwrap();
+        let moved2 = trash_delete_in(&file, &trash_root).unwrap();
+        assert!(moved2.ends_with("sample 1.txt"));
+        assert!(moved2.exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

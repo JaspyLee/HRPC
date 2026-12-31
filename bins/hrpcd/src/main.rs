@@ -323,7 +323,9 @@ async fn main() {
     let peers = hrpc_mesh::new_peer_table();
 
     // Register cross-platform Wall Power Estimator module.
-    let default_preset = if cfg!(not(target_os = "windows")) || cfg.module_table("power").is_some() {
+    let default_preset = if cfg!(target_os = "macos") {
+        PlatformPreset::AppleSiliconDesktop
+    } else if cfg!(not(target_os = "windows")) || cfg.module_table("power").is_some() {
         PlatformPreset::GenericDesktop
     } else {
         PlatformPreset::Desktop9800x3d
@@ -331,9 +333,14 @@ async fn main() {
     let power_mod = PowerModule::new(PowerModuleConfig::from_hrpc_config(&cfg, default_preset));
     modules.register(power_mod.clone(), cfg.default_module_enabled("power", true));
 
-    // Auto-detect ASUS portable hardware first, then Linux handheld, otherwise platform desktop/stub modules.
+    // Auto-detect ASUS portable hardware first, then macOS Apple Silicon, then Linux handheld,
+    // otherwise platform desktop/stub modules.
     let hardware = if hrpc_mod_z13_hw::is_asus_portable_hardware() {
         hrpc_mod_z13_hw::register_z13_modules(&modules, power_mod.clone(), &cfg)
+    } else if let Some(mac_hw) =
+        hrpc_mod_macos_hw::register_macos_modules(&modules, power_mod.clone(), &cfg)
+    {
+        mac_hw
     } else {
         hrpc_mod_ally_hw::register_linux_handheld_modules(
             &modules,

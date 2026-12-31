@@ -22,12 +22,19 @@ const SUPPLY_LABELS: &[&str] = &[
 const PATH_KEYS: &[&str] = &["DirectOutlet", "SurgeProtector", "LineInteractiveUps"];
 const PATH_LABELS: &[&str] = &["Direct Outlet", "Surge Strip", "UPS Backup"];
 
-const PRESET_KEYS: &[&str] = &["Desktop9800x3d", "RogFlowZ13", "RogAllyX", "GenericDesktop"];
+const PRESET_KEYS: &[&str] = &[
+    "Desktop9800x3d",
+    "RogFlowZ13",
+    "RogAllyX",
+    "GenericDesktop",
+    "AppleSiliconDesktop",
+];
 const PRESET_LABELS: &[&str] = &[
     "Desktop 9800X3D",
     "ROG Flow Z13",
     "ROG Ally X",
     "Generic Desktop",
+    "Apple Silicon Desktop",
 ];
 
 #[derive(Default)]
@@ -1212,8 +1219,25 @@ impl GlassPanel for ControlPanel {
                         }
                     } else if let Some(v) = vc {
                         ui.caption(&format!("Core Voltage: {v:.3} V"));
+                    } else if let Some(pressure) = tel
+                        .pointer("/thermal/pressure_label")
+                        .and_then(|v| v.as_str())
+                    {
+                        ui.caption(&format!("Thermal Pressure: {pressure}"));
                     } else {
                         ui.caption("Core Voltage: —");
+                    }
+                    if let (Some(used), Some(total)) = (
+                        tel.pointer("/memory/used_mb").and_then(|v| v.as_u64()),
+                        tel.pointer("/memory/total_mb").and_then(|v| v.as_u64()),
+                    ) && total > 0
+                    {
+                        ui.caption(&format!(
+                            "RAM: {:.1} / {:.1} GB",
+                            used as f64 / 1024.0,
+                            total as f64 / 1024.0
+                        ));
+                        ui.progress((used as f32 / total as f32).clamp(0.0, 1.0));
                     }
                 }
             }

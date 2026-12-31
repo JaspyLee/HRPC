@@ -14,6 +14,7 @@ hrpc-mod-power.workspace = true
 hrpc-mod-x3d-hw.workspace = true
 hrpc-mod-ally-hw.workspace = true
 hrpc-mod-z13-hw.workspace = true
+hrpc-mod-macos-hw.workspace = true
 hrpc-mod-ai.workspace = true
 hrpc-mod-lmrunner.workspace = true
 tokio.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "hrpc-mod-macos-hw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpc-proto.workspace = true
+hrpc-hal.workspace = true
+hrpc-core.workspace = true
+hrpc-mod-power.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

@@ -242,4 +242,48 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn apple_silicon_macos_node_hides_windows_handheld_and_ryuo_panels() {
+        let reg = PanelRegistry::default_panels();
+        let mut disabled_ai = fake_module("ai", &["comfyui"]);
+        disabled_ai.enabled = false;
+        disabled_ai.state = ModuleState::Stopped;
+        let mut disabled_lm = fake_module("lmrunner", &["lmrunner"]);
+        disabled_lm.enabled = false;
+        disabled_lm.state = ModuleState::Stopped;
+
+        let snap = UiSnapshot {
+            online: true,
+            modules: vec![
+                fake_module(
+                    "telemetry",
+                    &[
+                        "sensors",
+                        "cpu_temp",
+                        "cpu_util",
+                        "memory",
+                        "thermal_pressure",
+                        "gpu_metal",
+                        "apple_silicon",
+                    ],
+                ),
+                fake_module("power", &["wall_estimate", "topology_config", "session_kwh"]),
+                fake_module("assets", &["vault_mirror", "synced_vaults"]),
+                fake_module("ops", &["launchd", "keep_awake", "audio_devices", "logs"]),
+                disabled_ai,
+                disabled_lm,
+            ],
+            ..Default::default()
+        };
+        let vis = reg.visible_indices(&snap);
+        let ids: Vec<_> = vis.iter().map(|&i| reg.panels[i].id()).collect();
+        assert_eq!(ids, vec!["control", "modules", "lmrunner", "fleet", "glass"]);
+        assert!(snap.has_capability("gpu_metal"));
+        assert!(snap.has_capability("apple_silicon"));
+        assert!(!snap.has_capability("amd_smu"));
+        assert!(!snap.has_capability("pixel_matrix"));
+        assert!(!snap.has_capability("aura_rgb"));
+        assert!(!snap.has_capability("os_services"));
+    }
 }
