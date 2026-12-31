@@ -637,6 +637,7 @@ impl HrpcModule for AiModule {
                 let period = params.get("period").and_then(|v| v.as_str()).map(|s| s.to_string());
                 let nsfw = params.get("nsfw").and_then(|v| v.as_bool()).unwrap_or(false);
                 let page = params.get("page").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                let cursor = params.get("cursor").and_then(|v| v.as_str()).map(|s| s.to_string());
                 let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(12) as u32;
                 self.rt.block_on(civitai::search_models(
                     &cfg.civitai_api_key,
@@ -648,6 +649,7 @@ impl HrpcModule for AiModule {
                     period.as_deref(),
                     nsfw,
                     page,
+                    cursor.as_deref(),
                     limit,
                 ))
             }

@@ -893,6 +893,7 @@ mod tests {
                     primary: true,
                 }],
                 preview_url: None,
+                preview_urls: vec![],
                 installed: ver_id == 10,
             }],
         }

@@ -32,6 +32,8 @@ pub struct CivitaiVersion {
     pub published_at: String,
     pub files: Vec<CivitaiFile>,
     pub preview_url: Option<String>,
+    #[serde(default)]
+    pub preview_urls: Vec<String>,
     pub installed: bool,
 }
 
@@ -235,13 +237,44 @@ fn parse_model_card(
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .to_string();
-            let preview_url = v
+            let preview_urls: Vec<String> = v
                 .get("images")
                 .and_then(|x| x.as_array())
-                .and_then(|imgs| {
-                    imgs.iter()
-                        .find_map(|im| im.get("url").and_then(|u| u.as_str()).map(|s| s.to_string()))
-                });
+                .map(|imgs| {
+                    let mut out: Vec<String> = Vec::new();
+                    for im in imgs {
+                        let ty = im.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        let Some(u) = im.get("url").and_then(|u| u.as_str()).map(str::trim) else {
+                            continue;
+                        };
+                        if u.is_empty() {
+                            continue;
+                        }
+                        let ul = u.to_ascii_lowercase();
+                        if ty.eq_ignore_ascii_case("video") || ul.ends_with(".mp4") || ul.ends_with(".webm") {
+                            continue;
+                        }
+                        if !out.iter().any(|e| e == u) {
+                            out.push(u.to_string());
+                        }
+                        if out.len() >= 8 {
+                            break;
+                        }
+                    }
+                    if out.is_empty() {
+                        for im in imgs {
+                            if let Some(u) = im.get("url").and_then(|u| u.as_str()).map(str::trim)
+                                && !u.is_empty()
+                            {
+                                out.push(u.to_string());
+                                break;
+                            }
+                        }
+                    }
+                    out
+                })
+                .unwrap_or_default();
+            let preview_url = preview_urls.first().cloned();
             if thumb_url.is_none() {
                 thumb_url = preview_url.clone();
             }
@@ -282,6 +315,7 @@ fn parse_model_card(
                 published_at,
                 files,
                 preview_url,
+                preview_urls,
                 installed: installed_versions.contains(&vid),
             });
         }
@@ -536,6 +570,29 @@ pub async fn fetch_enums(api_key: &str) -> Value {
     fallback_enums()
 }
 
+pub(crate) fn extract_next_cursor(meta: Option<&Value>) -> Option<String> {
+    let m = meta?;
+    if let Some(nc) = m.get("nextCursor") {
+        if let Some(s) = nc.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        } else if let Some(n) = nc.as_u64() {
+            return Some(n.to_string());
+        } else if let Some(n) = nc.as_i64() {
+            return Some(n.to_string());
+        }
+    }
+    if let Some(np) = m.get("nextPage").and_then(|v| v.as_str())
+        && let Ok(parsed) = reqwest::Url::parse(np)
+        && let Some((_, val)) = parsed.query_pairs().find(|(k, v)| k == "cursor" && !v.trim().is_empty())
+    {
+        return Some(val.into_owned());
+    }
+    None
+}
+
 pub async fn search_models(
     api_key: &str,
     models_dir: &str,
@@ -546,6 +603,7 @@ pub async fn search_models(
     period: Option<&str>,
     nsfw: bool,
     page: u32,
+    cursor: Option<&str>,
     limit: u32,
 ) -> Result<Value, String> {
     let client = http_client(api_key)?;
@@ -555,10 +613,15 @@ pub async fn search_models(
         let mut qp = url.query_pairs_mut();
         qp.append_pair("limit", &limit.clamp(1, 50).to_string());
         qp.append_pair("nsfw", if nsfw { "true" } else { "false" });
-        if let Some(query) = q.filter(|s| !s.trim().is_empty()) {
-            qp.append_pair("query", query.trim());
-        } else {
-            qp.append_pair("page", &page.max(1).to_string());
+        let q_trimmed = q.map(str::trim).filter(|s| !s.is_empty());
+        let cursor_trimmed = cursor.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(query) = q_trimmed {
+            qp.append_pair("query", query);
+        }
+        if let Some(cur) = cursor_trimmed {
+            qp.append_pair("cursor", cur);
+        } else if q_trimmed.is_none() && page > 1 {
+            qp.append_pair("page", &page.to_string());
         }
         if let Some(mt) = model_type.filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("All")) {
             qp.append_pair("types", mt.trim());
@@ -579,6 +642,8 @@ pub async fn search_models(
         return Err(format!("CivitAI HTTP {}", resp.status().as_u16()));
     }
     let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let meta = body.get("metadata");
+    let next_cursor = extract_next_cursor(meta);
     let (inst_m, inst_v) = models::installed_civitai_ids(models_dir);
     let items: Vec<CivitaiCard> = body
         .get("items")
@@ -592,7 +657,8 @@ pub async fn search_models(
 
     Ok(json!({
         "items": items,
-        "metadata": body.get("metadata").cloned().unwrap_or(Value::Null),
+        "metadata": meta.cloned().unwrap_or(Value::Null),
+        "next_cursor": next_cursor,
     }))
 }
 
@@ -1007,5 +1073,23 @@ mod tests {
         ] {
             assert!(list.contains(&expected), "missing base model {expected}");
         }
+    }
+
+    #[test]
+    fn extract_next_cursor_handles_string_number_and_next_page_url() {
+        let s = json!({ "nextCursor": "1290|13686|1540768" });
+        assert_eq!(extract_next_cursor(Some(&s)).as_deref(), Some("1290|13686|1540768"));
+
+        let n = json!({ "nextCursor": 3 });
+        assert_eq!(extract_next_cursor(Some(&n)).as_deref(), Some("3"));
+
+        let u = json!({
+            "nextPage": "https://civitai.com/api/v1/models?limit=16&cursor=980%7C9155%7C1118763"
+        });
+        assert_eq!(extract_next_cursor(Some(&u)).as_deref(), Some("980|9155|1118763"));
+
+        let empty = json!({ "nextCursor": "" });
+        assert_eq!(extract_next_cursor(Some(&empty)), None);
+        assert_eq!(extract_next_cursor(None), None);
     }
 }

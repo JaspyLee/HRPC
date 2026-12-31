@@ -180,9 +180,54 @@ nav button.active{
 .modal img.hero{width:100%;max-height:74vh;object-fit:contain;border-radius:12px;background:rgba(0,0,0,.4)}
 #toast{
   position:fixed;bottom:16px;right:16px;padding:10px 14px;border-radius:12px;font-size:13px;
-  background:rgba(12,18,36,.94);border:1px solid rgba(56,189,248,.5);display:none;z-index:80;
+  background:rgba(12,18,36,.94);border:1px solid rgba(56,189,248,.5);display:none;z-index:140;
   box-shadow:0 10px 30px rgba(0,0,0,.45);
 }
+.fs-open-btn{
+  position:absolute;bottom:8px;left:8px;width:30px;height:30px;border-radius:9px;
+  border:1px solid rgba(255,255,255,.26);background:rgba(8,12,24,.78);color:#f8fafc;
+  cursor:pointer;display:grid;place-items:center;font-size:14px;z-index:3;
+}
+.fs-open-btn:hover{background:rgba(56,189,248,.38);border-color:rgba(125,211,252,.7)}
+.img-wrap{position:relative;width:100%}
+.img-wrap img{display:block;width:100%}
+#fs-viewer{
+  position:fixed;inset:0;z-index:120;background:rgba(2,5,12,.97);
+  display:none;flex-direction:column;
+}
+#fs-viewer.open{display:flex}
+.fs-bar{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;
+  padding:max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) 10px max(12px,env(safe-area-inset-left));
+  background:rgba(8,12,24,.88);border-bottom:1px solid rgba(255,255,255,.14);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);z-index:2;
+}
+.fs-bar.bottom{
+  border-bottom:none;border-top:1px solid rgba(255,255,255,.14);
+  padding:8px max(12px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+}
+.fs-title{font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45vw}
+.fs-stage{
+  flex:1;min-height:0;display:grid;place-items:center;overflow:hidden;position:relative;
+  touch-action:pan-y;
+}
+.fs-stage.zoomed{display:block;overflow:auto;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y pinch-zoom}
+.fs-img{
+  max-width:100vw;max-height:100%;width:auto;height:auto;object-fit:contain;
+  cursor:zoom-in;user-select:none;-webkit-user-drag:none;display:block;margin:0 auto;
+}
+.fs-stage.fill .fs-img{width:100vw;height:100%;object-fit:cover;max-width:none;max-height:none}
+.fs-stage.zoomed .fs-img{max-width:none;max-height:none;width:auto;height:auto;min-width:100%;cursor:zoom-out}
+.fs-nav{
+  position:absolute;top:50%;transform:translateY(-50%);width:44px;height:68px;border-radius:14px;
+  border:1px solid rgba(255,255,255,.22);background:rgba(8,12,24,.66);color:#f8fafc;
+  font-size:28px;line-height:1;cursor:pointer;display:grid;place-items:center;z-index:3;
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+}
+.fs-nav:hover{background:rgba(56,189,248,.32)}
+.fs-nav.prev{left:max(10px,env(safe-area-inset-left))}
+.fs-nav.next{right:max(10px,env(safe-area-inset-right))}
+.fs-nav:disabled{opacity:.25;cursor:default}
 </style>
 </head>
 <body>
@@ -390,12 +435,23 @@ nav button.active{
         </div>
         <div class="row">
           <button class="btn" id="btn-civ-prev">← Prev</button>
-          <span class="sub" id="civ-page-lbl">Page 1</span>
+          <select id="civ-page-sel-top" aria-label="Jump to page" style="min-width:96px"><option value="1">Page 1</option></select>
           <button class="btn" id="btn-civ-next">Next →</button>
         </div>
       </div>
     </div>
     <div class="grid-models" id="civ-grid"></div>
+    <div class="glass card" id="civ-bottom-pager" style="display:none">
+      <div class="row" style="justify-content:space-between">
+        <div class="sub" id="civ-summary-bot">Page 1</div>
+        <div class="row">
+          <button class="btn" id="btn-civ-prev-bot">← Prev</button>
+          <select id="civ-page-sel-bot" aria-label="Jump to page" style="min-width:96px"><option value="1">Page 1</option></select>
+          <button class="btn" id="btn-civ-next-bot">Next →</button>
+          <button class="btn" id="btn-civ-top" type="button">↑ Top</button>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- VIEW 5: COMFYUI UPDATER -->
@@ -523,6 +579,32 @@ nav button.active{
   </div>
 </div>
 
+<!-- FULLSCREEN IMAGE VIEWER -->
+<div id="fs-viewer" role="dialog" aria-modal="true" aria-label="Fullscreen Image Viewer">
+  <div class="fs-bar">
+    <div class="row" style="min-width:0;flex:1">
+      <span class="fs-title" id="fs-title">Image</span>
+      <span class="pill" id="fs-counter">1 / 1</span>
+    </div>
+    <div class="row">
+      <button class="btn" id="fs-zoom" type="button">Fit</button>
+      <button class="btn warn" id="fs-star" type="button" style="display:none">☆ Star</button>
+      <button class="btn" id="fs-info" type="button" style="display:none">ℹ Details</button>
+      <button class="btn danger" id="fs-del" type="button" style="display:none">🗑 Delete</button>
+      <button class="btn primary" id="fs-close" type="button">✕ Close</button>
+    </div>
+  </div>
+  <div class="fs-stage" id="fs-stage">
+    <button class="fs-nav prev" id="fs-prev" type="button" aria-label="Previous">‹</button>
+    <img class="fs-img" id="fs-img" alt="" />
+    <button class="fs-nav next" id="fs-next" type="button" aria-label="Next">›</button>
+  </div>
+  <div class="fs-bar bottom">
+    <div class="sub" id="fs-sub">—</div>
+    <div class="sub">Swipe or ←/→ • Tap image to cycle Fit / Fill / 1:1</div>
+  </div>
+</div>
+
 <datalist id="folder-list"></datalist>
 <datalist id="img-folder-list"></datalist>
 <div id="toast"></div>
@@ -598,6 +680,9 @@ const MODEL_FLAGS = [
 let auditMoves = [];
 let auditRan = false;
 let civPage = 1;
+let civCursors = [''];
+let civHasNext = false;
+let fsState = { slides: [], index: 0, mode: 'gallery', fitMode: 'fit' };
 let lastActiveDownloads = 0;
 let imgOffset = 0;
 let imgTotal = 0;
@@ -1064,12 +1149,36 @@ async function loadImages(append = false){
       const card = document.createElement('div');
       card.className = 'mcard';
 
+      const wrap = document.createElement('div');
+      wrap.className = 'img-wrap';
+
       const img = document.createElement('img');
       img.loading = 'lazy';
       img.src = mediaUrl(im.image_url);
       img.alt = im.filename;
       img.onclick = () => openImageModal(im.rel_path);
-      card.appendChild(img);
+      wrap.appendChild(img);
+
+      const fsBtn = document.createElement('button');
+      fsBtn.className = 'fs-open-btn';
+      fsBtn.type = 'button';
+      fsBtn.title = 'Full screen';
+      fsBtn.textContent = '⛶';
+      fsBtn.onclick = e => {
+        e.stopPropagation();
+        const slides = imgItems.map(x => ({
+          src: mediaUrl(x.image_url),
+          title: x.filename,
+          sub: `${x.rel_path} • ${x.width || '?'}×${x.height || '?'} • ${(x.size_bytes / 1048576).toFixed(2)} MB`,
+          rel_path: x.rel_path,
+          starred: !!x.starred,
+        }));
+        const idx = Math.max(0, imgItems.findIndex(x => x.rel_path === im.rel_path));
+        openFullscreenViewer(slides, idx, 'gallery');
+      };
+      wrap.appendChild(fsBtn);
+
+      card.appendChild(wrap);
 
       if(im.width && im.height){
         const db = document.createElement('span');
@@ -1146,7 +1255,7 @@ async function openImageModal(relPath){
     const card = $('img-modal-card');
     card.innerHTML = `
       <div>
-        <img class="hero" src="${esc(mediaUrl(im.image_url))}" alt="${esc(im.filename)}" />
+        <img class="hero" id="im-hero" src="${esc(mediaUrl(im.image_url))}" alt="${esc(im.filename)}" style="cursor:zoom-in" title="Click for full screen" />
       </div>
       <div style="display:flex;flex-direction:column;gap:10px">
         <div class="row" style="justify-content:space-between">
@@ -1155,7 +1264,9 @@ async function openImageModal(relPath){
             <div class="sub">${esc(im.rel_path)} • ${im.width || '?'}×${im.height || '?'} • ${(im.size_bytes / 1048576).toFixed(2)} MB</div>
           </div>
           <div class="row">
+            <button class="btn primary" id="im-full">⛶ Fill Screen</button>
             <button class="btn warn" id="im-star">${im.starred ? '★ Starred' : '☆ Star'}</button>
+            <button class="btn danger" id="im-del-top">🗑 Delete</button>
             <button class="btn" onclick="$('img-modal').classList.remove('open')">Close</button>
           </div>
         </div>
@@ -1199,6 +1310,22 @@ async function openImageModal(relPath){
         mbox.appendChild(btn);
       }
     }
+
+    const openThisFullscreen = () => {
+      const list = imgItems.length ? imgItems : [im];
+      const slides = list.map(x => ({
+        src: mediaUrl(x.image_url),
+        title: x.filename,
+        sub: `${x.rel_path} • ${x.width || '?'}×${x.height || '?'} • ${(x.size_bytes / 1048576).toFixed(2)} MB`,
+        rel_path: x.rel_path,
+        starred: !!x.starred,
+      }));
+      const idx = Math.max(0, slides.findIndex(x => x.rel_path === im.rel_path));
+      openFullscreenViewer(slides, idx, 'gallery');
+    };
+    $('im-hero').onclick = openThisFullscreen;
+    $('im-full').onclick = openThisFullscreen;
+    $('im-del-top').onclick = () => $('im-del').click();
 
     $('im-star').onclick = async () => {
       const res = await rpc('ai.images_set_meta', { rel_path: im.rel_path, starred: !im.starred });
@@ -1558,17 +1685,57 @@ function defaultDestForType(mtype, base){
   return arch && (root === 'Lora' || root === 'StableDiffusion' || root === 'VAE' || root === 'Embeddings') ? `${root}/${arch}` : root;
 }
 
-async function searchCivitai(){
+function syncCivitaiPagers(itemCount = null){
+  const maxPage = Math.max(civPage, civCursors.filter((c, i) => i === 0 || Boolean(c)).length + (civHasNext ? 0 : -1), 1);
+  const reachable = civHasNext ? Math.max(maxPage, civPage + 1) : Math.max(civPage, maxPage);
+  const opts = [];
+  for(let p = 1; p <= reachable; p++){
+    const disabled = p > 1 && !civCursors[p - 1];
+    opts.push(`<option value="${p}" ${p === civPage ? 'selected' : ''} ${disabled ? 'disabled' : ''}>Page ${p}</option>`);
+  }
+  const optHtml = opts.join('');
+  for(const id of ['civ-page-sel-top', 'civ-page-sel-bot']){
+    const sel = $(id);
+    if(sel) sel.innerHTML = optHtml;
+  }
+  for(const id of ['btn-civ-prev', 'btn-civ-prev-bot']){
+    const b = $(id);
+    if(b) b.disabled = civPage <= 1;
+  }
+  for(const id of ['btn-civ-next', 'btn-civ-next-bot']){
+    const b = $(id);
+    if(b) b.disabled = !civHasNext;
+  }
+  const bot = $('civ-bottom-pager');
+  if(bot) bot.style.display = (itemCount !== null && itemCount > 0) || civPage > 1 ? 'flex' : 'none';
+  const sumBot = $('civ-summary-bot');
+  if(sumBot){
+    sumBot.textContent = itemCount != null
+      ? `Page ${civPage} • ${itemCount} result(s)${civHasNext ? ' • More available' : ' • End of results'}`
+      : `Page ${civPage}`;
+  }
+}
+
+function resetCivitaiAndSearch(){
+  civPage = 1;
+  civCursors = [''];
+  civHasNext = false;
+  searchCivitai(false);
+}
+
+async function searchCivitai(scrollToTop = false){
   const q = $('civ-q').value.trim();
   const grid = $('civ-grid');
-  $('civ-summary').textContent = 'Searching CivitAI…';
-  $('civ-page-lbl').textContent = `Page ${civPage}`;
+  $('civ-summary').textContent = `Loading CivitAI page ${civPage}…`;
+  syncCivitaiPagers(null);
   try{
     let items = [];
     if(q.includes('civitai.') || /^\d+$/.test(q)){
       const r = await rpc('ai.civitai_resolve', { input: q });
       if(r.model) items = [r.model];
+      civHasNext = false;
     }else{
+      const cursor = civCursors[civPage - 1] || '';
       const r = await rpc('ai.civitai_search', {
         q,
         model_type: $('civ-type').value,
@@ -1577,11 +1744,18 @@ async function searchCivitai(){
         period: $('civ-period').value,
         nsfw: $('civ-nsfw').checked,
         page: civPage,
+        cursor: cursor || undefined,
         limit: 16
       });
       items = r.items || [];
+      const nextCur = r.next_cursor || r.metadata?.nextCursor || '';
+      civHasNext = Boolean(nextCur);
+      if(civHasNext){
+        civCursors[civPage] = String(nextCur);
+      }
     }
-    $('civ-summary').textContent = `Showing ${items.length} CivitAI result(s).`;
+    $('civ-summary').textContent = `Page ${civPage} • Showing ${items.length} CivitAI result(s).`;
+    syncCivitaiPagers(items.length);
     grid.innerHTML = '';
     if(items.length === 0){
       grid.innerHTML = '<div class="sub">No matching CivitAI models found.</div>';
@@ -1596,7 +1770,23 @@ async function searchCivitai(){
         const img = document.createElement('img');
         img.loading = 'lazy';
         img.src = it.thumb_url;
-        img.alt = '';
+        img.alt = it.name || '';
+        img.title = 'Click to view full screen';
+        img.onclick = () => {
+          const urls = [];
+          const pushUrl = u => { if(u && !urls.includes(u)) urls.push(u); };
+          pushUrl(it.thumb_url);
+          for(const v of (it.versions || [])){
+            for(const u of (v.preview_urls || [])) pushUrl(u);
+            pushUrl(v.preview_url);
+          }
+          const slides = urls.map((u, idx) => ({
+            src: u,
+            title: it.name || 'CivitAI Preview',
+            sub: `${it.model_type || ''}${it.creator ? ' • by ' + it.creator : ''} • Image ${idx + 1}/${urls.length}`,
+          }));
+          openFullscreenViewer(slides, 0, 'civitai');
+        };
         card.appendChild(img);
       }else{
         const np = document.createElement('div');
@@ -1683,10 +1873,143 @@ async function searchCivitai(){
       card.appendChild(body);
       grid.appendChild(card);
     }
+    if(scrollToTop){
+      $('view-civitai').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   }catch(e){
     $('civ-summary').textContent = 'CivitAI error: ' + e.message;
   }
 }
+
+function applyFsFitMode(){
+  const stage = $('fs-stage');
+  const zBtn = $('fs-zoom');
+  stage.classList.remove('fill', 'zoomed');
+  if(fsState.fitMode === 'fill'){
+    stage.classList.add('fill');
+    zBtn.textContent = 'Fill';
+  }else if(fsState.fitMode === 'zoom'){
+    stage.classList.add('zoomed');
+    zBtn.textContent = '1:1';
+  }else{
+    zBtn.textContent = 'Fit';
+  }
+}
+
+function renderFsSlide(){
+  if(!fsState.slides.length){
+    closeFullscreenViewer();
+    return;
+  }
+  fsState.index = Math.max(0, Math.min(fsState.slides.length - 1, fsState.index));
+  const sl = fsState.slides[fsState.index];
+  $('fs-img').src = sl.src;
+  $('fs-title').textContent = sl.title || 'Image';
+  $('fs-sub').textContent = sl.sub || '';
+  $('fs-counter').textContent = `${fsState.index + 1} / ${fsState.slides.length}`;
+  $('fs-prev').disabled = fsState.index <= 0;
+  $('fs-next').disabled = fsState.index >= fsState.slides.length - 1;
+  const isGal = fsState.mode === 'gallery';
+  $('fs-star').style.display = isGal ? 'inline-flex' : 'none';
+  $('fs-info').style.display = isGal ? 'inline-flex' : 'none';
+  $('fs-del').style.display = isGal ? 'inline-flex' : 'none';
+  if(isGal){
+    $('fs-star').textContent = sl.starred ? '★ Starred' : '☆ Star';
+  }
+  applyFsFitMode();
+}
+
+function openFullscreenViewer(slides, startIndex = 0, mode = 'gallery'){
+  if(!slides || !slides.length) return;
+  fsState = { slides, index: startIndex, mode, fitMode: 'fit' };
+  $('fs-viewer').classList.add('open');
+  document.body.style.overflow = 'hidden';
+  renderFsSlide();
+}
+
+function closeFullscreenViewer(){
+  $('fs-viewer').classList.remove('open');
+  document.body.style.overflow = '';
+}
+
+function stepFsSlide(delta){
+  const next = fsState.index + delta;
+  if(next < 0 || next >= fsState.slides.length) return;
+  fsState.index = next;
+  fsState.fitMode = 'fit';
+  renderFsSlide();
+}
+
+$('fs-close').onclick = closeFullscreenViewer;
+$('fs-prev').onclick = () => stepFsSlide(-1);
+$('fs-next').onclick = () => stepFsSlide(1);
+const cycleFsFit = () => {
+  fsState.fitMode = fsState.fitMode === 'fit' ? 'fill' : (fsState.fitMode === 'fill' ? 'zoom' : 'fit');
+  applyFsFitMode();
+};
+$('fs-zoom').onclick = cycleFsFit;
+$('fs-img').onclick = cycleFsFit;
+
+$('fs-star').onclick = async () => {
+  const sl = fsState.slides[fsState.index];
+  if(!sl || !sl.rel_path) return;
+  try{
+    const res = await rpc('ai.images_set_meta', { rel_path: sl.rel_path, starred: !sl.starred });
+    sl.starred = !!res.meta?.starred;
+    const item = imgItems.find(x => x.rel_path === sl.rel_path);
+    if(item) item.starred = sl.starred;
+    renderFsSlide();
+    loadImages(false);
+  }catch(e){ toast(e.message); }
+};
+
+$('fs-info').onclick = () => {
+  const sl = fsState.slides[fsState.index];
+  closeFullscreenViewer();
+  if(sl?.rel_path) openImageModal(sl.rel_path);
+};
+
+$('fs-del').onclick = async () => {
+  const sl = fsState.slides[fsState.index];
+  if(!sl || !sl.rel_path) return;
+  if(!confirm(`Delete "${sl.title}"?`)) return;
+  try{
+    await rpc('ai.images_delete', { rel_path: sl.rel_path });
+    toast('Deleted ' + sl.title);
+    fsState.slides.splice(fsState.index, 1);
+    imgItems = imgItems.filter(x => x.rel_path !== sl.rel_path);
+    if($('img-modal').classList.contains('open')) $('img-modal').classList.remove('open');
+    if(!fsState.slides.length){
+      closeFullscreenViewer();
+    }else{
+      if(fsState.index >= fsState.slides.length) fsState.index = fsState.slides.length - 1;
+      renderFsSlide();
+    }
+    loadImages(false);
+  }catch(e){ toast('Delete failed: ' + e.message); }
+};
+
+let fsTouchX = null;
+$('fs-stage').addEventListener('touchstart', e => {
+  if(fsState.fitMode === 'zoom' || e.touches.length !== 1){ fsTouchX = null; return; }
+  fsTouchX = e.touches[0].clientX;
+}, { passive: true });
+$('fs-stage').addEventListener('touchend', e => {
+  if(fsTouchX == null || !e.changedTouches.length) return;
+  const dx = e.changedTouches[0].clientX - fsTouchX;
+  fsTouchX = null;
+  if(Math.abs(dx) > 55){
+    stepFsSlide(dx < 0 ? 1 : -1);
+  }
+}, { passive: true });
+
+document.addEventListener('keydown', e => {
+  if(!$('fs-viewer').classList.contains('open')) return;
+  if(e.key === 'Escape') closeFullscreenViewer();
+  else if(e.key === 'ArrowLeft') stepFsSlide(-1);
+  else if(e.key === 'ArrowRight') stepFsSlide(1);
+  else if(e.key === 'Delete' && fsState.mode === 'gallery') $('fs-del').click();
+});
 
 function switchView(view, force = false){
   currentActiveView = view;
@@ -1876,10 +2199,27 @@ $('audit-cat').onchange = renderAudit;
 $('btn-sel-all').onclick = () => { document.querySelectorAll('.audit-chk').forEach(c => c.checked = true); updateApplyBtn(); };
 $('btn-sel-none').onclick = () => { document.querySelectorAll('.audit-chk').forEach(c => c.checked = false); updateApplyBtn(); };
 $('btn-apply-sel').onclick = applySelected;
-$('btn-civ-go').onclick = () => { civPage = 1; searchCivitai(); };
-$('civ-q').onkeydown = e => { if(e.key === 'Enter'){ civPage = 1; searchCivitai(); } };
-$('btn-civ-prev').onclick = () => { if(civPage > 1){ civPage--; searchCivitai(); } };
-$('btn-civ-next').onclick = () => { civPage++; searchCivitai(); };
+$('btn-civ-go').onclick = resetCivitaiAndSearch;
+$('civ-q').onkeydown = e => { if(e.key === 'Enter') resetCivitaiAndSearch(); };
+['civ-type', 'civ-base', 'civ-sort', 'civ-period', 'civ-nsfw'].forEach(id => {
+  $(id).onchange = resetCivitaiAndSearch;
+});
+const civPrev = () => { if(civPage > 1){ civPage--; searchCivitai(true); } };
+const civNext = () => { if(civHasNext && civCursors[civPage]){ civPage++; searchCivitai(true); } };
+$('btn-civ-prev').onclick = civPrev;
+$('btn-civ-next').onclick = civNext;
+$('btn-civ-prev-bot').onclick = civPrev;
+$('btn-civ-next-bot').onclick = civNext;
+$('btn-civ-top').onclick = () => $('view-civitai').scrollIntoView({ behavior: 'smooth', block: 'start' });
+const civJump = sel => {
+  const target = Number(sel.value);
+  if(!target || target === civPage) return;
+  if(target > 1 && !civCursors[target - 1]) return;
+  civPage = target;
+  searchCivitai(true);
+};
+$('civ-page-sel-top').onchange = e => civJump(e.target);
+$('civ-page-sel-bot').onchange = e => civJump(e.target);
 
 $('img-sel-mode').onchange = () => {
   const on = $('img-sel-mode').checked;
@@ -1907,7 +2247,7 @@ $('civ-presets').onchange = () => {
   if(p.sort) $('civ-sort').value = p.sort;
   if(p.period) $('civ-period').value = p.period;
   $('civ-nsfw').checked = !!p.nsfw;
-  civPage = 1; searchCivitai();
+  resetCivitaiAndSearch();
 };
 $('btn-civ-preset-save').onclick = async () => {
   const name = prompt('Preset name:');
@@ -1990,6 +2330,8 @@ $('target-sel').onchange = async () => {
   auditRan = false;
   auditMoves = [];
   civPage = 1;
+  civCursors = [''];
+  civHasNext = false;
   toastedErrDownloads.clear();
   $('models-grid').innerHTML = '';
   $('images-grid').innerHTML = '';
