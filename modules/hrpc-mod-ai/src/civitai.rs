@@ -25,6 +25,17 @@ pub struct CivitaiFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CivitaiPreviewImage {
+    pub id: Option<u64>,
+    pub url: String,
+    pub width: Option<u64>,
+    pub height: Option<u64>,
+    pub nsfw_level: Option<Value>,
+    #[serde(default)]
+    pub has_meta: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CivitaiVersion {
     pub id: u64,
     pub name: String,
@@ -38,6 +49,8 @@ pub struct CivitaiVersion {
     pub preview_url: Option<String>,
     #[serde(default)]
     pub preview_urls: Vec<String>,
+    #[serde(default)]
+    pub preview_images: Vec<CivitaiPreviewImage>,
     pub installed: bool,
 }
 
@@ -190,6 +203,20 @@ pub fn parse_civitai_input(input: &str) -> Result<(u64, Option<u64>), String> {
     Ok((model_id, version_id))
 }
 
+fn extract_civitai_image_id(im: &Value, url: &str) -> Option<u64> {
+    if let Some(id) = im.get("id").and_then(|v| v.as_u64()) {
+        return Some(id);
+    }
+    let no_frag = url.split('#').next().unwrap_or(url);
+    let no_q = no_frag.split('?').next().unwrap_or(no_frag);
+    let last = no_q.rsplit('/').next()?;
+    let stem = last.split('.').next()?;
+    if !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()) {
+        return stem.parse::<u64>().ok();
+    }
+    None
+}
+
 fn parse_model_card(
     item: &Value,
     installed_models: &HashSet<u64>,
@@ -262,11 +289,11 @@ fn parse_model_card(
                         .collect()
                 })
                 .unwrap_or_default();
-            let preview_urls: Vec<String> = v
+            let preview_images: Vec<CivitaiPreviewImage> = v
                 .get("images")
                 .and_then(|x| x.as_array())
                 .map(|imgs| {
-                    let mut out: Vec<String> = Vec::new();
+                    let mut out: Vec<CivitaiPreviewImage> = Vec::new();
                     for im in imgs {
                         let ty = im.get("type").and_then(|t| t.as_str()).unwrap_or("");
                         let Some(u) = im.get("url").and_then(|u| u.as_str()).map(str::trim) else {
@@ -279,10 +306,17 @@ fn parse_model_card(
                         if ty.eq_ignore_ascii_case("video") || ul.ends_with(".mp4") || ul.ends_with(".webm") {
                             continue;
                         }
-                        if !out.iter().any(|e| e == u) {
-                            out.push(u.to_string());
+                        if !out.iter().any(|e| e.url == u) {
+                            out.push(CivitaiPreviewImage {
+                                id: extract_civitai_image_id(im, u),
+                                url: u.to_string(),
+                                width: im.get("width").and_then(|x| x.as_u64()),
+                                height: im.get("height").and_then(|x| x.as_u64()),
+                                nsfw_level: im.get("nsfwLevel").cloned(),
+                                has_meta: im.get("hasMeta").and_then(|x| x.as_bool()).unwrap_or(false),
+                            });
                         }
-                        if out.len() >= 8 {
+                        if out.len() >= 20 {
                             break;
                         }
                     }
@@ -291,7 +325,14 @@ fn parse_model_card(
                             if let Some(u) = im.get("url").and_then(|u| u.as_str()).map(str::trim)
                                 && !u.is_empty()
                             {
-                                out.push(u.to_string());
+                                out.push(CivitaiPreviewImage {
+                                    id: extract_civitai_image_id(im, u),
+                                    url: u.to_string(),
+                                    width: im.get("width").and_then(|x| x.as_u64()),
+                                    height: im.get("height").and_then(|x| x.as_u64()),
+                                    nsfw_level: im.get("nsfwLevel").cloned(),
+                                    has_meta: im.get("hasMeta").and_then(|x| x.as_bool()).unwrap_or(false),
+                                });
                                 break;
                             }
                         }
@@ -299,6 +340,7 @@ fn parse_model_card(
                     out
                 })
                 .unwrap_or_default();
+            let preview_urls: Vec<String> = preview_images.iter().map(|p| p.url.clone()).collect();
             let preview_url = preview_urls.first().cloned();
             if thumb_url.is_none() {
                 thumb_url = preview_url.clone();
@@ -343,6 +385,7 @@ fn parse_model_card(
                 files,
                 preview_url,
                 preview_urls,
+                preview_images,
                 installed: installed_versions.contains(&vid),
             });
         }
@@ -1622,7 +1665,7 @@ mod tests {
                 "baseModel": "Illustrious",
                 "description": "<p>ver note</p>",
                 "trainedWords": ["heroine_style", "sharp_lines"],
-                "images": [{ "url": "https://image.civitai.com/a.jpg", "type": "image" }],
+                "images": [{ "url": "https://image.civitai.com/x/df3dbb66-1cbc-483b-bf22-c40450110df7/original=true/153988171.jpeg", "type": "image", "width": 1024, "height": 1536, "nsfwLevel": 1, "hasMeta": true }],
                 "files": []
             }]
         });
@@ -1631,6 +1674,11 @@ mod tests {
         assert_eq!(card.thumbs_up, 9);
         assert_eq!(card.versions[0].description, "<p>ver note</p>");
         assert_eq!(card.versions[0].trained_words, vec!["heroine_style", "sharp_lines"]);
+        assert_eq!(card.versions[0].preview_images.len(), 1);
+        assert_eq!(card.versions[0].preview_images[0].id, Some(153988171));
+        assert_eq!(card.versions[0].preview_images[0].width, Some(1024));
+        assert_eq!(card.versions[0].preview_images[0].height, Some(1536));
+        assert!(card.versions[0].preview_images[0].has_meta);
     }
 
     #[test]

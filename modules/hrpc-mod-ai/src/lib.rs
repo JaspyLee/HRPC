@@ -382,6 +382,9 @@ impl HrpcModule for AiModule {
                     .get(rel)
                     .cloned()
                     .ok_or_else(|| "check updates for this model first".to_string())?;
+                if !cached.update_available {
+                    return Err("no actionable update available under current policy".into());
+                }
                 let dl_url = cached
                     .latest_file_url
                     .ok_or_else(|| "no download URL for latest version".to_string())?;

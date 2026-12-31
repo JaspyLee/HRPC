@@ -376,6 +376,7 @@ nav button.active{
   background:rgba(14,165,233,.86);color:#fff;z-index:2;
 }
 .origin-badge.comm{background:rgba(15,23,42,.78);border:1px solid rgba(255,255,255,.22);color:#e2e8f0}
+.origin-badge.listing{background:rgba(139,92,246,.88);color:#fff}
 .mcard.mdl-card{cursor:pointer;transition:transform .12s,border-color .14s}
 .mcard.mdl-card:hover{border-color:rgba(125,211,252,.48)}
 .mcard.mdl-card .mb{padding:9px 10px;gap:5px}
@@ -478,7 +479,10 @@ nav button.active{
         <select id="mdl-ufilter">
           <option value="all">All Update States</option>
           <option value="updates">Updates Available</option>
-          <option value="new_version">New Version</option>
+          <option value="true_update">True Updates (Same Type)</option>
+          <option value="other_arch_available">Other Model Types Available</option>
+          <option value="multi_type">Multi-Type Cards</option>
+          <option value="single_type">Single-Type Cards</option>
           <option value="base_upgrade">Base Upgrade</option>
           <option value="quant_variant">Quant / FP8 Variant</option>
           <option value="pinned">Pinned</option>
@@ -985,12 +989,66 @@ async function pollDownloads(){
 
 function updateBadgeHtml(u){
   if(!u) return '';
-  return (u.update_types || []).map(t => {
+  const types = Array.isArray(u.update_types) ? u.update_types : [];
+  const hasTrue = types.includes('true_update');
+  return types.filter(t => !(t === 'new_version' && hasTrue)).map(t => {
+    const labelMap = {
+      true_update: 'True Update',
+      new_version: 'New Version',
+      base_upgrade: 'Base Upgrade',
+      quant_variant: 'Quant Variant',
+      multi_type: 'Multi-Type',
+      single_type: 'Single-Type',
+      other_arch_available: 'Other Types',
+      up_to_date: 'Up to Date',
+      metadata_refresh: 'Meta Refresh',
+      pinned: 'Pinned',
+      ignored: 'Ignored',
+    };
     const cls = t === 'up_to_date' ? 'ok'
-      : (t === 'new_version' || t === 'base_upgrade' || t === 'quant_variant') ? 'warn'
-      : t === 'metadata_refresh' ? 'cyan' : '';
-    return `<span class="tag ${cls}">${esc(t.replace(/_/g, ' '))}</span>`;
+      : (t === 'true_update' || t === 'new_version' || t === 'base_upgrade' || t === 'quant_variant') ? 'warn'
+      : t === 'multi_type' ? 'violet'
+      : (t === 'other_arch_available' || t === 'metadata_refresh') ? 'cyan' : '';
+    return `<span class="tag ${cls}">${esc(labelMap[t] || t.replace(/_/g, ' '))}</span>`;
   }).join('');
+}
+
+function renderMvUpdateBanner(localItem){
+  const box = $('mv-upd-banner');
+  if(!box) return;
+  const u = localItem?.update_info || null;
+  if(!u){ box.innerHTML = ''; return; }
+  const parts = [];
+  if(u.card_presentation === 'multi_type'){
+    const bases = Array.isArray(u.available_base_models) && u.available_base_models.length
+      ? `: ${u.available_base_models.join(', ')}` : '';
+    parts.push(`<div class="mv-ctrl-row"><span class="tag violet">Multi-Type Card${esc(bases)}</span></div>`);
+  }else if(u.card_presentation === 'single_type'){
+    parts.push(`<div class="mv-ctrl-row"><span class="tag">Single-Type Card</span></div>`);
+  }
+  if(u.update_available){
+    const label = u.same_type_update_available
+      ? `⬆ True Update (${u.latest_base_model || u.installed_base_model || 'same type'}) → ${u.latest_version_name || 'Latest'}`
+      : `⬆ Base Upgrade (${u.latest_base_model || 'new type'}) → ${u.latest_version_name || 'Latest'}`;
+    parts.push(`<div class="mv-ctrl-row"><button class="btn warn" id="mv-apply-upd" type="button">${esc(label)}</button></div>`);
+  }else if(u.card_presentation === 'multi_type' && u.other_arch_versions_count > 0){
+    parts.push(`<div class="sub">Your ${esc(u.installed_base_model || 'installed')} branch is up to date (${u.other_arch_versions_count} other model type(s) on this card — pick any version below to download).</div>`);
+  }
+  box.innerHTML = parts.join('');
+  if($('mv-apply-upd')){
+    $('mv-apply-upd').onclick = async () => {
+      $('mv-apply-upd').disabled = true;
+      try{
+        await rpc('ai.models_apply_update', { rel_path: localItem.rel_path, replace_old: true });
+        toast('Update download started');
+        if($('mv-status')) $('mv-status').textContent = 'Update download started.';
+        pollDownloads();
+      }catch(e){
+        toast('Update failed: ' + e.message);
+        $('mv-apply-upd').disabled = false;
+      }
+    };
+  }
 }
 
 async function loadModels(){
@@ -1137,6 +1195,66 @@ function renderMvDesc(){
   if(expBtn) expBtn.textContent = mvState.descExpanded ? 'Collapse ▴' : 'Expand ▾';
 }
 
+function civitaiUrlUuid(u){
+  const m = String(u || '').match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+  return m ? m[1].toLowerCase() : '';
+}
+
+function isListingExplicit(nsfwLevel){
+  if(nsfwLevel == null) return false;
+  if(typeof nsfwLevel === 'number') return nsfwLevel >= 8;
+  const s = String(nsfwLevel).trim().toLowerCase();
+  if(/^\d+$/.test(s)) return Number(s) >= 8;
+  return s === 'x' || s === 'xxx' || s === 'mature';
+}
+
+function getMvListingAndCommImages(){
+  const versions = mvState.card?.versions || [];
+  const wantIdx = Math.max(0, Math.min(versions.length - 1, Number(mvState.selectedVerIdx) || 0));
+  let ver = versions[wantIdx] || versions[0] || null;
+  if(ver && !(ver.preview_images?.length || ver.preview_urls?.length)){
+    ver = versions.find(v => (v.preview_images?.length || v.preview_urls?.length)) || ver;
+  }
+  const rawList = (ver?.preview_images && ver.preview_images.length)
+    ? ver.preview_images
+    : (ver?.preview_urls || []).map(u => {
+        const stem = String(u || '').split('#')[0].split('?')[0].split('/').pop()?.split('.')[0] || '';
+        return { id: /^\d+$/.test(stem) ? Number(stem) : null, url: u, width: null, height: null, nsfw_level: null, has_meta: false };
+      });
+  const listing = [];
+  const seenKeys = new Set();
+  for(const pi of rawList){
+    if(!pi?.url) continue;
+    if(mvState.commNsfw !== 'true' && isListingExplicit(pi.nsfw_level)) continue;
+    const item = {
+      id: pi.id || null,
+      url: pi.url,
+      width: pi.width || null,
+      height: pi.height || null,
+      nsfw_level: pi.nsfw_level ?? null,
+      username: mvState.card?.creator || 'Creator',
+      version_name: ver?.name || '',
+      base_model: ver?.base_model || '',
+      is_listing: true,
+      stats: null,
+      meta: {},
+    };
+    listing.push(item);
+    if(item.id) seenKeys.add(`id:${item.id}`);
+    const uuid = civitaiUrlUuid(item.url);
+    if(uuid) seenKeys.add(`uuid:${uuid}`);
+    seenKeys.add(`url:${item.url}`);
+  }
+  const community = (mvState.commImages || []).filter(im => {
+    if(im.id && seenKeys.has(`id:${im.id}`)) return false;
+    const uuid = civitaiUrlUuid(im.url);
+    if(uuid && seenKeys.has(`uuid:${uuid}`)) return false;
+    if(im.url && seenKeys.has(`url:${im.url}`)) return false;
+    return true;
+  });
+  return { listing, community, combined: [...listing, ...community] };
+}
+
 function buildMvAllSlides(){
   const out = [];
   for(const im of mvState.userImages){
@@ -1150,11 +1268,14 @@ function buildMvAllSlides(){
       localItem: im,
     });
   }
-  for(const im of mvState.commImages){
+  const { combined } = getMvListingAndCommImages();
+  for(const im of combined){
     out.push({
       mode: 'community',
       src: im.url,
-      title: im.username ? `by ${im.username}` : `CivitAI #${im.id}`,
+      title: im.is_listing
+        ? `${im.username || 'Creator'} (Listing)`
+        : (im.username ? `by ${im.username}` : `CivitAI #${im.id || ''}`),
       sub: `${im.width || '?'}×${im.height || '?'}`,
       commItem: im,
     });
@@ -1177,17 +1298,30 @@ function renderMvImagesGrid(){
       userGrid.appendChild(card);
     });
   }
+  const { listing, community, combined } = getMvListingAndCommImages();
+  const sum = $('mv-comm-summary');
+  if(sum && (listing.length || community.length)){
+    sum.textContent = listing.length
+      ? `${listing.length} listing • ${community.length} community`
+      : `${community.length} community image(s)`;
+  }
   if(commGrid){
     commGrid.innerHTML = '';
-    if(!mvState.commImages.length){
+    if(!combined.length){
       commGrid.innerHTML = '<div class="sub">' + (mvState.modelId ? 'No community images found for current filters.' : 'No CivitAI model ID linked for community images.') + '</div>';
     }else{
       const offset = mvState.userImages.length;
-      mvState.commImages.forEach((im, idx) => {
+      combined.forEach((im, idx) => {
         const reacts = (im.stats?.heartCount || 0) + (im.stats?.likeCount || 0);
+        const badgeHtml = im.is_listing
+          ? `<span class="origin-badge listing">Listing</span>`
+          : `<span class="origin-badge comm">${reacts ? '❤ ' + reacts : 'CivitAI'}</span>`;
+        const subText = im.is_listing
+          ? (im.width && im.height ? `${im.width}×${im.height}` : (im.version_name || 'Listing'))
+          : `${im.width || '?'}×${im.height || '?'}`;
         const card = document.createElement('div');
         card.className = 'mcard img-card';
-        card.innerHTML = `<div class="img-wrap"><span class="origin-badge comm">${reacts ? '❤ ' + reacts : 'CivitAI'}</span><img loading="lazy" src="${esc(im.url)}" alt="" /></div><div class="mb"><div class="mt">${esc(im.username || 'Community')}</div><div class="sub">${im.width || '?'}×${im.height || '?'}</div></div>`;
+        card.innerHTML = `<div class="img-wrap">${badgeHtml}<img loading="lazy" src="${esc(im.url)}" alt="" /></div><div class="mb"><div class="mt">${esc(im.username || (im.is_listing ? 'Creator' : 'Community'))}</div><div class="sub">${esc(subText)}</div></div>`;
         card.onclick = () => openImageViewer(buildMvAllSlides(), offset + idx);
         commGrid.appendChild(card);
       });
@@ -1238,7 +1372,9 @@ function renderMvVersionControls(card){
       <button class="btn primary" id="mv-dl-btn" type="button">Download</button>
     </div>`;
     const syncVer = () => {
-      const v = versions[Number($('mv-ver-sel').value)] || versions[0];
+      const idx = Number($('mv-ver-sel').value) || 0;
+      mvState.selectedVerIdx = idx;
+      const v = versions[idx] || versions[0];
       const f = v?.files?.[0];
       if($('mv-dl-dest')) $('mv-dl-dest').value = defaultDestForType(mtype, v?.base_model);
       if($('mv-dl-btn')){
@@ -1250,7 +1386,7 @@ function renderMvVersionControls(card){
       }
     };
     syncVer();
-    $('mv-ver-sel').onchange = syncVer;
+    $('mv-ver-sel').onchange = () => { syncVer(); renderMvImagesGrid(); };
     $('mv-dl-btn').onclick = async () => {
       const v = versions[Number($('mv-ver-sel').value)] || versions[0];
       const f = v?.files?.[0];
@@ -1309,6 +1445,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
   mvState = {
     modelId: resolvedId,
     versionId: localItem?.version_id || civitaiCard?.versions?.[0]?.id || null,
+    selectedVerIdx: 0,
     localItem,
     card: civitaiCard,
     descOrigHtml: '',
@@ -1368,7 +1505,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
         ${civitaiCard?.downloads ? `<span class="tag">${Number(civitaiCard.downloads).toLocaleString()} DL</span>` : ''}
         ${civitaiCard?.thumbs_up ? `<span class="tag">👍 ${Number(civitaiCard.thumbs_up).toLocaleString()}</span>` : ''}
         ${resolvedId ? `<span class="tag cyan">CivitAI #${resolvedId}</span>` : ''}
-        ${localItem?.update_info ? updateBadgeHtml(localItem.update_info) : ''}
+        <span id="mv-upd-tags" class="tags">${localItem?.update_info ? updateBadgeHtml(localItem.update_info) : ''}</span>
       </div>
       <div class="row">
         ${civUrl ? `<a class="btn" target="_blank" rel="noopener" href="${civUrl}">Open on CivitAI ↗</a>` : ''}
@@ -1400,9 +1537,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
 
         <div class="mv-mgmt-sec" id="mv-ver-sec">
           <div class="mv-mgmt-lbl">Versions &amp; Download</div>
-          ${localItem?.update_info?.update_available ? `<div class="mv-ctrl-row">
-            <button class="btn warn" id="mv-apply-upd" type="button">⬆ Update → ${esc(localItem.update_info.latest_version_name || 'Latest')}</button>
-          </div>` : ''}
+          <div id="mv-upd-banner" style="display:flex;flex-direction:column;gap:7px"></div>
           <div id="mv-ver-controls"></div>
         </div>
 
@@ -1475,6 +1610,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
   $('mdl-modal').classList.add('open');
   document.body.style.overflow = 'hidden';
   renderMvDesc();
+  renderMvUpdateBanner(localItem);
   renderMvVersionControls(civitaiCard);
 
   if($('mv-btn-filter-imgs')){
@@ -1513,21 +1649,6 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
       $('mv-btn-translate').disabled = false;
     }
   };
-
-  if($('mv-apply-upd')){
-    $('mv-apply-upd').onclick = async () => {
-      $('mv-apply-upd').disabled = true;
-      try{
-        await rpc('ai.models_apply_update', { rel_path: localItem.rel_path, replace_old: true });
-        toast('Update download started');
-        $('mv-status').textContent = 'Update download started.';
-        pollDownloads();
-      }catch(e){
-        toast('Update failed: ' + e.message);
-        $('mv-apply-upd').disabled = false;
-      }
-    };
-  }
 
   if($('mv-flag-sel')){
     $('mv-flag-sel').onchange = async () => {
@@ -1596,7 +1717,20 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
       try{
         const r = await rpc('ai.models_check_updates', { rel_path: localItem.rel_path, limit: 1 });
         const info = (r.items || [])[0];
-        $('mv-status').textContent = info ? `Latest: ${info.latest_version_name} (${info.latest_base_model || '—'})` : 'Up to date.';
+        if(info){
+          localItem.update_info = info;
+          if($('mv-upd-tags')) $('mv-upd-tags').innerHTML = updateBadgeHtml(info);
+          renderMvUpdateBanner(localItem);
+          const pres = info.card_presentation === 'multi_type' ? 'Multi-Type' : 'Single-Type';
+          const state = info.same_type_update_available
+            ? `True update available: ${info.latest_version_name} (${info.latest_base_model || '—'})`
+            : info.update_available
+              ? `Base upgrade available: ${info.latest_version_name} (${info.latest_base_model || '—'})`
+              : `Up to date (${info.installed_base_model || '—'})`;
+          $('mv-status').textContent = `${pres} • ${state}`;
+        }else{
+          $('mv-status').textContent = 'Up to date.';
+        }
         loadModels();
       }catch(e){ $('mv-status').textContent = 'Check failed: ' + e.message; }
     };
@@ -1604,7 +1738,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
 
   $('mv-comm-sort').onchange = e => { mvState.commSort = e.target.value; loadMvCommunityImages(false); };
   $('mv-comm-period').onchange = e => { mvState.commPeriod = e.target.value; loadMvCommunityImages(false); };
-  $('mv-comm-nsfw').onchange = e => { mvState.commNsfw = e.target.checked ? 'true' : 'false'; loadMvCommunityImages(false); };
+  $('mv-comm-nsfw').onchange = e => { mvState.commNsfw = e.target.checked ? 'true' : 'false'; renderMvImagesGrid(); loadMvCommunityImages(false); };
   $('mv-comm-more').onclick = () => loadMvCommunityImages(true);
 
   // Load user-created images first (if we have a model tag/name)
@@ -1633,6 +1767,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
           $('mv-trained-words').innerHTML = tw.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('');
         }
         renderMvVersionControls(r.model);
+        renderMvImagesGrid();
       }
     }).catch(() => {
       const box = $('mv-ver-controls');

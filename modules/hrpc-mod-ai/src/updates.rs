@@ -70,6 +70,14 @@ pub struct ModelUpdateInfo {
     pub update_types: Vec<String>,
     pub policy_flag: String,
     pub checked_at: u64,
+    #[serde(default)]
+    pub card_presentation: String,
+    #[serde(default)]
+    pub available_base_models: Vec<String>,
+    #[serde(default)]
+    pub same_type_update_available: bool,
+    #[serde(default)]
+    pub other_arch_versions_count: usize,
 }
 
 pub type ModelUpdateCache = Arc<Mutex<BTreeMap<String, ModelUpdateInfo>>>;
@@ -120,46 +128,208 @@ pub fn set_model_flag(rel_path: &str, flag: &str, note: Option<&str>) -> Result<
     Ok(out)
 }
 
+fn canonical_base_key(base_model: &str) -> String {
+    let low = base_model.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "" => String::new(),
+        "sdxl 1.0" | "sdxl 0.9" | "sdxl" => "sdxl".into(),
+        "sd 1.5" | "sd 1.5 lcm" | "sd 1.5 hyper" | "sd15" => "sd15".into(),
+        "sd 2.1" | "sd 2.1 768" | "sd21" => "sd21".into(),
+        "illustrious" => "illustrious".into(),
+        "noobai" => "noobai".into(),
+        "pony" => "pony".into(),
+        other => other.to_string(),
+    }
+}
+
+fn has_quant_file(ver: &civitai::CivitaiVersion, installed_name: &str) -> bool {
+    let inst_low = installed_name.to_ascii_lowercase();
+    if inst_low.contains("fp8") || inst_low.contains("quant") {
+        return false;
+    }
+    ver.files.iter().any(|f| {
+        let n = f.name.to_ascii_lowercase();
+        f.fp.as_deref().map(|s| s.eq_ignore_ascii_case("fp8")).unwrap_or(false)
+            || n.contains("fp8")
+            || n.contains("quant")
+            || n.contains("pruned")
+    })
+}
+
 pub fn classify_model_update(
     installed: &LocalModelItem,
     card: &CivitaiCard,
     policy_flag: &str,
 ) -> ModelUpdateInfo {
-    let inst_arch = if !installed.base_model.is_empty() {
-        models::norm_arch(&installed.base_model)
+    let mut distinct_keys: Vec<String> = Vec::new();
+    let mut available_base_models: Vec<String> = Vec::new();
+    for v in &card.versions {
+        let label = v.base_model.trim();
+        if label.is_empty() {
+            continue;
+        }
+        let key = canonical_base_key(label);
+        if !distinct_keys.iter().any(|k| k == &key) {
+            distinct_keys.push(key);
+            available_base_models.push(label.to_string());
+        }
+    }
+    let card_presentation = if distinct_keys.len() >= 2 {
+        "multi_type".to_string()
     } else {
-        installed.arch.as_str()
+        "single_type".to_string()
     };
 
-    let picked_ver = if policy_flag == "minor_only" && inst_arch != "other" {
+    let inst_match = installed.version_id.and_then(|vid| {
         card.versions
             .iter()
-            .find(|v| models::norm_arch(&v.base_model) == inst_arch)
-            .or_else(|| card.versions.first())
-    } else {
-        card.versions.first()
+            .enumerate()
+            .find(|(_, v)| v.id == vid)
+    });
+    let inst_idx = inst_match.map(|(i, _)| i);
+    let inst_ver = inst_match.map(|(_, v)| v);
+
+    let inst_base = inst_ver
+        .map(|v| v.base_model.trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let b = installed.base_model.trim();
+            if !b.is_empty() { Some(b) } else { None }
+        })
+        .or_else(|| {
+            if installed.arch != "other" && !installed.arch.trim().is_empty() {
+                Some(installed.arch.trim())
+            } else {
+                None
+            }
+        })
+        .unwrap_or("");
+    let inst_key = canonical_base_key(inst_base);
+    let inst_arch = models::norm_arch(inst_base);
+
+    let single_key_in_inst_arch = inst_arch != "other"
+        && distinct_keys
+            .iter()
+            .filter(|k| models::norm_arch(k) == inst_arch)
+            .count()
+            == 1;
+
+    let matches_installed_type = |v: &civitai::CivitaiVersion| -> bool {
+        if !inst_key.is_empty() {
+            let vk = canonical_base_key(&v.base_model);
+            if vk == inst_key {
+                return true;
+            }
+            if inst_key == inst_arch && single_key_in_inst_arch && models::norm_arch(&v.base_model) == inst_arch {
+                return true;
+            }
+            false
+        } else {
+            card_presentation == "single_type"
+        }
     };
 
-    let Some(ver) = picked_ver else {
+    let Some(first_ver) = card.versions.first() else {
         return ModelUpdateInfo {
             rel_path: installed.rel_path.clone(),
             model_id: card.id,
             installed_version_id: installed.version_id,
-            installed_base_model: installed.base_model.clone(),
+            installed_base_model: inst_base.to_string(),
             latest_version_id: installed.version_id.unwrap_or(0),
             latest_version_name: String::new(),
-            latest_base_model: installed.base_model.clone(),
+            latest_base_model: inst_base.to_string(),
             latest_published_at: String::new(),
             latest_file_name: None,
             latest_file_url: None,
             latest_file_size_kb: 0.0,
             latest_preview_url: None,
             update_available: false,
-            update_types: vec!["up_to_date".into()],
+            update_types: vec!["up_to_date".into(), card_presentation.clone()],
             policy_flag: policy_flag.to_string(),
             checked_at: epoch_s(),
+            card_presentation,
+            available_base_models,
+            same_type_update_available: false,
+            other_arch_versions_count: 0,
         };
     };
+
+    let same_match = card
+        .versions
+        .iter()
+        .enumerate()
+        .find(|(_, v)| matches_installed_type(v));
+    let same_type_update_available = match same_match {
+        Some((si, sv)) if sv.id != installed.version_id.unwrap_or(0) => {
+            inst_idx.map(|ii| si < ii).unwrap_or(true)
+        }
+        _ => false,
+    };
+
+    let other_arch_versions_count = if card_presentation == "multi_type" {
+        if !inst_key.is_empty() {
+            distinct_keys.iter().filter(|k| *k != &inst_key).count()
+        } else {
+            distinct_keys.len().saturating_sub(1)
+        }
+    } else {
+        0
+    };
+
+    let mut update_types = Vec::new();
+    let mut update_available = false;
+
+    let ver = if same_type_update_available {
+        let sv = same_match.map(|(_, v)| v).unwrap_or(first_ver);
+        update_types.push("true_update".into());
+        update_types.push("new_version".into());
+        update_types.push(card_presentation.clone());
+        if other_arch_versions_count > 0 {
+            update_types.push("other_arch_available".into());
+        }
+        if has_quant_file(sv, &installed.name) {
+            update_types.push("quant_variant".into());
+        }
+        update_available = !matches!(policy_flag, "pinned" | "ignored");
+        sv
+    } else if card_presentation == "multi_type" {
+        if policy_flag == "allow_base_upgrade" && first_ver.id != installed.version_id.unwrap_or(0) {
+            update_types.push("base_upgrade".into());
+            update_types.push("new_version".into());
+            update_types.push("multi_type".into());
+            if other_arch_versions_count > 0 {
+                update_types.push("other_arch_available".into());
+            }
+            if has_quant_file(first_ver, &installed.name) {
+                update_types.push("quant_variant".into());
+            }
+            update_available = true;
+            first_ver
+        } else {
+            if installed.tags.is_empty() || installed.preview_rel.is_none() {
+                update_types.push("metadata_refresh".into());
+            } else {
+                update_types.push("up_to_date".into());
+            }
+            update_types.push("multi_type".into());
+            if other_arch_versions_count > 0 {
+                update_types.push("other_arch_available".into());
+            }
+            same_match.map(|(_, v)| v).or(inst_ver).unwrap_or(first_ver)
+        }
+    } else {
+        if installed.tags.is_empty() || installed.preview_rel.is_none() {
+            update_types.push("metadata_refresh".into());
+        } else {
+            update_types.push("up_to_date".into());
+        }
+        update_types.push("single_type".into());
+        same_match.map(|(_, v)| v).or(inst_ver).unwrap_or(first_ver)
+    };
+
+    if policy_flag == "pinned" || policy_flag == "ignored" {
+        update_types.push(policy_flag.to_string());
+    }
 
     let picked_file = if policy_flag == "prefer_fp8" {
         ver.files
@@ -177,49 +347,11 @@ pub fn classify_model_update(
             .or_else(|| ver.files.first())
     };
 
-    let mut update_types = Vec::new();
-    let mut update_available = false;
-
-    if ver.id != installed.version_id.unwrap_or(0) {
-        update_types.push("new_version".into());
-        let latest_arch = models::norm_arch(&ver.base_model);
-        let is_base_upgrade =
-            inst_arch != "other" && latest_arch != "other" && inst_arch != latest_arch;
-        if is_base_upgrade {
-            update_types.push("base_upgrade".into());
-        }
-        let inst_low = installed.name.to_ascii_lowercase();
-        let has_quant = ver.files.iter().any(|f| {
-            let n = f.name.to_ascii_lowercase();
-            f.fp.as_deref().map(|s| s.eq_ignore_ascii_case("fp8")).unwrap_or(false)
-                || n.contains("fp8")
-                || n.contains("quant")
-                || n.contains("pruned")
-        });
-        if has_quant && !inst_low.contains("fp8") && !inst_low.contains("quant") {
-            update_types.push("quant_variant".into());
-        }
-
-        update_available = match policy_flag {
-            "pinned" | "ignored" => false,
-            "minor_only" => !is_base_upgrade,
-            _ => true,
-        };
-    } else if installed.tags.is_empty() || installed.preview_rel.is_none() {
-        update_types.push("metadata_refresh".into());
-    } else {
-        update_types.push("up_to_date".into());
-    }
-
-    if policy_flag == "pinned" || policy_flag == "ignored" {
-        update_types.push(policy_flag.to_string());
-    }
-
     ModelUpdateInfo {
         rel_path: installed.rel_path.clone(),
         model_id: card.id,
         installed_version_id: installed.version_id,
-        installed_base_model: installed.base_model.clone(),
+        installed_base_model: inst_base.to_string(),
         latest_version_id: ver.id,
         latest_version_name: ver.name.clone(),
         latest_base_model: ver.base_model.clone(),
@@ -232,6 +364,10 @@ pub fn classify_model_update(
         update_types,
         policy_flag: policy_flag.to_string(),
         checked_at: epoch_s(),
+        card_presentation,
+        available_base_models,
+        same_type_update_available,
+        other_arch_versions_count,
     }
 }
 
@@ -899,35 +1035,150 @@ mod tests {
                 }],
                 preview_url: None,
                 preview_urls: vec![],
+                preview_images: vec![],
                 installed: ver_id == 10,
             }],
         }
     }
 
+    fn make_ver(ver_id: u64, name: &str, base: &str, file_name: &str, fp: Option<&str>) -> CivitaiVersion {
+        CivitaiVersion {
+            id: ver_id,
+            name: name.into(),
+            base_model: base.into(),
+            published_at: "2026-12-01".into(),
+            description: String::new(),
+            trained_words: vec![],
+            files: vec![CivitaiFile {
+                id: ver_id,
+                name: file_name.into(),
+                size_kb: 1024.0,
+                download_url: "https://example.invalid/dl".into(),
+                fp: fp.map(|s| s.into()),
+                format: Some("SafeTensor".into()),
+                primary: true,
+            }],
+            preview_url: None,
+            preview_urls: vec![],
+            preview_images: vec![],
+            installed: ver_id == 10,
+        }
+    }
+
+    fn card_with_versions(versions: Vec<CivitaiVersion>) -> CivitaiCard {
+        CivitaiCard {
+            id: 100,
+            name: "Style".into(),
+            model_type: "LORA".into(),
+            creator: "dev".into(),
+            nsfw: false,
+            downloads: 500,
+            rating: 4.9,
+            thumbs_up: 0,
+            tags: vec!["style".into()],
+            description: String::new(),
+            installed: true,
+            thumb_url: None,
+            versions,
+        }
+    }
+
     #[test]
-    fn classifies_civitai_update_types_and_policies() {
+    fn classifies_single_and_multi_type_cards_and_true_updates() {
         let local = sample_local();
 
-        let base_up = sample_card(20, "Flux.1 D", "style_fp8.safetensors", Some("fp8"));
-        let info_auto = classify_model_update(&local, &base_up, "auto");
-        assert!(info_auto.update_available);
-        assert!(info_auto.update_types.contains(&"new_version".to_string()));
-        assert!(info_auto.update_types.contains(&"base_upgrade".to_string()));
-        assert!(info_auto.update_types.contains(&"quant_variant".to_string()));
+        // 1. Single-type newer version -> true_update + single_type
+        let single_new = card_with_versions(vec![
+            make_ver(20, "v2.0", "Illustrious", "style_v2.safetensors", None),
+            make_ver(10, "v1.0", "Illustrious", "Style.safetensors", None),
+        ]);
+        let i1 = classify_model_update(&local, &single_new, "auto");
+        assert!(i1.update_available);
+        assert!(i1.same_type_update_available);
+        assert_eq!(i1.card_presentation, "single_type");
+        assert_eq!(i1.latest_version_id, 20);
+        assert_eq!(i1.other_arch_versions_count, 0);
+        assert!(i1.update_types.contains(&"true_update".to_string()));
+        assert!(i1.update_types.contains(&"single_type".to_string()));
 
-        // minor_only blocks base_upgrade
-        let info_minor = classify_model_update(&local, &base_up, "minor_only");
-        assert!(!info_minor.update_available);
+        // 2. Single-type same version -> up_to_date + single_type
+        let single_same = card_with_versions(vec![
+            make_ver(10, "v1.0", "Illustrious", "Style.safetensors", None),
+        ]);
+        let i2 = classify_model_update(&local, &single_same, "auto");
+        assert!(!i2.update_available);
+        assert!(!i2.same_type_update_available);
+        assert_eq!(i2.card_presentation, "single_type");
+        assert!(i2.update_types.contains(&"up_to_date".to_string()));
+        assert!(i2.update_types.contains(&"single_type".to_string()));
 
-        // pinned & ignored block update_available
-        assert!(!classify_model_update(&local, &base_up, "pinned").update_available);
-        assert!(!classify_model_update(&local, &base_up, "ignored").update_available);
+        // 3. Multi-type card with ONLY other architectures newer
+        let multi_other = card_with_versions(vec![
+            make_ver(30, "Flux v1", "Flux.1 D", "style_flux_fp8.safetensors", Some("fp8")),
+            make_ver(20, "Pony v1", "Pony", "style_pony.safetensors", None),
+            make_ver(10, "IL v1", "Illustrious", "Style.safetensors", None),
+        ]);
+        let i3_auto = classify_model_update(&local, &multi_other, "auto");
+        assert!(!i3_auto.update_available);
+        assert!(!i3_auto.same_type_update_available);
+        assert_eq!(i3_auto.card_presentation, "multi_type");
+        assert_eq!(i3_auto.other_arch_versions_count, 2);
+        assert!(i3_auto.update_types.contains(&"up_to_date".to_string()));
+        assert!(i3_auto.update_types.contains(&"multi_type".to_string()));
+        assert!(i3_auto.update_types.contains(&"other_arch_available".to_string()));
 
-        // Same version -> up_to_date
-        let same = sample_card(10, "Illustrious", "Style.safetensors", None);
-        let info_same = classify_model_update(&local, &same, "auto");
-        assert!(!info_same.update_available);
-        assert_eq!(info_same.update_types, vec!["up_to_date"]);
+        let i3_minor = classify_model_update(&local, &multi_other, "minor_only");
+        assert!(!i3_minor.update_available);
+
+        let i3_allow = classify_model_update(&local, &multi_other, "allow_base_upgrade");
+        assert!(i3_allow.update_available);
+        assert!(!i3_allow.same_type_update_available);
+        assert_eq!(i3_allow.latest_version_id, 30);
+        assert!(i3_allow.update_types.contains(&"base_upgrade".to_string()));
+        assert!(i3_allow.update_types.contains(&"multi_type".to_string()));
+
+        // 4. Multi-type card where SAME downloaded type has newer version buried under another arch
+        let multi_buried = card_with_versions(vec![
+            make_ver(30, "Flux v1", "Flux.1 D", "style_flux.safetensors", None),
+            make_ver(25, "IL v2", "Illustrious", "style_il_v2_fp8.safetensors", Some("fp8")),
+            make_ver(20, "Pony v1", "Pony", "style_pony.safetensors", None),
+            make_ver(10, "IL v1", "Illustrious", "Style.safetensors", None),
+        ]);
+        for pol in ["auto", "minor_only", "allow_base_upgrade"] {
+            let info = classify_model_update(&local, &multi_buried, pol);
+            assert!(info.update_available, "policy {pol} should offer true update");
+            assert!(info.same_type_update_available);
+            assert_eq!(info.latest_version_id, 25);
+            assert_eq!(info.card_presentation, "multi_type");
+            assert!(info.update_types.contains(&"true_update".to_string()));
+            assert!(info.update_types.contains(&"multi_type".to_string()));
+            assert!(info.update_types.contains(&"other_arch_available".to_string()));
+            assert!(info.update_types.contains(&"quant_variant".to_string()));
+        }
+        assert!(!classify_model_update(&local, &multi_buried, "pinned").update_available);
+        assert!(!classify_model_update(&local, &multi_buried, "ignored").update_available);
+
+        // 5. Sub-generation distinction (Flux.1 D vs Flux.2 D)
+        let mut flux_local = sample_local();
+        flux_local.base_model = "Flux.1 D".into();
+        flux_local.arch = "flux".into();
+        let flux_multi = card_with_versions(vec![
+            make_ver(20, "F2", "Flux.2 D", "f2.safetensors", None),
+            make_ver(10, "F1", "Flux.1 D", "f1.safetensors", None),
+        ]);
+        let i5 = classify_model_update(&flux_local, &flux_multi, "auto");
+        assert_eq!(i5.card_presentation, "multi_type");
+        assert!(!i5.update_available);
+        assert!(i5.update_types.contains(&"other_arch_available".to_string()));
+
+        // 6. Missing local base_model recovered via version_id lookup on card
+        let mut no_base_local = sample_local();
+        no_base_local.base_model = String::new();
+        no_base_local.arch = "other".into();
+        let i6 = classify_model_update(&no_base_local, &multi_buried, "auto");
+        assert!(i6.same_type_update_available);
+        assert_eq!(i6.latest_version_id, 25);
+        assert_eq!(i6.installed_base_model, "Illustrious");
     }
 
     #[test]
