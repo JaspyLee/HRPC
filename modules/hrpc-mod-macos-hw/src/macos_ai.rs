@@ -44,7 +44,6 @@ pub fn make_macos_ai_module() -> std::sync::Arc<dyn hrpc_core::HrpcModule> {
     use hrpc_core::HrpcModule;
     use hrpc_proto::{ModuleDescriptor, ModuleState, SlotRole};
     use parking_lot::Mutex;
-    use std::fs;
     use std::io::Write;
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
@@ -72,21 +71,6 @@ pub fn make_macos_ai_module() -> std::sync::Arc<dyn hrpc_core::HrpcModule> {
         }
         fn hf_cache_dir() -> PathBuf {
             Self::base_dir().join("hf_cache")
-        }
-
-        fn cached_models() -> Vec<String> {
-            let hub = Self::hf_cache_dir().join("hub");
-            let mut out = Vec::new();
-            if let Ok(entries) = fs::read_dir(hub) {
-                for e in entries.flatten() {
-                    let name = e.file_name().to_string_lossy().to_string();
-                    if let Some(rest) = name.strip_prefix("models--") {
-                        out.push(rest.replace("--", "/"));
-                    }
-                }
-            }
-            out.sort();
-            out
         }
 
         fn curl_get(url: &str, timeout_secs: u64) -> Result<String, String> {
@@ -188,6 +172,11 @@ pub fn make_macos_ai_module() -> std::sync::Arc<dyn hrpc_core::HrpcModule> {
                 .as_ref()
                 .and_then(|v| v.get("loaded").and_then(|b| b.as_bool()))
                 .unwrap_or(false);
+            let cached_models = health
+                .as_ref()
+                .and_then(|v| v.get("cached_models"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
             json!({
                 "ok": true,
                 "base_dir": DEFAULT_BASE_DIR,
@@ -198,7 +187,7 @@ pub fn make_macos_ai_module() -> std::sync::Arc<dyn hrpc_core::HrpcModule> {
                 "server_running": server_running,
                 "model_loaded": loaded,
                 "active_model": active_model,
-                "cached_models": Self::cached_models(),
+                "cached_models": cached_models,
                 "aliases": {
                     "qwen4b": resolve_mlx_model_alias(Some("qwen4b")),
                     "gemma4": resolve_mlx_model_alias(Some("gemma4")),
@@ -367,7 +356,7 @@ pub fn make_macos_ai_module() -> std::sync::Arc<dyn hrpc_core::HrpcModule> {
                         .unwrap_or("Give a crisp 4-bullet cross-fleet health summary and flag any anomalies or pending updates.");
                     let payload = json!({
                         "model": model,
-                        "max_tokens": params.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(256),
+                        "max_tokens": params.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(384),
                         "messages": [
                             { "role": "system", "content": "You summarize HRPC live fleet telemetry. Preserve exact key=value numbers and units." },
                             { "role": "user", "content": format!("{kb_txt}\n\nTask: {prompt}") }

@@ -46,6 +46,19 @@ def is_gemma4(model_id: str) -> bool:
     return "gemma-4" in model_id.lower() or "gemma4" in model_id.lower()
 
 
+def list_cached_models() -> list[str]:
+    hub = os.path.join(os.environ.get("HF_HOME", "/Volumes/External/hrpc/hf_cache"), "hub")
+    out: list[str] = []
+    try:
+        for name in os.listdir(hub):
+            if name.startswith("models--"):
+                out.append(name[len("models--") :].replace("--", "/"))
+    except OSError:
+        return []
+    out.sort()
+    return out
+
+
 def strip_thought_blocks(text: str) -> str:
     s = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     s = re.sub(r"<\|channel>thought.*?<channel\|>", "", s, flags=re.DOTALL)
@@ -248,6 +261,7 @@ class Handler(BaseHTTPRequestHandler):
                     "loaded": ENGINE.model is not None,
                     "active_model": ENGINE.model_id,
                     "idle_unload_secs": IDLE_UNLOAD_SECS,
+                    "cached_models": list_cached_models(),
                 },
             )
             return

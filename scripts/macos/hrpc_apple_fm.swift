@@ -63,7 +63,7 @@ struct HrpcAppleFmCli {
         let instructions: String
         switch mode {
         case "brief":
-            instructions = "You are a concise multi-node fleet status summarizer. Cover ALL nodes and insights mentioned in the input (never filter to just one node). Output plain text under \(maxChars) characters with exact key=value units preserved."
+            instructions = "Summarize the fleet telemetry in 1-2 short plain-English sentences strictly under \(maxChars) characters. Cover online/offline node counts, total watts, pending updates, and any anomalies. Do NOT echo raw HRPC_KB headers or key=value syntax."
         case "translate":
             let lang = req.target_lang ?? "English"
             instructions = "Translate the input accurately into \(lang). Preserve model names, trigger words, sampler names, and numbers verbatim. Output only the translation."
