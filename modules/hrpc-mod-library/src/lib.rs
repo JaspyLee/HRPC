@@ -1941,6 +1941,15 @@ impl HrpcModule for LibraryModule {
                 let (added, updated, total) = {
                     let mut cat = self.catalog.write();
                     let (a, u) = catalog::merge_scanned_entries(&mut cat, scanned, &self.hostname);
+                    for g in cat.games.values_mut() {
+                        if g.emulator_hint
+                            .as_ref()
+                            .is_some_and(|h| h.emulator_id == "rpcs3")
+                            && g.seat_save_paths.is_empty()
+                        {
+                            g.coop_save_mode = catalog::CoopSaveMode::SharedMirror;
+                        }
+                    }
                     (a, u, cat.games.len())
                 };
                 {
@@ -1992,18 +2001,23 @@ impl HrpcModule for LibraryModule {
                     .get("direction")
                     .and_then(|v| v.as_str())
                     .unwrap_or("to_vault");
-                let tid = self
+                let (tid, coop_mode) = self
                     .catalog
                     .read()
                     .games
                     .get(game_id)
-                    .and_then(|g| g.emulator_hint.as_ref().and_then(|h| h.title_id.clone()))
+                    .and_then(|g| {
+                        g.emulator_hint
+                            .as_ref()
+                            .and_then(|h| h.title_id.clone())
+                            .map(|tid| (tid, g.coop_save_mode))
+                    })
                     .ok_or_else(|| format!("game '{game_id}' has no RPCS3 title_id"))?;
                 let vault = lc.vault_path();
                 if dir.eq_ignore_ascii_case("to_rpcs3") {
                     rpcs3::restore_rpcs3_game_saves_from_vault(&root, &vault, profile_id, game_id, &tid)
                 } else {
-                    let res = rpcs3::sync_rpcs3_game_saves_to_vault(
+                    let mut res = rpcs3::sync_rpcs3_game_saves_to_vault(
                         &root,
                         &vault,
                         profile_id,
@@ -2018,6 +2032,57 @@ impl HrpcModule for LibraryModule {
                         g.readiness = g.checklist.compute_stage();
                     }
                     let _ = self.save_catalog_if_persistent();
+                    let mirror_seated = params
+                        .get("mirror_seated")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let mut mirrored = Vec::new();
+                    if mirror_seated && coop_mode == catalog::CoopSaveMode::SharedMirror {
+                        let src_manifest: profiles::SaveManifest =
+                            serde_json::from_value(res["manifest"].clone())
+                                .map_err(|e| format!("parse source manifest: {e}"))?;
+                        let mut seat_map: BTreeMap<u8, String> = BTreeMap::new();
+                        if let Some(obj) = params.get("seats").and_then(|v| v.as_object()) {
+                            for (k, v) in obj {
+                                if let (Ok(s), Some(pid)) = (k.parse::<u8>(), v.as_str()) {
+                                    seat_map.insert(s, pid.to_string());
+                                }
+                            }
+                        } else {
+                            for s in self.seats.read().seats.values() {
+                                seat_map.insert(s.seat, s.profile_id.clone());
+                            }
+                        }
+                        let mut seen = std::collections::BTreeSet::new();
+                        seen.insert(profile_id.to_string());
+                        for (seat_num, pid) in &seat_map {
+                            if !seen.insert(pid.clone()) {
+                                continue;
+                            }
+                            let mr = profiles::mirror_snapshot_to_profile(
+                                &vault,
+                                &src_manifest,
+                                pid,
+                                &self.hostname,
+                            )?;
+                            mirrored.push(json!({
+                                "seat": seat_num,
+                                "profile_id": pid,
+                                "result": mr,
+                            }));
+                        }
+                        res["coop_save_mode"] = json!("shared_mirror");
+                        res["mirrored_count"] = json!(mirrored.len());
+                        res["mirrored"] = json!(mirrored);
+                    } else {
+                        let mode_str = match coop_mode {
+                            catalog::CoopSaveMode::SharedMirror => "shared_mirror",
+                            catalog::CoopSaveMode::PerSeatSlots => "per_seat_slots",
+                        };
+                        res["coop_save_mode"] = json!(mode_str);
+                        res["mirrored_count"] = json!(0);
+                        res["mirrored"] = json!(mirrored);
+                    }
                     Ok(res)
                 }
             }
@@ -4860,6 +4925,85 @@ sync_savestates = false
         assert_eq!(fs::read(port_dest.join("1.DAT")).unwrap(), b"real-hero-save");
         assert!(!port_dest.join("PARAM.SFO").exists());
         assert!(vault.join("profiles/owner/dir-demons-souls-recomp/recomp_port_receipt.json").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rpcs3_save_sync_mirrors_to_seated_profiles_and_isolates_solo() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_rpcs3_mirror_{nanos}"));
+        let rpcs3_dir = root.join("rpcs3");
+        let vault = root.join("vault");
+        let save_dir = rpcs3_dir.join("dev_hdd0/home/00000001/savedata/BLUS30443DEMONSS005");
+        fs::create_dir_all(&save_dir).unwrap();
+        fs::write(rpcs3_dir.join("rpcs3.exe"), b"fake-rpcs3").unwrap();
+        fs::write(rpcs3_dir.join("dev_hdd0/home/00000001/localusername"), b"Owner").unwrap();
+        fs::write(save_dir.join("USER.DAT"), b"solo-progress-v1").unwrap();
+
+        let m = make_host_module(&vault);
+        {
+            let mut lc = m.cfg.write();
+            lc.rpcs3_root = rpcs3_dir.to_string_lossy().to_string();
+        }
+        m.catalog.write().games.insert(
+            "ps3-blus30443".into(),
+            GameEntry {
+                id: "ps3-blus30443".into(),
+                title: "Demon's Souls".into(),
+                platform: "PlayStation 3".into(),
+                source: "RPCS3".into(),
+                runtime_kind: RuntimeKind::ConsoleEmulated,
+                coop_save_mode: catalog::CoopSaveMode::SharedMirror,
+                emulator_hint: Some(catalog::EmulatorHint {
+                    emulator_name: "RPCS3".into(),
+                    emulator_id: "rpcs3".into(),
+                    title_id: Some("BLUS30443".into()),
+                    save_folders: vec!["BLUS30443DEMONSS005".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        m.handle_rpc("library.profile_create", json!({ "id": "friend_a", "display_name": "Friend A" })).unwrap();
+        m.handle_rpc("library.profile_create", json!({ "id": "friend_b", "display_name": "Friend B" })).unwrap();
+
+        // Solo: only owner seated -> zero mirroring to friend_a / friend_b.
+        m.handle_rpc("library.seat_sign_in", json!({ "seat": 1, "profile_id": "owner" })).unwrap();
+        let solo = m
+            .handle_rpc(
+                "library.rpcs3_save_sync",
+                json!({ "game_id": "ps3-blus30443", "profile_id": "owner", "direction": "to_vault" }),
+            )
+            .unwrap();
+        assert_eq!(solo["coop_save_mode"], "shared_mirror");
+        assert_eq!(solo["mirrored_count"], 0);
+        assert_eq!(profiles::read_manifest(&vault, "owner", "ps3-blus30443").unwrap().revision_seq, 1);
+        assert!(profiles::read_manifest(&vault, "friend_a", "ps3-blus30443").is_none());
+        assert!(profiles::read_manifest(&vault, "friend_b", "ps3-blus30443").is_none());
+
+        // Couch co-op: owner (P1) + friend_a (P2) seated -> mirrors to friend_a only; friend_b stays untouched.
+        m.handle_rpc("library.seat_sign_in", json!({ "seat": 2, "profile_id": "friend_a" })).unwrap();
+        fs::write(save_dir.join("USER.DAT"), b"couch-coop-progress-v2-longer").unwrap();
+        let coop = m
+            .handle_rpc(
+                "library.rpcs3_save_sync",
+                json!({ "game_id": "ps3-blus30443", "profile_id": "owner", "direction": "to_vault" }),
+            )
+            .unwrap();
+        assert_eq!(coop["coop_save_mode"], "shared_mirror");
+        assert_eq!(coop["mirrored_count"], 1);
+        let p1_man = profiles::read_manifest(&vault, "owner", "ps3-blus30443").unwrap();
+        let p2_man = profiles::read_manifest(&vault, "friend_a", "ps3-blus30443").unwrap();
+        assert_eq!(p1_man.content_blake3, p2_man.content_blake3);
+        assert_eq!(
+            fs::read(profiles::vault_save_dir(&vault, "friend_a", "ps3-blus30443").join("BLUS30443DEMONSS005/USER.DAT")).unwrap(),
+            b"couch-coop-progress-v2-longer"
+        );
+        assert!(profiles::read_manifest(&vault, "friend_b", "ps3-blus30443").is_none());
+
         let _ = fs::remove_dir_all(&root);
     }
 }

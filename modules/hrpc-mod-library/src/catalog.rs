@@ -628,11 +628,7 @@ fn build_entry_from_fields(
         Vec::new()
     };
 
-    let coop_save_mode = if runtime_kind == RuntimeKind::ConsoleEmulated {
-        CoopSaveMode::PerSeatSlots
-    } else {
-        CoopSaveMode::SharedMirror
-    };
+    let coop_save_mode = CoopSaveMode::SharedMirror;
 
     Some(GameEntry {
         id,

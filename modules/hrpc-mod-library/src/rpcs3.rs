@@ -603,7 +603,7 @@ pub fn scan_rpcs3_library(
             installed_on_host: true,
             steam_cloud_detected: false,
             save_sync_policy: "hrpc_sync".into(),
-            coop_save_mode: CoopSaveMode::PerSeatSlots,
+            coop_save_mode: CoopSaveMode::SharedMirror,
             save_spec: Some(SavePathSpec {
                 canonical_template: canonical_save_tpl.clone(),
                 windows_override: Some(canonical_save_tpl),
