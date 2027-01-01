@@ -6,6 +6,7 @@ mod client_modules;
 mod drop_portal;
 mod fleet_kb;
 mod mesh_lite;
+mod module_service;
 mod setup;
 
 use axum::extract::Query;
@@ -80,6 +81,8 @@ pub(crate) struct DaemonState {
     pub(crate) update_mod: Arc<UpdateModule>,
     pub(crate) proxy_client: reqwest::Client,
     pub(crate) peers: PeerTable,
+    pub(crate) peer_refresh_notify: Arc<tokio::sync::Notify>,
+    pub(crate) module_svc: Arc<module_service::ModuleService>,
     pub(crate) fleet_kb: Arc<fleet_kb::FleetKbHandle>,
     pub(crate) web_enabled: bool,
     pub(crate) started_at: Instant,
@@ -152,7 +155,11 @@ impl DaemonState {
             hardware: self.hardware.clone(),
             modules: self.modules.list_statuses(),
             #[cfg(feature = "update")]
-            update: Some(self.update_mod.current_summary()),
+            update: if self.modules.is_registered("update") {
+                Some(self.update_mod.current_summary())
+            } else {
+                None
+            },
             #[cfg(not(feature = "update"))]
             update: None,
             fleet_address: hrpc_mesh::cached_self_address(),
@@ -254,6 +261,155 @@ async fn serve_games_library(State(st): State<Arc<DaemonState>>) -> Response {
     }
 }
 
+async fn serve_modules_studio(State(st): State<Arc<DaemonState>>) -> Response {
+    #[cfg(feature = "web")]
+    {
+        if !st.web_enabled {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
+            )
+                .into_response();
+        }
+        return Html(hrpc_web::MODULES_STUDIO_HTML).into_response();
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = st.web_enabled;
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "web UI not compiled in this build" })),
+        )
+            .into_response()
+    }
+}
+
+async fn get_module_hero(AxumPath(id): AxumPath<String>) -> Response {
+    #[cfg(feature = "web")]
+    {
+        if let Some(bytes) = hrpc_web::module_hero_webp(&id) {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/webp")
+                .header(header::CACHE_CONTROL, "public, max-age=86400")
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = id;
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct ModuleCatalogQuery {
+    target: Option<String>,
+    refresh: Option<String>,
+}
+
+async fn get_module_catalog(
+    State(st): State<Arc<DaemonState>>,
+    Query(q): Query<ModuleCatalogQuery>,
+) -> Json<Value> {
+    let refresh = q
+        .refresh
+        .as_deref()
+        .map(|v| matches!(v, "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if let Some(target) = q.target.as_deref().and_then(|t| remote_target(&st, t)) {
+        let resp = hrpc_mesh::forward_rpc(
+            &st.peers,
+            &target,
+            "core.modules_catalog",
+            json!({ "refresh": refresh }),
+        )
+        .await;
+        if resp.ok {
+            return Json(resp.result);
+        }
+        return Json(json!({ "ok": false, "error": resp.error.unwrap_or_else(|| "peer catalog failed".into()) }));
+    }
+    let st_bg = Arc::clone(&st);
+    let val = tokio::task::spawn_blocking(move || st_bg.module_svc.catalog_for_host(&st_bg, refresh))
+        .await
+        .unwrap_or_else(|e| json!({ "ok": false, "error": format!("join error: {e}") }));
+    Json(val)
+}
+
+#[derive(Deserialize, Default)]
+struct TargetQuery {
+    target: Option<String>,
+}
+
+async fn post_install_module(
+    State(st): State<Arc<DaemonState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<TargetQuery>,
+) -> Json<Value> {
+    if let Some(target) = q.target.as_deref().and_then(|t| remote_target(&st, t)) {
+        let resp = hrpc_mesh::forward_rpc(
+            &st.peers,
+            &target,
+            "core.module_install",
+            json!({ "id": id }),
+        )
+        .await;
+        return if resp.ok {
+            Json(resp.result)
+        } else {
+            Json(json!({ "ok": false, "error": resp.error.unwrap_or_else(|| "remote install failed".into()) }))
+        };
+    }
+    let st_bg = Arc::clone(&st);
+    let res = tokio::task::spawn_blocking(move || st_bg.module_svc.install_module(&st_bg, &id))
+        .await
+        .unwrap_or_else(|e| Err(format!("join error: {e}")));
+    match res {
+        Ok(status) => Json(serde_json::to_value(status).unwrap_or(Value::Null)),
+        Err(e) => Json(json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn post_uninstall_module(
+    State(st): State<Arc<DaemonState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<TargetQuery>,
+) -> Json<Value> {
+    if let Some(target) = q.target.as_deref().and_then(|t| remote_target(&st, t)) {
+        let resp = hrpc_mesh::forward_rpc(
+            &st.peers,
+            &target,
+            "core.module_uninstall",
+            json!({ "id": id }),
+        )
+        .await;
+        return if resp.ok {
+            Json(resp.result)
+        } else {
+            Json(json!({ "ok": false, "error": resp.error.unwrap_or_else(|| "remote uninstall failed".into()) }))
+        };
+    }
+    let st_bg = Arc::clone(&st);
+    let res = tokio::task::spawn_blocking(move || st_bg.module_svc.uninstall_module(&st_bg, &id))
+        .await
+        .unwrap_or_else(|e| Err(format!("join error: {e}")));
+    match res {
+        Ok(val) => Json(val),
+        Err(e) => Json(json!({ "ok": false, "error": e })),
+    }
+}
+
+async fn post_peers_notify(State(st): State<Arc<DaemonState>>) -> Json<Value> {
+    st.peer_refresh_notify.notify_one();
+    let st_kb = Arc::clone(&st);
+    tokio::spawn(async move {
+        fleet_kb::FleetKbHandle::refresh(&st_kb).await;
+    });
+    Json(json!({ "ok": true }))
+}
+
 async fn get_manifest(State(st): State<Arc<DaemonState>>) -> Json<NodeManifest> {
     Json(st.manifest())
 }
@@ -290,7 +446,10 @@ async fn post_toggle_module(
     .unwrap_or_else(|e| Err(format!("join error: {e}")));
 
     match res {
-        Ok(status) => Json(serde_json::to_value(status).unwrap_or(Value::Null)),
+        Ok(status) => {
+            module_service::announce_module_change(&st);
+            Json(serde_json::to_value(status).unwrap_or(Value::Null))
+        }
         Err(e) => Json(json!({ "ok": false, "error": e })),
     }
 }
@@ -319,6 +478,46 @@ async fn post_call(
 
     let mgr = Arc::clone(&st.modules);
     let method = req.method;
+    if matches!(
+        method.as_str(),
+        "core.modules_catalog" | "core.module_install" | "core.module_uninstall"
+    ) {
+        let st_bg = Arc::clone(&st);
+        let params = req.params;
+        let hostname = st.hostname.clone();
+        let mut resp = tokio::task::spawn_blocking(move || match method.as_str() {
+            "core.modules_catalog" => {
+                let refresh = params
+                    .get("refresh")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                RpcResponse::ok(st_bg.module_svc.catalog_for_host(&st_bg, refresh))
+            }
+            "core.module_install" => {
+                let Some(id) = params.get("id").and_then(|v| v.as_str()) else {
+                    return RpcResponse::err("missing 'id'");
+                };
+                match st_bg.module_svc.install_module(&st_bg, id) {
+                    Ok(s) => RpcResponse::ok(serde_json::to_value(s).unwrap_or(Value::Null)),
+                    Err(e) => RpcResponse::err(e),
+                }
+            }
+            "core.module_uninstall" => {
+                let Some(id) = params.get("id").and_then(|v| v.as_str()) else {
+                    return RpcResponse::err("missing 'id'");
+                };
+                match st_bg.module_svc.uninstall_module(&st_bg, id) {
+                    Ok(v) => RpcResponse::ok(v),
+                    Err(e) => RpcResponse::err(e),
+                }
+            }
+            _ => RpcResponse::err("unknown core module rpc"),
+        })
+        .await
+        .unwrap_or_else(|e| RpcResponse::err(format!("worker join error: {e}")));
+        resp.handled_by = Some(hostname);
+        return Json(resp);
+    }
     if matches!(method.as_str(), "kb.status" | "kb.snapshot" | "kb.insights" | "kb.refresh") {
         let resp = match method.as_str() {
             "kb.status" => RpcResponse::ok(st.fleet_kb.status_json()),
@@ -1113,6 +1312,13 @@ async fn main() {
         .build()
         .expect("build runner proxy client");
 
+    let boot_handles = modules.snapshot_handles();
+    let mod_profile = module_service::InstalledModulesProfile::load();
+    for rem_id in &mod_profile.removed {
+        let _ = modules.remove_before_start(rem_id);
+    }
+    let module_svc = module_service::ModuleService::new(cfg.clone(), boot_handles, mod_profile);
+
     if args.check {
         let m = NodeManifest {
             protocol_version: PROTOCOL_VERSION,
@@ -1130,7 +1336,11 @@ async fn main() {
             hardware,
             modules: modules.list_statuses(),
             #[cfg(feature = "update")]
-            update: Some(update_mod.current_summary()),
+            update: if modules.is_registered("update") {
+                Some(update_mod.current_summary())
+            } else {
+                None
+            },
             #[cfg(not(feature = "update"))]
             update: None,
             fleet_address: hrpc_mesh::cached_self_address(),
@@ -1175,11 +1385,13 @@ async fn main() {
         }
     };
 
-    hrpc_mesh::spawn_discovery_loop_with_hook(
+    let peer_refresh_notify = Arc::new(tokio::sync::Notify::new());
+    hrpc_mesh::spawn_discovery_loop_with_notify(
         Arc::clone(&peers),
         cfg.tailscale_discovery,
         cfg.static_peers.clone(),
         peer_hook,
+        Arc::clone(&peer_refresh_notify),
     );
 
     let state = Arc::new(DaemonState {
@@ -1199,6 +1411,8 @@ async fn main() {
         update_mod,
         proxy_client,
         peers,
+        peer_refresh_notify,
+        module_svc,
         fleet_kb: Arc::new(fleet_kb::FleetKbHandle::new()),
         web_enabled: cfg.web_enabled,
         started_at: Instant::now(),
@@ -1320,6 +1534,9 @@ async fn main() {
         .route("/models", get(serve_smart_sorter))
         .route("/smart-sorter", get(serve_smart_sorter))
         .route("/games", get(serve_games_library))
+        .route("/modules", get(serve_modules_studio))
+        .route("/hrpc/v1/module-hero/{id}", get(get_module_hero))
+        .route("/hrpc/v1/module-catalog", get(get_module_catalog))
         .route("/hrpc/v1/manifest", get(get_manifest))
         .route("/hrpc/v1/kb", get(fleet_kb::serve_kb_json))
         .route("/hrpc/v1/kb.txt", get(fleet_kb::serve_kb_txt))
@@ -1338,8 +1555,11 @@ async fn main() {
         .route("/hrpc/v1/setup/os/check", post(setup::post_os_update_check))
         .route("/hrpc/v1/setup/os/apply", post(setup::post_os_update_apply))
         .route("/hrpc/v1/peers", get(get_peers))
+        .route("/hrpc/v1/peers/notify", post(post_peers_notify))
         .route("/hrpc/v1/modules", get(get_modules))
         .route("/hrpc/v1/modules/{id}/toggle", post(post_toggle_module))
+        .route("/hrpc/v1/modules/{id}/install", post(post_install_module))
+        .route("/hrpc/v1/modules/{id}/uninstall", post(post_uninstall_module))
         .route("/hrpc/v1/call", post(post_call))
         .route("/proxy/{service}", any(proxy_runner_root))
         .route("/proxy/{service}/", any(proxy_runner_root))

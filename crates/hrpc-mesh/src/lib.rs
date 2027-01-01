@@ -297,13 +297,29 @@ pub fn spawn_discovery_loop(
     spawn_discovery_loop_with_hook(peers, enable_tailscale, static_peers, None);
 }
 
-type PeerUpdateFingerprint = (String, Option<String>, Vec<String>, Option<String>);
+type PeerUpdateFingerprint = (String, Option<String>, Vec<String>, Option<String>, Vec<(String, bool)>);
 
 pub fn spawn_discovery_loop_with_hook(
     peers: PeerTable,
     enable_tailscale: bool,
     static_peers: Vec<StaticPeerConfig>,
     on_peer_change: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+) {
+    spawn_discovery_loop_with_notify(
+        peers,
+        enable_tailscale,
+        static_peers,
+        on_peer_change,
+        Arc::new(tokio::sync::Notify::new()),
+    );
+}
+
+pub fn spawn_discovery_loop_with_notify(
+    peers: PeerTable,
+    enable_tailscale: bool,
+    static_peers: Vec<StaticPeerConfig>,
+    on_peer_change: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    refresh_notify: Arc<tokio::sync::Notify>,
 ) {
     tokio::spawn(async move {
         let client = reqwest::Client::builder()
@@ -382,11 +398,18 @@ pub fn spawn_discovery_loop_with_hook(
                         .map(|u| u.quarantined_shas.clone())
                         .unwrap_or_default();
                     q.sort();
+                    let mut mod_fp: Vec<(String, bool)> = p
+                        .modules
+                        .iter()
+                        .map(|m| (m.id.clone(), m.enabled))
+                        .collect();
+                    mod_fp.sort();
                     Some((
                         nid,
                         upd.and_then(|u| u.verified_sha.clone()),
                         q,
                         upd.map(|u| u.git_sha.clone()),
+                        mod_fp,
                     ))
                 })
                 .collect();
@@ -406,9 +429,43 @@ pub fn spawn_discovery_loop_with_hook(
 
             prev_online_ids = cur_online_ids;
             prev_fingerprints = cur_fingerprints;
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                _ = refresh_notify.notified() => {}
+            }
         }
     });
+}
+
+/// Best-effort concurrent ping to every online peer so they immediately re-poll manifests
+/// after a local module install, uninstall, enable, or disable.
+pub async fn notify_peers_refresh(peers: &PeerTable) {
+    let targets: Vec<(String, u16)> = peers
+        .read()
+        .iter()
+        .filter(|p| p.online && p.port > 0)
+        .map(|p| (p.address.clone(), p.port))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+    else {
+        return;
+    };
+    let mut handles = Vec::with_capacity(targets.len());
+    for (addr, port) in targets {
+        let c = client.clone();
+        handles.push(tokio::spawn(async move {
+            let url = format!("http://{addr}:{port}/hrpc/v1/peers/notify");
+            let _ = c.post(&url).send().await;
+        }));
+    }
+    for h in handles {
+        let _ = h.await;
+    }
 }
 
 pub fn select_peer(peers: &[PeerInfo], target: &str) -> Option<PeerInfo> {

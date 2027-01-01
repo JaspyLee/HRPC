@@ -215,6 +215,11 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             lifecycle: lifecycle_std,
             surface_hint: "Call `fleet_beacon.clipboard_set/get`, `fleet_beacon.notify`, or `fleet_beacon.quorum_heartbeat`.",
         },
+        "macos_ai" => ModuleOverview {
+            summary: "Native Apple Silicon inference bridge coordinating local MLX 4-bit LLMs (with KV-cache budget-forced thinking) and built-in Apple Foundation Models for zero-RAM micro-tasks.",
+            lifecycle: "Reads cached model inventories from the loopback MLX server `/health` endpoint instead of scanning external volumes inside headless launchd, dynamically advertising `openai_compat` when healthy.",
+            surface_hint: "Provides compact Fleet Knowledge Base briefs (`macos_ai.summarize_kb`) and eco fallback LLM routing to peers across the tailnet.",
+        },
         "workloads" => ModuleOverview {
             summary: "Supervises arbitrary local background services with health URL checks and dynamic capability advertisement (such as MLX, Ollama, or custom APIs) across the HRPC mesh.",
             lifecycle: "Detached process supervision keeps long-running services alive across HRPC slot updates and restarts.",
@@ -680,14 +685,30 @@ impl GlassPanel for ModulesPanel {
         let avail_w = ui.available_width();
         let bottom_inset = if ctx.display.is_touch() { 104.0 } else { 86.0 };
 
+        let open_modules_url = {
+            let base = ctx
+                .snap
+                .resolve_fleet_host(None)
+                .map(|(h, port)| format!("http://{h}:{port}/modules"))
+                .unwrap_or_else(|| format!("http://127.0.0.1:{}/modules", hrpc_proto::DEFAULT_EDGE_PORT));
+            base
+        };
+
         if avail_w >= 640.0 && ctx.form.kind != FormFactor::Handheld {
-            let pane_h = (ui.available_height() - bottom_inset).max(260.0);
+            let pane_h = (ui.available_height() - bottom_inset - 40.0).max(260.0);
             let gap = 12.0;
             let left_w = ((avail_w - gap) * 0.5).floor();
             let right_w = (avail_w - gap - left_w).max(240.0);
             let list_h = (pane_h - 86.0).max(160.0);
             let detail_h = (pane_h - 32.0).max(180.0);
 
+            ui.horizontal(|ui| {
+                if ui.button("Open Module Store (/modules) ↗").clicked() {
+                    let _ = hrpc_hal::open_url_in_browser(&open_modules_url);
+                }
+                ui.space(8.0);
+                ui.caption("Install, remove, or browse the GitHub catalog with hero art & deep-dive docs.");
+            });
             ui.space(8.0);
             ui.horizontal(|ui| {
                 ui.vertical(left_w, |ui| {
@@ -721,6 +742,10 @@ impl GlassPanel for ModulesPanel {
                 .insets(12.0, bottom_inset)
                 .fade(12.0, 20.0)
                 .show(ui, |ui| {
+                    if ui.button("Open Module Store (/modules) ↗").clicked() {
+                        let _ = hrpc_hal::open_url_in_browser(&open_modules_url);
+                    }
+                    ui.space(8.0);
                     ui.card(|ui| {
                         self.render_list_contents(
                             ui,

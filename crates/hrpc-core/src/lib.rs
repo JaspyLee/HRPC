@@ -535,6 +535,66 @@ impl ModuleManager {
         self.enable(id)
     }
 
+    pub fn is_registered(&self, id: &str) -> bool {
+        self.modules.read().contains_key(id)
+    }
+
+    pub fn snapshot_handles(&self) -> BTreeMap<String, Arc<dyn HrpcModule>> {
+        self.modules
+            .read()
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(&v.module)))
+            .collect()
+    }
+
+    /// Removes a module prior to `start_all()` without invoking `stop()`.
+    pub fn remove_before_start(&self, id: &str) -> Option<Arc<dyn HrpcModule>> {
+        self.modules.write().remove(id).map(|entry| entry.module)
+    }
+
+    /// Registers a module as enabled, persists its state, and starts it on the current slot role.
+    pub fn register_and_start(&self, module: Arc<dyn HrpcModule>) -> Result<ModuleStatus, String> {
+        let role = self.role();
+        let id = module.descriptor().id;
+        self.modules.write().insert(
+            id.clone(),
+            RegisteredModule {
+                module: Arc::clone(&module),
+                enabled: true,
+                panic_error: None,
+            },
+        );
+        self.persist_enabled_state();
+
+        let res = catch_unwind(AssertUnwindSafe(|| module.start(role)));
+        {
+            let mut map = self.modules.write();
+            if let Some(entry) = map.get_mut(&id) {
+                match res {
+                    Ok(Ok(())) => entry.panic_error = None,
+                    Ok(Err(e)) => entry.panic_error = Some(e),
+                    Err(_) => {
+                        entry.panic_error =
+                            Some(format!("module '{id}' panicked during install (isolated)"));
+                    }
+                }
+            }
+        }
+        self.status_of(&id)
+            .ok_or_else(|| format!("module '{id}' failed to register"))
+    }
+
+    /// Stops (panic-isolated) and removes a module from this daemon's active registry.
+    pub fn unregister(&self, id: &str) -> Result<bool, String> {
+        let removed = self.modules.write().remove(id);
+        let Some(entry) = removed else {
+            return Ok(false);
+        };
+        let _ = catch_unwind(AssertUnwindSafe(|| entry.module.stop()));
+        self.persist_enabled_state();
+        Ok(true)
+    }
+
     /// Cooperative handoff `Active -> Standby`: releases exclusive hardware leases.
     pub fn yield_exclusive(&self) -> Result<(), String> {
         *self.role.write() = SlotRole::Standby;
@@ -915,5 +975,40 @@ tailscale_discovery = false
             .unwrap_or_default();
         assert_eq!(skip.len(), 1);
         assert_eq!(skip[0].as_str(), Some("hd_textures"));
+    }
+
+    #[test]
+    fn register_unregister_and_reinstall_lifecycle() {
+        let tmp = std::env::temp_dir().join(format!("hrpc_core_unreg_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let state_path = tmp.join("modules_state.json");
+        let mgr = ModuleManager::with_state_path(SlotRole::Active, Some(state_path.clone()));
+        let m = Arc::new(DummyMod {
+            id: "alpha",
+            running: AtomicBool::new(false),
+            held: AtomicBool::new(false),
+            should_panic: AtomicBool::new(false),
+        });
+        assert!(!mgr.is_registered("alpha"));
+        let st = mgr.register_and_start(Arc::clone(&m) as Arc<dyn HrpcModule>).unwrap();
+        assert!(mgr.is_registered("alpha"));
+        assert!(st.enabled);
+        assert_eq!(st.state, ModuleState::Active);
+        assert!(m.running.load(Ordering::SeqCst));
+
+        assert!(mgr.unregister("alpha").unwrap());
+        assert!(!mgr.is_registered("alpha"));
+        assert!(!m.running.load(Ordering::SeqCst));
+        assert!(!mgr.unregister("alpha").unwrap());
+
+        // Reinstall cleanly
+        let st2 = mgr.register_and_start(Arc::clone(&m) as Arc<dyn HrpcModule>).unwrap();
+        assert!(mgr.is_registered("alpha"));
+        assert_eq!(st2.state, ModuleState::Active);
+        assert!(m.running.load(Ordering::SeqCst));
+
+        let _ = mgr.remove_before_start("alpha");
+        assert!(!mgr.is_registered("alpha"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

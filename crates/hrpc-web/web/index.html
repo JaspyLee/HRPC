@@ -138,7 +138,8 @@ pre.log{
       <span class="pill" id="pill-rss">RSS — MB</span>
       <span class="pill" id="pill-peers">Peers —</span>
       <a class="btn hidden" id="hdr-models-btn" href="/models" style="text-decoration:none">Model Studio</a>
-      <a class="btn" id="hdr-games-btn" href="/games" style="text-decoration:none">Game Library</a>
+      <a class="btn hidden" id="hdr-games-btn" href="/games" style="text-decoration:none">Game Library</a>
+      <a class="btn" href="/modules" style="text-decoration:none">Modules</a>
       <a class="btn" href="/setup" style="text-decoration:none">Setup &amp; Auth</a>
       <a class="btn" href="/mesh" style="text-decoration:none">Mesh Radio</a>
       <a class="btn" href="/m" style="text-decoration:none">Lite /m</a>
@@ -293,8 +294,9 @@ pre.log{
   <!-- 2. HOT-PLUGGABLE MODULES -->
   <section class="tab" id="tab-modules">
     <div class="row">
-      <button class="btn" onclick="loadModules()">Refresh Modules</button>
-      <span class="sub">Toggle any module live without restarting HRPC or dropping active workloads.</span>
+      <a class="btn primary" href="/modules" style="text-decoration:none">Open Module Manager ↗</a>
+      <button class="btn" onclick="loadModules()">Refresh</button>
+      <span class="sub">Install, remove, or toggle modules live—the fleet automatically adapts its displays.</span>
     </div>
     <div class="grid" id="modules-grid"></div>
   </section>
@@ -521,6 +523,18 @@ async function toggleModule(id, enabled){
     const j = await r.json();
     toast(id+' → '+(j.state||'updated'));
     loadModules();
+    refreshHeader();
+  }catch(e){ toast(e); }
+}
+async function uninstallModuleInline(id){
+  if(!confirm('Remove module "'+id+'" from this machine? You can reinstall it anytime in Module Manager.')) return;
+  try{
+    const r = await fetch('/hrpc/v1/modules/'+encodeURIComponent(id)+'/uninstall',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const j = await r.json();
+    if(j.ok === false) throw j.error || 'Remove failed';
+    toast(id+' removed — updating fleet');
+    loadModules();
+    refreshHeader();
   }catch(e){ toast(e); }
 }
 async function restartModule(id){
@@ -596,15 +610,14 @@ async function refreshHeader(){
       fetch('/hrpc/v1/modules').then(r=>r.json()).catch(()=>null),
     ]);
     const capList = [];
-    if(Array.isArray(m.capabilities)) capList.push(...m.capabilities);
     const modSource = Array.isArray(mods) ? mods : (Array.isArray(m.modules) ? m.modules : []);
     for(const x of modSource){
-      if(Array.isArray(x.capabilities)) capList.push(...x.capabilities);
+      if(x.enabled && Array.isArray(x.capabilities)) capList.push(...x.capabilities);
     }
     nodeCaps = new Set(capList);
-    if(Array.isArray(mods)){
-      nodeMods = new Set(mods.map(x=>x.id));
-      const em = mods.find(x=>x.id==='energy');
+    nodeMods = new Set(modSource.filter(x => x.enabled).map(x => x.id));
+    {
+      const em = modSource.find(x=>x.id==='energy');
       if(em){
         enEnabled = Boolean(em.enabled);
         const eb = $('btn-en-toggle');
@@ -619,6 +632,8 @@ async function refreshHeader(){
       }
     }
     capsLoaded = true;
+    const anyLibrary = nodeMods.has('library') || (Array.isArray(p) && p.some(peer => peer?.online && Array.isArray(peer.modules) && peer.modules.some(x => x.id === 'library' && x.enabled)));
+    showEl('hdr-games-btn', anyLibrary);
     const nextAiHosts = [];
     if(nodeMods.has('ai')){
       nextAiHosts.push({ target: 'local', label: `${m.hostname || 'Local'} (Local)` });
@@ -874,6 +889,7 @@ async function loadModules(){
       <div class="row">
         ${m.enabled?`<button class="btn danger" onclick="toggleModule('${esc(m.id)}',false)">Disable</button>`:`<button class="btn good" onclick="toggleModule('${esc(m.id)}',true)">Enable</button>`}
         <button class="btn" onclick="restartModule('${esc(m.id)}')">Restart</button>
+        <button class="btn danger" onclick="uninstallModuleInline('${esc(m.id)}')">Remove</button>
       </div>
     </div>`).join('');
 }
