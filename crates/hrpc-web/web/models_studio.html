@@ -377,6 +377,9 @@ nav button.active{
 }
 .origin-badge.comm{background:rgba(15,23,42,.78);border:1px solid rgba(255,255,255,.22);color:#e2e8f0}
 .origin-badge.listing{background:rgba(139,92,246,.88);color:#fff}
+.origin-badge.inst{background:rgba(16,185,129,.90);color:#022c22;border:1px solid rgba(110,231,183,.55)}
+.origin-badge.inst-other{background:rgba(245,158,11,.92);color:#1f1300;border:1px solid rgba(254,240,138,.65)}
+.origin-badge.upd{background:rgba(245,158,11,.92);color:#0f172a;border:1px solid rgba(254,240,138,.55)}
 .mcard.mdl-card{cursor:pointer;transition:transform .12s,border-color .14s}
 .mcard.mdl-card:hover{border-color:rgba(125,211,252,.48)}
 .mcard.mdl-card .mb{padding:9px 10px;gap:5px}
@@ -1227,11 +1230,142 @@ async function pollDownloads(){
   }
 }
 
+function canonicalBaseKey(base){
+  const low = String(base || '').trim().toLowerCase();
+  if(!low) return '';
+  if(low === 'sdxl 1.0' || low === 'sdxl 0.9' || low === 'sdxl') return 'sdxl';
+  if(low === 'sd 1.5' || low === 'sd 1.5 lcm' || low === 'sd 1.5 hyper' || low === 'sd15') return 'sd15';
+  if(low === 'sd 2.1' || low === 'sd 2.1 768' || low === 'sd21') return 'sd21';
+  if(low === 'illustrious') return 'illustrious';
+  if(low === 'noobai') return 'noobai';
+  if(low === 'pony') return 'pony';
+  return low;
+}
+
+function normArchJs(base){
+  const b = String(base || '').toLowerCase();
+  for(const [k, v] of [
+    ['illustrious','illustrious'],['noob','noobai'],['pony','pony'],
+    ['zimage','zimage'],['z-image','zimage'],['anima','anima'],
+    ['krea 2','krea2'],['krea2','krea2'],['krea 3','krea2'],
+    ['wan','wan'],['flux','flux'],['krea','krea2'],['chroma','chroma'],
+    ['hidream','hidream'],['qwen','qwen'],['ltxv','ltxv'],['hunyuan','hunyuan'],
+    ['auraflow','auraflow'],['lumina','lumina'],['sd 3','sd3'],['sd 2','sd21'],
+    ['sd 1','sd15'],['sdxl','sdxl'],['xl','sdxl']
+  ]){
+    if(b.includes(k)) return v;
+  }
+  return 'other';
+}
+
+function baseModelsCompatible(a, b, availBases){
+  const ka = canonicalBaseKey(a);
+  const kb = canonicalBaseKey(b);
+  if(!ka || !kb) return false;
+  if(ka === kb) return true;
+  const aa = normArchJs(a);
+  const ab = normArchJs(b);
+  if(aa !== 'other' && aa === ab && (ka === aa || kb === ab)){
+    const keys = Array.isArray(availBases) ? Array.from(new Set(availBases.map(canonicalBaseKey).filter(Boolean))) : [];
+    const sameArch = keys.filter(k => normArchJs(k) === aa).length;
+    if(sameArch <= 1) return true;
+  }
+  return false;
+}
+
+function pickViewedVersion(card, activeBaseFilter){
+  const versions = card?.versions || [];
+  if(!versions.length) return null;
+  const f = String(activeBaseFilter || '').trim();
+  if(f && f.toLowerCase() !== 'all'){
+    const avail = (card.available_base_models && card.available_base_models.length)
+      ? card.available_base_models
+      : versions.map(v => v.base_model).filter(Boolean);
+    const match = versions.find(v => baseModelsCompatible(v.base_model, f, avail));
+    if(match) return match;
+  }
+  return versions[0];
+}
+
+function computeInstalledCompat(card, targetVer, activeBaseFilter){
+  if(!card?.installed) return null;
+  const versions = card.versions || [];
+  const avail = (card.available_base_models && card.available_base_models.length)
+    ? card.available_base_models
+    : versions.map(v => v.base_model).filter(Boolean);
+  const instBases = Array.isArray(card.installed_base_models) && card.installed_base_models.length
+    ? card.installed_base_models
+    : versions.filter(v => v.installed && v.base_model).map(v => v.base_model);
+  const viewedBase = (targetVer?.base_model || '').trim()
+    || (activeBaseFilter && activeBaseFilter !== 'All' ? String(activeBaseFilter).trim() : '');
+  const isMulti = card.card_presentation === 'multi_type'
+    || (Array.isArray(card.available_base_models) && card.available_base_models.length >= 2);
+  const hasMismatch = instBases.length > 0 && viewedBase
+    && !instBases.some(ib => baseModelsCompatible(ib, viewedBase, avail));
+  if(!isMulti && !hasMismatch) return null;
+  if(targetVer?.installed){
+    return { state: 'compatible', installedBases: instBases, viewedBase };
+  }
+  if(!instBases.length || !viewedBase){
+    return { state: 'unknown', installedBases: instBases, viewedBase };
+  }
+  return { state: hasMismatch ? 'incompatible' : 'compatible', installedBases: instBases, viewedBase };
+}
+
+function formatModelTypeTag(modelType, category, adapterVariant){
+  const mt = String(modelType || '').trim();
+  const mtLow = mt.toLowerCase();
+  const catLow = String(category || '').trim().toLowerCase();
+  if(mtLow === 'dora' || catLow === 'dora'){
+    return `<span class="tag warn">DoRA</span>`;
+  }
+  if(mtLow === 'lycoris' || mtLow === 'locon' || mtLow === 'loha' || mtLow === 'lokr' || catLow === 'lycoris'){
+    const variant = adapterVariant && adapterVariant !== 'LyCORIS' ? ` · ${esc(adapterVariant)}` : '';
+    return `<span class="tag violet">LyCORIS${variant}</span>`;
+  }
+  if(mtLow === 'checkpoint' || catLow === 'stablediffusion' || catLow === 'checkpoint'){
+    return `<span class="tag">Checkpoint</span>`;
+  }
+  if(mtLow === 'lora' || catLow === 'lora'){
+    return `<span class="tag">LoRA</span>`;
+  }
+  if(mtLow === 'textualinversion' || mtLow === 'embedding' || catLow === 'embeddings'){
+    return `<span class="tag">Embedding</span>`;
+  }
+  if(mtLow === 'upscaler' || catLow === 'esrgan'){
+    return `<span class="tag">Upscaler</span>`;
+  }
+  if(mtLow === 'controlnet' || catLow === 'controlnet'){
+    return `<span class="tag">ControlNet</span>`;
+  }
+  if(mtLow === 'vae' || catLow === 'vae'){
+    return `<span class="tag">VAE</span>`;
+  }
+  const label = mt || String(category || '').trim() || 'Model';
+  return `<span class="tag">${esc(label)}</span>`;
+}
+
+function formatCompatTagsHtml(compat){
+  if(!compat) return '';
+  if(compat.state === 'compatible'){
+    const title = compat.viewedBase
+      ? `Installed version matches viewed type (${compat.viewedBase})`
+      : 'Installed version matches viewed type';
+    return `<span class="tag ok" title="${esc(title)}">✓ Compatible</span>`;
+  }
+  if(compat.state === 'incompatible'){
+    const instTxt = compat.installedBases.join(', ');
+    const title = `Installed for ${instTxt} — incompatible with viewed ${compat.viewedBase || 'type'}`;
+    return `<span class="tag warn" title="${esc(title)}">⚠ Other Type (${esc(instTxt)})</span>`;
+  }
+  return `<span class="tag" title="Installed version base type could not be verified">? Type Unverified</span>`;
+}
+
 function updateBadgeHtml(u){
   if(!u) return '';
   const types = Array.isArray(u.update_types) ? u.update_types : [];
   const hasTrue = types.includes('true_update');
-  return types.filter(t => !(t === 'new_version' && hasTrue)).map(t => {
+  return types.filter(t => !(t === 'new_version' && hasTrue) && t !== 'single_type').map(t => {
     const labelMap = {
       true_update: 'True Update',
       new_version: 'New Version',
@@ -1323,9 +1457,7 @@ async function loadModels(){
       wrap.className = 'img-wrap';
       if(it.update_info && it.update_info.update_available){
         const badge = document.createElement('span');
-        badge.className = 'origin-badge';
-        badge.style.background = 'rgba(245,158,11,.92)';
-        badge.style.color = '#0f172a';
+        badge.className = 'origin-badge upd';
         badge.textContent = 'Update';
         wrap.appendChild(badge);
       }
@@ -1357,12 +1489,8 @@ async function loadModels(){
 
       const tags = document.createElement('div');
       tags.className = 'tags';
-      const adapterBadge = it.model_type === 'DoRA'
-        ? `<span class="tag warn">DoRA</span>`
-        : it.model_type === 'LyCORIS'
-          ? `<span class="tag violet">LyCORIS${it.adapter_variant && it.adapter_variant !== 'LyCORIS' ? ' · ' + esc(it.adapter_variant) : ''}</span>`
-          : `<span class="tag">${esc(it.category)}</span>`;
-      tags.innerHTML = `${adapterBadge}<span class="tag cyan">${esc(it.base_model || it.arch || '—')}</span><span class="tag">${(it.size_bytes / 1048576).toFixed(0)} MB</span>${updateBadgeHtml(it.update_info)}`;
+      const typeTag = formatModelTypeTag(it.model_type, it.category, it.adapter_variant);
+      tags.innerHTML = `${typeTag}<span class="tag cyan">${esc(it.base_model || it.arch || '—')}</span>${updateBadgeHtml(it.update_info)}<span class="tag">${(it.size_bytes / 1048576).toFixed(0)} MB</span>`;
 
       body.append(title, rel, tags);
       card.append(wrap, body);
@@ -1750,19 +1878,31 @@ function renderMvHeader(card){
   }
   if($('mv-tags-row')){
     const ab = formatAccessBadge(activeVer);
+    const isMultiCard = card?.card_presentation === 'multi_type'
+      || (Array.isArray(card?.available_base_models) && card.available_base_models.length >= 2);
+    const availList = (card?.available_base_models || []).join(', ');
+    const compat = card ? computeInstalledCompat(card, activeVer, '') : null;
+    const isInstalledLocal = Boolean(localItem || card?.installed);
+    const updTypesHtml = localItem?.update_info ? updateBadgeHtml(localItem.update_info) : '';
+    const multiTag = (isMultiCard && !updTypesHtml.includes('Multi-Type'))
+      ? `<span class="tag violet" title="${esc(availList ? 'Available types: ' + availList : 'Multiple model types available')}">Multi-Type</span>`
+      : '';
     $('mv-tags-row').innerHTML = `
-      ${mtype ? `<span class="tag">${esc(mtype)}</span>` : ''}
+      ${mtype ? formatModelTypeTag(card?.model_type || localItem?.model_type || '', localItem?.category || '', localItem?.adapter_variant || '') : ''}
       ${base ? `<span class="tag cyan">${esc(base)}</span>` : ''}
+      ${multiTag}
+      ${isInstalledLocal && !localItem ? `<span class="tag ok">Installed</span>` : ''}
+      ${formatCompatTagsHtml(compat)}
       ${ab ? `<span class="tag ${ab.cls}" title="${esc(ab.title)}">${esc(ab.label)}</span>` : ''}
       ${localItem ? `<span class="tag">${(localItem.size_bytes / 1048576).toFixed(1)} MB</span>` : ''}
-      ${card?.downloads ? `<span class="tag">${Number(card.downloads).toLocaleString()} DL</span>` : ''}
       ${card?.thumbs_up ? `<span class="tag">👍 ${Number(card.thumbs_up).toLocaleString()}</span>` : ''}
+      ${card?.downloads ? `<span class="tag">${Number(card.downloads).toLocaleString()} DL</span>` : ''}
       ${resolvedId ? `<span class="tag cyan">CivitAI #${resolvedId}</span>` : ''}
-      <span id="mv-upd-tags" class="tags">${localItem?.update_info ? updateBadgeHtml(localItem.update_info) : ''}</span>`;
+      <span id="mv-upd-tags" class="tags">${updTypesHtml}</span>`;
   }
 }
 
-async function openModelViewer({ localItem = null, civitaiCard = null, modelId = null, versionId = null, modelTag = null }){
+async function openModelViewer({ localItem = null, civitaiCard = null, modelId = null, versionId = null, modelTag = null, fromFilteredSearch = false }){
   const resolvedId = localItem?.model_id || civitaiCard?.id || modelId || null;
   if(!localItem && resolvedId){
     const match = localModelsCache.find(m => m.model_id === resolvedId);
@@ -1956,6 +2096,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
   renderMvDesc();
   renderMvUpdateBanner(localItem);
   renderMvVersionControls(civitaiCard);
+  renderMvHeader(civitaiCard);
 
   if($('mv-btn-filter-imgs')){
     $('mv-btn-filter-imgs').onclick = () => {
@@ -2140,7 +2281,7 @@ async function openModelViewer({ localItem = null, civitaiCard = null, modelId =
       }
     });
   };
-  if(!civitaiCard && resolvedId){
+  if((!civitaiCard || fromFilteredSearch) && resolvedId){
     fetchCivitaiCard();
   }
 
@@ -3287,25 +3428,45 @@ async function searchCivitai(scrollToTop = false){
       return;
     }
 
+    const activeBase = $('civ-base')?.value || 'All';
     for(const it of items){
+      const versions = it.versions || [];
+      const viewedVer = pickViewedVersion(it, activeBase);
+      const compat = computeInstalledCompat(it, viewedVer, activeBase);
+      const isMulti = it.card_presentation === 'multi_type'
+        || (Array.isArray(it.available_base_models) && it.available_base_models.length >= 2);
+      const availList = (it.available_base_models || []).join(', ');
+
       const card = document.createElement('div');
       card.className = 'mcard mdl-card';
       card.title = 'Open model viewer & management';
-      card.onclick = () => openModelViewer({ civitaiCard: it });
+      card.onclick = () => openModelViewer({
+        civitaiCard: it,
+        versionId: viewedVer?.id || null,
+        fromFilteredSearch: Boolean(activeBase && activeBase !== 'All'),
+      });
 
       const wrap = document.createElement('div');
       wrap.className = 'img-wrap';
-      const versions = it.versions || [];
       const allUnavail = versions.length > 0 && versions.every(v => v.downloadable === false);
-      const cardBadge = it.paid_access
+      const verBadge = formatAccessBadge(viewedVer);
+      const cardBadge = verBadge || (it.paid_access
         ? formatAccessBadge({ paid_access: true, paid_permanent: it.paid_permanent, paid_ends_at: it.paid_ends_at, downloadable: true })
-        : (allUnavail ? formatAccessBadge({ downloadable: false, access_reason: versions[0]?.access_reason }) : null);
+        : (allUnavail ? formatAccessBadge({ downloadable: false, access_reason: versions[0]?.access_reason }) : null));
       if(it.installed){
         const badge = document.createElement('span');
-        badge.className = 'origin-badge';
-        badge.style.background = 'rgba(16,185,129,.90)';
-        badge.style.color = '#022c22';
-        badge.textContent = 'Installed';
+        if(compat?.state === 'incompatible'){
+          badge.className = 'origin-badge inst-other';
+          badge.textContent = 'Installed · Other Type';
+          badge.title = `Installed for ${compat.installedBases.join(', ')} — not compatible with viewed ${compat.viewedBase || 'type'}`;
+        }else if(compat?.state === 'compatible'){
+          badge.className = 'origin-badge inst';
+          badge.textContent = 'Installed · ✓';
+          badge.title = `Installed version is compatible with viewed ${compat.viewedBase || 'type'}`;
+        }else{
+          badge.className = 'origin-badge inst';
+          badge.textContent = 'Installed';
+        }
         wrap.appendChild(badge);
       }
       if(cardBadge){
@@ -3338,19 +3499,28 @@ async function searchCivitai(scrollToTop = false){
 
       const sub = document.createElement('div');
       sub.className = 'sub';
-      const subText = [versions[0]?.base_model, it.creator ? 'by ' + it.creator : ''].filter(Boolean).join(' • ') || 'CivitAI';
+      const subText = [it.creator ? 'by ' + it.creator : '', versions.length > 1 ? `${versions.length} ver.` : ''].filter(Boolean).join(' • ') || 'CivitAI';
       sub.title = subText;
       sub.textContent = subText;
 
       const tags = document.createElement('div');
       tags.className = 'tags';
+      const typeTag = formatModelTypeTag(it.model_type, '', '');
+      const baseLabel = viewedVer?.base_model || versions[0]?.base_model || '';
+      const baseTag = baseLabel ? `<span class="tag cyan">${esc(baseLabel)}</span>` : '';
+      const multiTag = isMulti
+        ? `<span class="tag violet" title="${esc(availList ? 'Available types: ' + availList : 'Multiple model types available')}">Multi-Type</span>`
+        : '';
+      const instTag = it.installed ? `<span class="tag ok">Installed</span>${formatCompatTagsHtml(compat)}` : '';
       const scoreBadge = it.thumbs_up
         ? `<span class="tag">👍 ${Number(it.thumbs_up).toLocaleString()}</span>`
         : (it.rating > 0 ? `<span class="tag">★ ${it.rating.toFixed(1)}</span>` : '');
-      const accessTag = it.paid_access
-        ? `<span class="tag warn" title="${esc(cardBadge?.title || 'Requires purchase on CivitAI')}">${it.has_free_version ? '💰 Paid · Free ver.' : (it.paid_permanent ? '💰 Requires Purchase' : '⏳ Early Access')}</span>`
-        : (allUnavail ? `<span class="tag err" title="${esc(versions[0]?.access_reason || 'Unavailable')}">🔒 Unavailable</span>` : '');
-      tags.innerHTML = `<span class="tag">${esc(it.model_type)}</span>${accessTag}${scoreBadge}<span class="tag">${(it.downloads || 0).toLocaleString()} DL</span>${it.installed ? '<span class="tag ok">Installed</span>' : ''}`;
+      const accessTag = cardBadge?.kind === 'unavail'
+        ? `<span class="tag err" title="${esc(cardBadge.title || 'Unavailable')}">🔒 Unavailable</span>`
+        : (cardBadge?.kind === 'paid'
+          ? `<span class="tag warn" title="${esc(cardBadge.title || 'Requires purchase on CivitAI')}">${it.has_free_version ? '💰 Paid · Free ver.' : (viewedVer?.paid_permanent || it.paid_permanent ? '💰 Requires Purchase' : '⏳ Early Access')}</span>`
+          : '');
+      tags.innerHTML = `${typeTag}${baseTag}${multiTag}${instTag}${accessTag}${scoreBadge}<span class="tag">${(it.downloads || 0).toLocaleString()} DL</span>`;
 
       body.append(title, sub, tags);
       card.append(wrap, body);

@@ -99,6 +99,14 @@ pub struct CivitaiCard {
     pub has_free_version: bool,
     #[serde(default)]
     pub model_mode: Option<String>,
+    #[serde(default)]
+    pub card_presentation: String,
+    #[serde(default)]
+    pub available_base_models: Vec<String>,
+    #[serde(default)]
+    pub installed_base_models: Vec<String>,
+    #[serde(default)]
+    pub installed_type_compat: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -427,10 +435,35 @@ fn parse_version_access(
     )
 }
 
+fn base_models_compatible(a: &str, b: &str, distinct_keys: &[String]) -> bool {
+    let ka = models::canonical_base_key(a);
+    let kb = models::canonical_base_key(b);
+    if ka.is_empty() || kb.is_empty() {
+        return false;
+    }
+    if ka == kb {
+        return true;
+    }
+    let aa = models::norm_arch(a);
+    let ab = models::norm_arch(b);
+    if aa != "other"
+        && aa == ab
+        && (ka == aa || kb == ab)
+        && distinct_keys
+            .iter()
+            .filter(|k| models::norm_arch(k) == aa)
+            .count()
+            <= 1
+    {
+        return true;
+    }
+    false
+}
+
 fn parse_model_card(
     item: &Value,
-    installed_models: &HashSet<u64>,
-    installed_versions: &HashSet<u64>,
+    installed: &models::InstalledCivitaiIndex,
+    viewed_base_filter: Option<&str>,
 ) -> Option<CivitaiCard> {
     let id = item.get("id")?.as_u64()?;
     let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("Model").to_string();
@@ -606,7 +639,7 @@ fn parse_model_card(
                 preview_url,
                 preview_urls,
                 preview_images,
-                installed: installed_versions.contains(&vid),
+                installed: installed.version_ids.contains(&vid),
                 availability,
                 paid_access,
                 paid_permanent,
@@ -631,6 +664,100 @@ fn parse_model_card(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    let mut distinct_keys: Vec<String> = Vec::new();
+    let mut available_base_models: Vec<String> = Vec::new();
+    for v in &versions {
+        let label = v.base_model.trim();
+        if label.is_empty() {
+            continue;
+        }
+        let key = models::canonical_base_key(label);
+        if !distinct_keys.iter().any(|k| k == &key) {
+            distinct_keys.push(key);
+            available_base_models.push(label.to_string());
+        }
+    }
+    let mut installed_base_models: Vec<String> = Vec::new();
+    let mut push_inst_base = |label: &str| {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = models::canonical_base_key(trimmed);
+        if !installed_base_models
+            .iter()
+            .any(|b| models::canonical_base_key(b) == key)
+        {
+            installed_base_models.push(trimmed.to_string());
+        }
+    };
+    for v in versions.iter().filter(|v| v.installed) {
+        push_inst_base(&v.base_model);
+    }
+    if let Some(bases) = installed.model_bases.get(&id) {
+        for b in bases {
+            push_inst_base(b);
+        }
+    }
+
+    let is_installed = installed.model_ids.contains(&id);
+    // CivitAI strips non-matching entries from modelVersions[] when baseModels=... is passed.
+    // Merge installed_base_models so filtered views still detect multi-type mismatches!
+    if is_installed {
+        for ib in &installed_base_models {
+            let key = models::canonical_base_key(ib);
+            if !key.is_empty() && !distinct_keys.iter().any(|k| k == &key) {
+                distinct_keys.push(key);
+                available_base_models.push(ib.clone());
+            }
+        }
+    }
+    let card_presentation = if distinct_keys.len() >= 2 {
+        "multi_type".to_string()
+    } else {
+        "single_type".to_string()
+    };
+
+    let clean_filter = viewed_base_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("All"));
+    let viewed_ver = if let Some(bm) = clean_filter {
+        versions
+            .iter()
+            .find(|v| base_models_compatible(&v.base_model, bm, &distinct_keys))
+            .or_else(|| versions.first())
+    } else {
+        versions.first()
+    };
+    let viewed_base = viewed_ver
+        .map(|v| v.base_model.trim())
+        .filter(|s| !s.is_empty())
+        .or(clean_filter);
+
+    let has_base_mismatch = is_installed
+        && !installed_base_models.is_empty()
+        && viewed_base
+            .map(|vb| {
+                !installed_base_models
+                    .iter()
+                    .any(|ib| base_models_compatible(ib, vb, &distinct_keys))
+            })
+            .unwrap_or(false);
+
+    let installed_type_compat = if is_installed && (card_presentation == "multi_type" || has_base_mismatch) {
+        if viewed_ver.map(|v| v.installed).unwrap_or(false) {
+            Some("compatible".to_string())
+        } else if installed_base_models.is_empty() || viewed_base.is_none() {
+            Some("unknown".to_string())
+        } else if has_base_mismatch {
+            Some("incompatible".to_string())
+        } else {
+            Some("compatible".to_string())
+        }
+    } else {
+        None
+    };
+
     Some(CivitaiCard {
         id,
         name,
@@ -642,7 +769,7 @@ fn parse_model_card(
         thumbs_up,
         tags,
         description,
-        installed: installed_models.contains(&id),
+        installed: is_installed,
         thumb_url,
         versions,
         paid_access,
@@ -650,6 +777,10 @@ fn parse_model_card(
         paid_ends_at,
         has_free_version,
         model_mode,
+        card_presentation,
+        available_base_models,
+        installed_base_models,
+        installed_type_compat,
     })
 }
 
@@ -976,13 +1107,14 @@ pub async fn search_models(
     let body: Value = resp.json().await.map_err(|e| e.to_string())?;
     let meta = body.get("metadata");
     let next_cursor = extract_next_cursor(meta);
-    let (inst_m, inst_v) = models::installed_civitai_ids(models_dir);
+    let installed_idx = models::installed_civitai_index(models_dir);
+    let base_filter = base_model.filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("All"));
     let items: Vec<CivitaiCard> = body
         .get("items")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|it| parse_model_card(it, &inst_m, &inst_v))
+                .filter_map(|it| parse_model_card(it, &installed_idx, base_filter))
                 .collect()
         })
         .unwrap_or_default();
@@ -1015,8 +1147,8 @@ pub async fn fetch_model_by_id(
         return Err(format!("CivitAI HTTP {}", resp.status().as_u16()));
     }
     let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let (inst_m, inst_v) = models::installed_civitai_ids(models_dir);
-    parse_model_card(&body, &inst_m, &inst_v)
+    let installed_idx = models::installed_civitai_index(models_dir);
+    parse_model_card(&body, &installed_idx, None)
         .ok_or_else(|| "failed to parse CivitAI model response".into())
 }
 
@@ -2117,7 +2249,7 @@ mod tests {
                 "files": []
             }]
         });
-        let card = parse_model_card(&raw, &HashSet::new(), &HashSet::new()).unwrap();
+        let card = parse_model_card(&raw, &models::InstalledCivitaiIndex::default(), None).unwrap();
         assert_eq!(card.description, "<p>日本語の説明</p>");
         assert_eq!(card.thumbs_up, 9);
         assert_eq!(card.versions[0].description, "<p>ver note</p>");
@@ -2247,7 +2379,7 @@ mod tests {
                 "files": [{ "id": 1, "name": "a.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/3543626" }]
             }]
         });
-        let perm = parse_model_card(&perm_raw, &HashSet::new(), &HashSet::new()).unwrap();
+        let perm = parse_model_card(&perm_raw, &models::InstalledCivitaiIndex::default(), None).unwrap();
         assert!(perm.paid_access);
         assert!(perm.paid_permanent);
         assert!(!perm.has_free_version);
@@ -2280,7 +2412,7 @@ mod tests {
                 }
             ]
         });
-        let timed = parse_model_card(&timed_raw, &HashSet::new(), &HashSet::new()).unwrap();
+        let timed = parse_model_card(&timed_raw, &models::InstalledCivitaiIndex::default(), None).unwrap();
         assert!(timed.paid_access);
         assert!(!timed.paid_permanent);
         assert!(timed.has_free_version);
@@ -2301,7 +2433,7 @@ mod tests {
                 "files": [{ "id": 3, "name": "x.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/88" }]
             }]
         });
-        let exp = parse_model_card(&expired_raw, &HashSet::new(), &HashSet::new()).unwrap();
+        let exp = parse_model_card(&expired_raw, &models::InstalledCivitaiIndex::default(), None).unwrap();
         assert!(!exp.paid_access);
         assert!(exp.has_free_version);
 
@@ -2318,7 +2450,7 @@ mod tests {
                 "files": []
             }]
         });
-        let unavail = parse_model_card(&unavail_raw, &HashSet::new(), &HashSet::new()).unwrap();
+        let unavail = parse_model_card(&unavail_raw, &models::InstalledCivitaiIndex::default(), None).unwrap();
         assert_eq!(unavail.model_mode.as_deref(), Some("Archived"));
         assert!(!unavail.versions[0].downloadable);
         assert!(!unavail.has_free_version);
@@ -2336,7 +2468,7 @@ mod tests {
                 "files": [{ "id": 4, "name": "g.safetensors", "sizeKB": 10.0, "downloadUrl": "https://civitai.com/api/download/models/102" }]
             }]
         });
-        let gen_only = parse_model_card(&gen_only_raw, &HashSet::new(), &HashSet::new()).unwrap();
+        let gen_only = parse_model_card(&gen_only_raw, &models::InstalledCivitaiIndex::default(), None).unwrap();
         assert!(!gen_only.versions[0].downloadable);
         assert!(gen_only.versions[0].access_reason.as_deref().unwrap_or("").contains("generation only"));
     }
@@ -2445,5 +2577,101 @@ mod tests {
         let cleared = clear_finished_downloads(&downloads);
         assert_eq!(cleared, 3);
         assert!(downloads.lock().is_empty());
+    }
+
+    #[test]
+    fn parse_model_card_flags_multi_type_installed_compatibility() {
+        let multi_raw = json!({
+            "id": 500,
+            "name": "Multi Style LoRA",
+            "type": "LORA",
+            "modelVersions": [
+                {
+                    "id": 501,
+                    "name": "v2 Illustrious",
+                    "baseModel": "Illustrious",
+                    "files": [{ "id": 1, "name": "ill.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/501" }]
+                },
+                {
+                    "id": 502,
+                    "name": "v1 Pony",
+                    "baseModel": "Pony",
+                    "files": [{ "id": 2, "name": "pony.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/502" }]
+                },
+                {
+                    "id": 503,
+                    "name": "v1 SDXL",
+                    "baseModel": "SDXL 1.0",
+                    "files": [{ "id": 3, "name": "sdxl.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/503" }]
+                }
+            ]
+        });
+
+        let mut idx = models::InstalledCivitaiIndex::default();
+        idx.model_ids.insert(500);
+        idx.version_ids.insert(502);
+        idx.model_bases.insert(500, vec!["Pony".into()]);
+
+        let ill_view = parse_model_card(&multi_raw, &idx, Some("Illustrious")).unwrap();
+        assert_eq!(ill_view.card_presentation, "multi_type");
+        assert_eq!(ill_view.available_base_models, vec!["Illustrious", "Pony", "SDXL 1.0"]);
+        assert!(ill_view.installed);
+        assert_eq!(ill_view.installed_base_models, vec!["Pony"]);
+        assert_eq!(ill_view.installed_type_compat.as_deref(), Some("incompatible"));
+
+        let pony_view = parse_model_card(&multi_raw, &idx, Some("Pony")).unwrap();
+        assert_eq!(pony_view.installed_type_compat.as_deref(), Some("compatible"));
+
+        // Single-type card should not emit multi-type compat flag.
+        let single_raw = json!({
+            "id": 600,
+            "name": "Single Style LoRA",
+            "type": "LORA",
+            "modelVersions": [
+                {
+                    "id": 601,
+                    "name": "v1",
+                    "baseModel": "Illustrious",
+                    "files": [{ "id": 1, "name": "s.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/601" }]
+                }
+            ]
+        });
+        let mut s_idx = models::InstalledCivitaiIndex::default();
+        s_idx.model_ids.insert(600);
+        s_idx.version_ids.insert(601);
+        s_idx.model_bases.insert(600, vec!["Illustrious".into()]);
+        let single_view = parse_model_card(&single_raw, &s_idx, Some("Illustrious")).unwrap();
+        assert_eq!(single_view.card_presentation, "single_type");
+        assert_eq!(single_view.installed_type_compat, None);
+    }
+
+    #[test]
+    fn parse_model_card_detects_mismatch_when_civitai_strips_filtered_versions() {
+        // CivitAI strips non-Illustrious entries from modelVersions[] when baseModels=Illustrious is queried.
+        let filtered_raw = json!({
+            "id": 200255,
+            "name": "Hands XL + Pony + Illustrious",
+            "type": "LORA",
+            "modelVersions": [
+                {
+                    "id": 9001,
+                    "name": "v2 Illustrious",
+                    "baseModel": "Illustrious",
+                    "files": [{ "id": 1, "name": "ill.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/9001" }]
+                }
+            ]
+        });
+
+        let mut idx = models::InstalledCivitaiIndex::default();
+        idx.model_ids.insert(200255);
+        idx.version_ids.insert(7001); // Pony version installed locally
+        idx.model_bases.insert(200255, vec!["Pony".into()]);
+
+        let view = parse_model_card(&filtered_raw, &idx, Some("Illustrious")).unwrap();
+        assert_eq!(view.card_presentation, "multi_type");
+        assert!(view.installed);
+        assert_eq!(view.installed_base_models, vec!["Pony"]);
+        assert_eq!(view.available_base_models, vec!["Illustrious", "Pony"]);
+        assert_eq!(view.installed_type_compat.as_deref(), Some("incompatible"));
     }
 }

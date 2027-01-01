@@ -44,6 +44,20 @@ pub fn encode_url_path(rel_posix: &str) -> String {
         .join("/")
 }
 
+pub fn canonical_base_key(base_model: &str) -> String {
+    let low = base_model.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "" => String::new(),
+        "sdxl 1.0" | "sdxl 0.9" | "sdxl" => "sdxl".into(),
+        "sd 1.5" | "sd 1.5 lcm" | "sd 1.5 hyper" | "sd15" => "sd15".into(),
+        "sd 2.1" | "sd 2.1 768" | "sd21" => "sd21".into(),
+        "illustrious" => "illustrious".into(),
+        "noobai" => "noobai".into(),
+        "pony" => "pony".into(),
+        other => other.to_string(),
+    }
+}
+
 pub fn norm_arch(base_model: &str) -> &'static str {
     let b = base_model.to_lowercase();
     for (key, val) in [
@@ -569,18 +583,43 @@ pub fn list_models(
     items
 }
 
-pub fn installed_civitai_ids(models_dir: &str) -> (HashSet<u64>, HashSet<u64>) {
-    let mut model_ids = HashSet::new();
-    let mut version_ids = HashSet::new();
+#[derive(Debug, Default, Clone)]
+pub struct InstalledCivitaiIndex {
+    pub model_ids: HashSet<u64>,
+    pub version_ids: HashSet<u64>,
+    pub model_bases: std::collections::HashMap<u64, Vec<String>>,
+}
+
+pub fn installed_civitai_index(models_dir: &str) -> InstalledCivitaiIndex {
+    let mut idx = InstalledCivitaiIndex::default();
     for m in list_models(models_dir, None, None, None, None, true, 0) {
         if let Some(mid) = m.model_id {
-            model_ids.insert(mid);
+            idx.model_ids.insert(mid);
+            let label = if !m.base_model.trim().is_empty() {
+                m.base_model.trim().to_string()
+            } else if m.arch != "other" && !m.arch.trim().is_empty() {
+                arch_folder(&m.arch).to_string()
+            } else {
+                String::new()
+            };
+            if !label.is_empty() {
+                let key = canonical_base_key(&label);
+                let entry = idx.model_bases.entry(mid).or_default();
+                if !entry.iter().any(|existing| canonical_base_key(existing) == key) {
+                    entry.push(label);
+                }
+            }
         }
         if let Some(vid) = m.version_id {
-            version_ids.insert(vid);
+            idx.version_ids.insert(vid);
         }
     }
-    (model_ids, version_ids)
+    idx
+}
+
+pub fn installed_civitai_ids(models_dir: &str) -> (HashSet<u64>, HashSet<u64>) {
+    let idx = installed_civitai_index(models_dir);
+    (idx.model_ids, idx.version_ids)
 }
 
 pub fn list_model_folders(models_dir: &str) -> Vec<String> {

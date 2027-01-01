@@ -128,19 +128,7 @@ pub fn set_model_flag(rel_path: &str, flag: &str, note: Option<&str>) -> Result<
     Ok(out)
 }
 
-fn canonical_base_key(base_model: &str) -> String {
-    let low = base_model.trim().to_ascii_lowercase();
-    match low.as_str() {
-        "" => String::new(),
-        "sdxl 1.0" | "sdxl 0.9" | "sdxl" => "sdxl".into(),
-        "sd 1.5" | "sd 1.5 lcm" | "sd 1.5 hyper" | "sd15" => "sd15".into(),
-        "sd 2.1" | "sd 2.1 768" | "sd21" => "sd21".into(),
-        "illustrious" => "illustrious".into(),
-        "noobai" => "noobai".into(),
-        "pony" => "pony".into(),
-        other => other.to_string(),
-    }
-}
+use crate::models::canonical_base_key;
 
 fn has_quant_file(ver: &civitai::CivitaiVersion, installed_name: &str) -> bool {
     let inst_low = installed_name.to_ascii_lowercase();
@@ -1053,6 +1041,10 @@ mod tests {
             paid_ends_at: None,
             has_free_version: true,
             model_mode: None,
+            card_presentation: "single_type".into(),
+            available_base_models: vec![base.into()],
+            installed_base_models: vec![base.into()],
+            installed_type_compat: None,
         }
     }
 
@@ -1107,6 +1099,10 @@ mod tests {
             paid_ends_at: None,
             has_free_version: true,
             model_mode: None,
+            card_presentation: String::new(),
+            available_base_models: vec![],
+            installed_base_models: vec![],
+            installed_type_compat: None,
         }
     }
 
