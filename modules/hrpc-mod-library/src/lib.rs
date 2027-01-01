@@ -4939,7 +4939,7 @@ sync_savestates = false
         let vault = root.join("vault");
         let save_dir = rpcs3_dir.join("dev_hdd0/home/00000001/savedata/BLUS30443DEMONSS005");
         fs::create_dir_all(&save_dir).unwrap();
-        fs::write(rpcs3_dir.join("rpcs3.exe"), b"fake-rpcs3").unwrap();
+        fs::write(rpcs3::rpcs3_exe_path(&rpcs3_dir), b"fake-rpcs3").unwrap();
         fs::write(rpcs3_dir.join("dev_hdd0/home/00000001/localusername"), b"Owner").unwrap();
         fs::write(save_dir.join("USER.DAT"), b"solo-progress-v1").unwrap();
 
