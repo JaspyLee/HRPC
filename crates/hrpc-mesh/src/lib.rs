@@ -191,6 +191,8 @@ pub fn parse_tailscale_peers(raw_json: &str) -> Vec<PeerInfo> {
             last_seen_epoch_s: if online { Some(epoch_now()) } else { None },
             dns_name,
             serve_routes: BTreeMap::new(),
+            tags: Vec::new(),
+            hub_priority: None,
         });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -396,6 +398,8 @@ pub fn merge_static_peers(candidates: &mut Vec<PeerInfo>, static_peers: &[Static
                 last_seen_epoch_s: None,
                 dns_name: None,
                 serve_routes: BTreeMap::new(),
+                tags: Vec::new(),
+                hub_priority: None,
             };
             for alias in &sp.aliases {
                 push_unique_alias(&mut peer, alias);
@@ -501,6 +505,10 @@ pub fn spawn_discovery_loop_adaptive(
                         if !manifest.serve_routes.is_empty() {
                             peer.serve_routes = manifest.serve_routes;
                         }
+                        if !manifest.tags.is_empty() {
+                            peer.tags = manifest.tags;
+                        }
+                        peer.hub_priority = manifest.hub_priority;
                         peer.last_seen_epoch_s = Some(epoch_now());
                         peer.capabilities = manifest
                             .modules
@@ -768,6 +776,8 @@ mod tests {
             last_seen_epoch_s: None,
             dns_name: None,
             serve_routes: BTreeMap::new(),
+            tags: Vec::new(),
+            hub_priority: None,
         }];
         merge_static_peers(
             &mut peers,

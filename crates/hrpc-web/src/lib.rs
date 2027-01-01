@@ -1,5 +1,6 @@
 //! Embedded ultra-light Liquid Glass Web UI for HRPC (zero external CDN dependencies).
 
+pub const HUB_HTML: &str = include_str!("../web/hub.html");
 pub const INDEX_HTML: &str = include_str!("../web/index.html");
 pub const MODELS_STUDIO_HTML: &str = include_str!("../web/models_studio.html");
 pub const MODULES_STUDIO_HTML: &str = include_str!("../web/modules_studio.html");

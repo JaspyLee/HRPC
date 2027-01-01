@@ -1263,6 +1263,7 @@ mod tests {
             serve_routes: Default::default(),
             workload_quiesced: false,
             workload_reason: None,
+            hub_priority: None,
         }
     }
 

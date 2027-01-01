@@ -886,6 +886,8 @@ mod tests {
             last_seen_epoch_s: None,
             dns_name: None,
             serve_routes: Default::default(),
+            tags: Vec::new(),
+            hub_priority: None,
         }
     }
 

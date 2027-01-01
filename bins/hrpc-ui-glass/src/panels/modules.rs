@@ -846,6 +846,8 @@ mod tests {
             last_seen_epoch_s: None,
             dns_name: None,
             serve_routes: Default::default(),
+            tags: Vec::new(),
+            hub_priority: None,
         }
     }
 
@@ -898,6 +900,7 @@ mod tests {
                 serve_routes: Default::default(),
                 workload_quiesced: false,
                 workload_reason: None,
+                hub_priority: None,
             }),
             modules: vec![mod_item("telemetry"), mod_item("power")],
             peers: vec![

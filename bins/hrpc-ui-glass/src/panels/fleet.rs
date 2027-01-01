@@ -1631,6 +1631,7 @@ mod tests {
                 serve_routes: Default::default(),
                 workload_quiesced: false,
                 workload_reason: None,
+                hub_priority: None,
             }),
             modules: vec![
                 hrpc_proto::ModuleStatus {
@@ -1685,6 +1686,8 @@ mod tests {
                 last_seen_epoch_s: None,
                 dns_name: None,
                 serve_routes: Default::default(),
+                tags: vec![],
+                hub_priority: None,
             }],
             ..Default::default()
         };
@@ -1792,6 +1795,7 @@ mod tests {
                 serve_routes: Default::default(),
                 workload_quiesced: false,
                 workload_reason: None,
+                hub_priority: None,
             }),
             peers: vec![
                 hrpc_proto::PeerInfo {
@@ -1815,6 +1819,8 @@ mod tests {
                     last_seen_epoch_s: None,
                     dns_name: None,
                     serve_routes: Default::default(),
+                    tags: vec![],
+                    hub_priority: None,
                 },
                 hrpc_proto::PeerInfo {
                     name: "self-echo".into(),
@@ -1832,6 +1838,8 @@ mod tests {
                     last_seen_epoch_s: None,
                     dns_name: None,
                     serve_routes: Default::default(),
+                    tags: vec![],
+                    hub_priority: None,
                 },
             ],
             ..Default::default()

@@ -5,6 +5,7 @@
 mod client_modules;
 mod drop_portal;
 mod fleet_kb;
+mod hub;
 mod mesh_lite;
 mod module_service;
 mod setup;
@@ -89,6 +90,7 @@ pub(crate) struct DaemonState {
     pub(crate) module_svc: Arc<module_service::ModuleService>,
     pub(crate) fleet_kb: Arc<fleet_kb::FleetKbHandle>,
     pub(crate) web_enabled: bool,
+    pub(crate) hub_priority: Option<u32>,
     pub(crate) started_at: Instant,
     pub(crate) mesh_ai_history: std::sync::Mutex<Vec<mesh_lite::MeshAiEntry>>,
     pub(crate) mesh_ai_auto_bridge: std::sync::atomic::AtomicBool,
@@ -182,7 +184,31 @@ impl DaemonState {
             serve_routes: hrpc_mesh::cached_self_serve_routes(),
             workload_quiesced,
             workload_reason,
+            hub_priority: self.hub_priority,
         }
+    }
+}
+
+async fn serve_hub(State(st): State<Arc<DaemonState>>) -> Response {
+    #[cfg(feature = "web")]
+    {
+        if !st.web_enabled {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
+            )
+                .into_response();
+        }
+        return Html(hrpc_web::HUB_HTML).into_response();
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = st.web_enabled;
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "web UI not compiled in this build" })),
+        )
+            .into_response()
     }
 }
 
@@ -582,6 +608,19 @@ async fn post_call(
         .await
         .unwrap_or_else(|e| RpcResponse::err(format!("worker join error: {e}")));
         resp.handled_by = Some(hostname);
+        return Json(resp);
+    }
+    if method == "core.hub_status" {
+        let election = hub::compute_hub_election(&st);
+        let mut resp = RpcResponse::ok(json!({
+            "ok": true,
+            "self_node": st.hostname,
+            "self_node_id": st.node_id,
+            "is_self_leader": election.is_self_leader,
+            "leader": election.leader,
+            "chain": election.chain,
+        }));
+        resp.handled_by = Some(st.hostname.clone());
         return Json(resp);
     }
     if matches!(method.as_str(), "kb.status" | "kb.snapshot" | "kb.insights" | "kb.refresh") {
@@ -1458,6 +1497,7 @@ async fn main() {
             serve_routes: hrpc_mesh::cached_self_serve_routes(),
             workload_quiesced: false,
             workload_reason: None,
+            hub_priority: cfg.hub_priority,
         };
         println!("{}", serde_json::to_string_pretty(&m).unwrap());
         return;
@@ -1539,6 +1579,7 @@ async fn main() {
         module_svc,
         fleet_kb: Arc::new(fleet_kb::FleetKbHandle::new()),
         web_enabled: cfg.web_enabled,
+        hub_priority: cfg.hub_priority,
         started_at: Instant::now(),
         mesh_ai_history: std::sync::Mutex::new(Vec::new()),
         mesh_ai_auto_bridge: std::sync::atomic::AtomicBool::new(false),
@@ -1684,7 +1725,12 @@ async fn main() {
     }
 
     let app = Router::new()
-        .route("/", get(serve_index))
+        .route("/", get(serve_hub))
+        .route("/hub", get(serve_hub))
+        .route("/hub/go", get(hub::redirect_to_leader))
+        .route("/node", get(serve_index))
+        .route("/hrpc/v1/hub/status", get(hub::get_hub_status))
+        .route("/hrpc/v1/hub/overview", get(hub::get_hub_overview))
         .route("/setup", get(setup::serve_setup))
         .route("/mesh", get(serve_mesh))
         .route("/lora", get(serve_mesh))

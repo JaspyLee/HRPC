@@ -79,6 +79,8 @@ pub struct HrpcConfig {
     pub mdns_discovery: bool,
     #[serde(default = "default_true")]
     pub web_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_priority: Option<u32>,
     #[serde(default)]
     pub static_peers: Vec<StaticPeerConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -119,6 +121,7 @@ struct RawSlotsSection {
 #[derive(Debug, Default, Deserialize)]
 struct RawWebSection {
     enabled: Option<bool>,
+    hub_priority: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -177,6 +180,7 @@ impl Default for HrpcConfig {
             tailscale_discovery: true,
             mdns_discovery: true,
             web_enabled: true,
+            hub_priority: None,
             static_peers: Vec::new(),
             modules_config: BTreeMap::new(),
         }
@@ -263,10 +267,13 @@ impl HrpcConfig {
                 cfg.rollback_window_secs = r;
             }
         }
-        if let Some(web) = parsed.web
-            && let Some(en) = web.enabled
-        {
-            cfg.web_enabled = en;
+        if let Some(web) = parsed.web {
+            if let Some(en) = web.enabled {
+                cfg.web_enabled = en;
+            }
+            if let Some(p) = web.hub_priority {
+                cfg.hub_priority = Some(p);
+            }
         }
         if !parsed.modules.is_empty() {
             cfg.modules_config = parsed.modules;

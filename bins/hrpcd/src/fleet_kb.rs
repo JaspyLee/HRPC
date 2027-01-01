@@ -625,6 +625,16 @@ impl FleetKbHandle {
         }
     }
 
+    pub fn raw_snapshot(&self) -> (u64, BTreeMap<String, NodeKbRecord>, Vec<Value>, Vec<KbInsight>) {
+        let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        (
+            g.updated_epoch_s,
+            g.nodes.clone(),
+            g.wire_recent.clone(),
+            g.insights.clone(),
+        )
+    }
+
     pub async fn refresh(st: &DaemonState) {
         let now = now_epoch_s();
         let local_mods: Vec<String> = st

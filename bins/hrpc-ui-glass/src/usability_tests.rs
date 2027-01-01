@@ -154,6 +154,7 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
         serve_routes: Default::default(),
         workload_quiesced: false,
         workload_reason: None,
+        hub_priority: None,
     };
 
     let edge = EdgeStatus {
@@ -212,6 +213,8 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
             last_seen_epoch_s: None,
             dns_name: None,
             serve_routes: Default::default(),
+            tags: vec![],
+            hub_priority: None,
         },
         PeerInfo {
             name: "rog-flow".into(),
@@ -235,6 +238,8 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
             last_seen_epoch_s: None,
             dns_name: None,
             serve_routes: Default::default(),
+            tags: vec![],
+            hub_priority: None,
         },
         PeerInfo {
             name: "jaspers-mac-mini".into(),
@@ -252,6 +257,8 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
             last_seen_epoch_s: None,
             dns_name: None,
             serve_routes: Default::default(),
+            tags: vec![],
+            hub_priority: None,
         },
     ];
 

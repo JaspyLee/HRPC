@@ -200,6 +200,8 @@ pub struct NodeManifest {
     pub workload_quiesced: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workload_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_priority: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,6 +284,10 @@ pub struct PeerInfo {
     pub dns_name: Option<String>,
     #[serde(default)]
     pub serve_routes: BTreeMap<u16, String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_priority: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

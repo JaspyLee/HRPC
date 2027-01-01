@@ -1007,6 +1007,8 @@ mod tests {
             last_seen_epoch_s: None,
             dns_name: None,
             serve_routes: Default::default(),
+            tags: vec![],
+            hub_priority: None,
         }
     }
 
@@ -1042,6 +1044,7 @@ mod tests {
                 serve_routes: Default::default(),
                 workload_quiesced: false,
                 workload_reason: None,
+                hub_priority: None,
             }),
             peers: vec![rog],
             ..Default::default()

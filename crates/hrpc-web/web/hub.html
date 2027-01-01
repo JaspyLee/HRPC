@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>HRPC Fleet Hub</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg0:#050811;--bg1:#0c1324;
+  --glass:rgba(255,255,255,.065);--glass-hi:rgba(255,255,255,.11);--glass-deep:rgba(9,14,28,.92);
+  --border:rgba(255,255,255,.17);--border-hi:rgba(56,189,248,.48);
+  --txt:#f1f5f9;--muted:rgba(226,232,240,.72);--dim:rgba(203,213,225,.52);
+  --cyan:#38bdf8;--violet:#a78bfa;--emerald:#34d399;--amber:#fbbf24;--rose:#fb7185;
+  --r:18px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{overflow-x:clip}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+  color:var(--txt);min-height:100vh;line-height:1.4;
+  background:
+    radial-gradient(980px 640px at 8% -12%, rgba(56,189,248,.20), transparent 58%),
+    radial-gradient(880px 600px at 94% 4%, rgba(167,139,250,.18), transparent 56%),
+    radial-gradient(760px 520px at 50% 108%, rgba(52,211,153,.13), transparent 58%),
+    linear-gradient(165deg,var(--bg0),var(--bg1));
+  padding:calc(env(safe-area-inset-top,0px) + 12px) max(14px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 28px) max(14px,env(safe-area-inset-left,0px));
+}
+a{color:inherit;text-decoration:none}
+.shell{max-width:1360px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.glass{
+  background:var(--glass);backdrop-filter:blur(22px) saturate(145%);-webkit-backdrop-filter:blur(22px) saturate(145%);
+  border:1px solid var(--border);border-radius:var(--r);
+  box-shadow:0 12px 38px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.12);
+}
+header.topbar{
+  position:sticky;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:30;
+  padding:11px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
+}
+.brand{display:flex;align-items:center;gap:11px;min-width:0}
+.logo{
+  width:34px;height:34px;border-radius:11px;flex-shrink:0;
+  background:linear-gradient(135deg,#38bdf8,#8b5cf6);
+  display:grid;place-items:center;font-weight:800;font-size:13px;color:#fff;
+  box-shadow:0 4px 18px rgba(56,189,248,.34);
+}
+.brand-title{font-weight:750;font-size:15px;letter-spacing:.2px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.brand-sub{font-size:11.5px;color:var(--muted)}
+.leader-pill{
+  display:inline-flex;align-items:center;gap:6px;cursor:pointer;
+  padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:650;
+  background:rgba(56,189,248,.16);border:1px solid rgba(56,189,248,.42);color:#e0f2fe;
+  transition:.15s;
+}
+.leader-pill.fallback{background:rgba(251,191,36,.16);border-color:rgba(251,191,36,.48);color:#fef3c7}
+.leader-pill:hover{filter:brightness(1.15)}
+.nav-links{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  padding:7px 12px;border-radius:11px;border:1px solid rgba(255,255,255,.22);
+  background:rgba(255,255,255,.09);color:#f8fafc;font-weight:600;font-size:12.5px;
+  cursor:pointer;min-height:34px;transition:.14s;white-space:nowrap;
+}
+.btn:hover{background:rgba(255,255,255,.17)}
+.btn.primary{background:linear-gradient(135deg,rgba(56,189,248,.42),rgba(139,92,246,.40));border-color:rgba(125,211,252,.60)}
+.btn.good{background:rgba(52,211,153,.20);border-color:rgba(52,211,153,.50);color:#bbf7d0}
+.btn.warn{background:rgba(251,191,36,.18);border-color:rgba(251,191,36,.50);color:#fde68a}
+.btn.danger{background:rgba(251,113,133,.20);border-color:rgba(251,113,133,.50);color:#fecdd3}
+.btn.sm{padding:4px 9px;min-height:28px;font-size:11.5px;border-radius:9px}
+.btn.active-mode{background:linear-gradient(135deg,rgba(56,189,248,.52),rgba(139,92,246,.48));border-color:rgba(125,211,252,.80)}
+.badge{
+  display:inline-flex;align-items:center;gap:4px;
+  padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:700;
+  text-transform:uppercase;letter-spacing:.35px;white-space:nowrap;
+  background:rgba(148,163,184,.16);color:#cbd5e1;border:1px solid rgba(148,163,184,.28);
+}
+.badge.ok{background:rgba(52,211,153,.18);color:#6ee7b7;border-color:rgba(52,211,153,.42)}
+.badge.cyan{background:rgba(56,189,248,.18);color:#7dd3fc;border-color:rgba(56,189,248,.42)}
+.badge.violet{background:rgba(167,139,250,.18);color:#ddd6fe;border-color:rgba(167,139,250,.42)}
+.badge.warn{background:rgba(251,191,36,.18);color:#fde68a;border-color:rgba(251,191,36,.44)}
+.badge.err{background:rgba(251,113,133,.20);color:#fecdd3;border-color:rgba(251,113,133,.46)}
+.banner{
+  padding:11px 16px;border-radius:14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  background:rgba(251,191,36,.16);border:1px solid rgba(251,191,36,.52);color:#fef3c7;font-size:13px;
+}
+.vitals{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+.tile{padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+.tile-lbl{font-size:11.5px;text-transform:uppercase;letter-spacing:.55px;color:var(--dim);display:flex;align-items:center;justify-content:space-between;gap:6px}
+.tile-big{font-size:27px;font-weight:750;letter-spacing:-.5px;font-variant-numeric:tabular-nums}
+.tile-sub{font-size:12px;color:var(--muted)}
+.svc-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.insights{display:flex;flex-wrap:wrap;gap:7px}
+.wire-card{padding:13px 16px;display:flex;flex-direction:column;gap:9px}
+.wire-list{display:flex;flex-direction:column;gap:5px;max-height:142px;overflow-y:auto}
+.wire-item{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:6px 10px;border-radius:10px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.08);
+  font-size:12px;
+}
+.wire-item span.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--dim);white-space:nowrap}
+input,select{
+  padding:7px 11px;border-radius:10px;border:1px solid rgba(148,163,184,.36);
+  background:rgba(12,18,34,.92);color:#f8fafc;font-size:13px;min-height:34px;outline:none;
+}
+input:focus,select:focus{border-color:var(--cyan);box-shadow:0 0 0 2px rgba(56,189,248,.22)}
+input[type=range]{padding:0;min-height:auto;accent-color:var(--cyan);width:100%}
+.sec-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:2px 4px}
+.sec-hdr h2{font-size:14px;font-weight:700;letter-spacing:.35px;text-transform:uppercase;color:var(--muted)}
+.members{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:13px}
+.mcard{
+  padding:15px 16px;display:flex;flex-direction:column;gap:10px;cursor:pointer;
+  transition:transform .14s,border-color .14s,background .14s;position:relative;
+}
+.mcard:hover{transform:translateY(-2px);border-color:rgba(255,255,255,.32);background:var(--glass-hi)}
+.mcard.leader{border-color:var(--border-hi);box-shadow:0 12px 38px rgba(0,0,0,.42),0 0 0 1px rgba(56,189,248,.22),inset 0 1px 0 rgba(125,211,252,.24)}
+.mcard.offline{opacity:.66}
+.mcard-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.mcard-name{font-size:16px;font-weight:750;letter-spacing:-.1px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mcard-meta{font-size:11.5px;color:var(--muted)}
+.mcard-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.stat{
+  padding:7px 9px;border-radius:11px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.08);
+  display:flex;flex-direction:column;gap:2px;
+}
+.stat .k{font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--dim)}
+.stat .v{font-size:13.5px;font-weight:700;font-variant-numeric:tabular-nums}
+.mcard-foot{display:flex;align-items:center;justify-content:space-between;gap:7px;flex-wrap:wrap;padding-top:2px;border-top:1px solid rgba(255,255,255,.08)}
+.mcard-pills{display:flex;flex-wrap:wrap;gap:5px}
+
+/* Chain popover */
+.popover-bg{
+  position:fixed;inset:0;background:rgba(2,5,14,.62);backdrop-filter:blur(6px);z-index:80;
+  display:none;align-items:flex-start;justify-content:center;padding:calc(env(safe-area-inset-top,0px) + 64px) 14px 20px;
+}
+.popover-bg.open{display:flex}
+.popover{width:min(540px,100%);padding:16px 18px;display:flex;flex-direction:column;gap:11px;background:var(--glass-deep)}
+.chain-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:8px 11px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.10);
+  font-size:12.5px;
+}
+.chain-row.active{border-color:var(--border-hi);background:rgba(56,189,248,.10)}
+
+/* Large Node Detail Modal */
+.modal-bg{
+  position:fixed;inset:0;background:rgba(2,5,14,.74);backdrop-filter:blur(10px);z-index:90;
+  display:none;align-items:center;justify-content:center;
+  padding:calc(env(safe-area-inset-top,0px) + 12px) max(12px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 12px) max(12px,env(safe-area-inset-left,0px));
+}
+.modal-bg.open{display:flex}
+.modal{
+  width:min(1260px,96vw);height:min(90vh,920px);background:var(--glass-deep);
+  border:1px solid rgba(255,255,255,.22);border-radius:22px;overflow:hidden;
+  display:flex;flex-direction:column;box-shadow:0 24px 80px rgba(0,0,0,.62);
+}
+.modal-hdr{
+  padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  border-bottom:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.03);flex-wrap:wrap;
+}
+.modal-close{
+  width:34px;height:34px;border-radius:999px;border:1px solid rgba(255,255,255,.24);
+  background:rgba(255,255,255,.09);color:#f8fafc;cursor:pointer;font-size:16px;font-weight:700;
+  display:grid;place-items:center;
+}
+.modal-close:hover{background:rgba(251,113,133,.28);border-color:rgba(251,113,133,.55)}
+.modal-body{flex:1;overflow-y:auto;padding:16px 18px;display:flex;flex-direction:column;gap:14px}
+.launch-bar{display:flex;flex-wrap:wrap;gap:7px}
+.detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.panel{padding:13px 15px;border-radius:15px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.10);display:flex;flex-direction:column;gap:9px}
+.panel h4{font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:6px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:12px}
+.kv span:nth-child(odd){color:var(--dim)}
+.kv span:nth-child(even){font-variant-numeric:tabular-nums;text-align:right}
+.mod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:7px}
+.mod-row{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:7px 10px;border-radius:11px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);
+  font-size:12px;
+}
+pre.logs{
+  background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.10);border-radius:11px;
+  padding:9px;max-height:200px;overflow:auto;font-size:11px;color:#cbd5e1;white-space:pre-wrap;
+}
+#toast{
+  position:fixed;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);right:16px;z-index:120;
+  padding:10px 14px;border-radius:12px;font-size:12.5px;display:none;
+  background:rgba(12,18,36,.95);border:1px solid rgba(56,189,248,.48);box-shadow:0 12px 30px rgba(0,0,0,.5);
+}
+.hidden{display:none!important}
+@media(max-width:700px){
+  .modal{width:100vw;height:94vh;border-radius:18px}
+  input,select{font-size:16px}
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="glass topbar">
+    <div class="brand">
+      <div class="logo">HR</div>
+      <div>
+        <div class="brand-title">
+          <span>HRPC Fleet Hub</span>
+          <button class="leader-pill" id="leader-pill" onclick="openChainPopover()">★ Electing…</button>
+        </div>
+        <div class="brand-sub" id="hdr-sub">Connecting to fleet…</div>
+      </div>
+    </div>
+    <div class="nav-links" id="top-nav">
+      <a class="btn hidden" id="nav-models" href="/models">Model Studio</a>
+      <a class="btn hidden" id="nav-comfy" href="#" target="_blank" rel="noopener">ComfyUI ↗</a>
+      <a class="btn hidden" id="nav-lmchat" href="#" target="_blank" rel="noopener">LM-Chat ↗</a>
+      <a class="btn hidden" id="nav-games" href="/games">Game Library</a>
+      <a class="btn" href="/modules">Modules</a>
+      <a class="btn hidden" id="nav-mesh" href="/mesh">Mesh Radio</a>
+      <a class="btn hidden" id="nav-lite" href="/m">Lite /m</a>
+      <a class="btn" href="/node">Node View</a>
+    </div>
+  </header>
+
+  <div class="banner hidden" id="failover-banner">
+    <span id="failover-msg">Hub unreachable — failing over to next node in chain…</span>
+    <div style="display:flex;gap:7px">
+      <button class="btn warn sm" onclick="cancelFailover()">Stay</button>
+      <button class="btn primary sm" onclick="executeFailover()">Switch Now</button>
+    </div>
+  </div>
+
+  <!-- Fleetwide Shared Dashboard -->
+  <section class="vitals">
+    <div class="glass tile">
+      <div class="tile-lbl"><span>Fleet Power</span><span id="v-energy-badge" class="badge">Grid</span></div>
+      <div class="tile-big" id="v-power">— W</div>
+      <div class="tile-sub" id="v-energy-sub">Aggregated across online nodes</div>
+    </div>
+    <div class="glass tile">
+      <div class="tile-lbl"><span>Nodes &amp; Health</span><span id="v-deg-badge" class="badge ok">0 Degraded</span></div>
+      <div class="tile-big" id="v-online">— / —</div>
+      <div class="tile-sub" id="v-sha-sub">Checking version consensus…</div>
+    </div>
+    <div class="glass tile">
+      <div class="tile-lbl"><span>Firmware &amp; Drivers</span><button class="btn sm" onclick="checkAllAdvisors()">Check All</button></div>
+      <div class="tile-big" id="v-adv">0 Pending</div>
+      <div class="tile-sub" id="v-adv-sub">Read-only split update advisors</div>
+    </div>
+    <div class="glass tile">
+      <div class="tile-lbl"><span>Shared Services</span><span class="badge violet">Fleet</span></div>
+      <div class="svc-row" id="v-svcs"><span class="tile-sub">Loading…</span></div>
+    </div>
+  </section>
+
+  <div class="insights hidden" id="insights-strip"></div>
+
+  <section class="glass wire-card">
+    <div class="sec-hdr" style="padding:0">
+      <h2>Fleet Wire</h2>
+      <span class="tile-sub" id="wire-meta">Live ecosystem bus</span>
+    </div>
+    <div class="wire-list" id="wire-list"><div class="tile-sub">No packets yet.</div></div>
+    <div style="display:flex;gap:7px;flex-wrap:wrap">
+      <input id="wire-input" placeholder="Broadcast message to entire HRPC fleet…" style="flex:1;min-width:160px" />
+      <select id="wire-prio">
+        <option value="info">Info</option>
+        <option value="warning">Warn</option>
+        <option value="emergency">Emergency</option>
+      </select>
+      <button class="btn primary sm" onclick="sendWire()">Send</button>
+    </div>
+  </section>
+
+  <!-- Fleet Member Summary Cards -->
+  <div class="sec-hdr">
+    <h2>Fleet Members</h2>
+    <span class="tile-sub">Click any machine card for detailed telemetry, controls &amp; sub-module WebUIs</span>
+  </div>
+  <section class="members" id="members-grid">
+    <div class="glass mcard"><div class="mcard-name">Discovering fleet…</div></div>
+  </section>
+</div>
+
+<!-- Failover Chain Popover -->
+<div class="popover-bg" id="chain-bg" onclick="if(event.target===this)closeChainPopover()">
+  <div class="glass popover">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+      <h3 style="font-size:15px">Hub Failover Chain</h3>
+      <button class="modal-close" onclick="closeChainPopover()">✕</button>
+    </div>
+    <div class="tile-sub">Deterministic priority election. If the Primary Hub goes offline, Fallback #1 (RPi) or the next online node automatically serves the Hub. Override any node via <code>[web] hub_priority</code> in <code>hrpc.toml</code>.</div>
+    <div id="chain-list" style="display:flex;flex-direction:column;gap:6px"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:6px;border-top:1px solid rgba(255,255,255,.10);flex-wrap:wrap">
+      <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer">
+        <input type="checkbox" id="opt-autoredir" onchange="toggleAutoRedir(this.checked)" />
+        Auto-redirect to Leader when opening a fallback node
+      </label>
+      <a class="btn primary sm hidden" id="btn-go-leader" href="#">Go to Leader ↗</a>
+    </div>
+  </div>
+</div>
+
+<!-- Large Interactive Node Detail Modal -->
+<div class="modal-bg" id="node-modal-bg" onclick="if(event.target===this)closeNodeModal()">
+  <div class="modal">
+    <div class="modal-hdr">
+      <div style="display:flex;flex-direction:column;gap:2px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <h3 id="nm-title" style="font-size:18px;font-weight:750">Node</h3>
+          <span class="badge ok" id="nm-status">Online</span>
+          <span class="badge cyan hidden" id="nm-role"></span>
+          <span class="badge warn hidden" id="nm-quiet">Quiet</span>
+        </div>
+        <div class="tile-sub" id="nm-sub">—</div>
+      </div>
+      <button class="modal-close" onclick="closeNodeModal()">✕</button>
+    </div>
+    <div class="modal-body" id="nm-body">
+      <div class="launch-bar" id="nm-links"></div>
+      <div class="detail-grid" id="nm-panels"></div>
+      <div class="panel">
+        <h4>Installed Modules <span class="tile-sub" id="nm-mod-count"></span></h4>
+        <div class="mod-grid" id="nm-mods"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script>
+const $ = id => document.getElementById(id);
+const ADVISOR_IDS = ['asus_updates','nvidia_updates','lvfs_updates','bazzite_updates','macos_updates','oem_updates'];
+let overview = null;
+let failStreak = 0;
+let failoverTimer = null;
+let failoverCountdown = 5;
+let failoverTargetUrl = '';
+let activeNodeTarget = null;
+let activeNodeHost = null;
+let modalTimer = null;
+let dragging = false;
+let toastTimer = null;
+
+function esc(s){
+  return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function toast(msg){
+  const t=$('toast'); t.textContent=String(msg); t.style.display='block';
+  clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.style.display='none',2900);
+}
+async function rpc(method, params={}, target='local'){
+  const r = await fetch('/hrpc/v1/call',{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({target,method,params})
+  });
+  const j = await r.json();
+  if(!j.ok) throw j.error || 'RPC error';
+  return j.result;
+}
+function fmtTemp(v){ return (v!=null && isFinite(v)) ? `${Math.round(v)}°C` : '—'; }
+function fmtW(v){ return (v!=null && isFinite(v)) ? `${Math.round(v)}W` : '—'; }
+function fmtRam(u,t){
+  if(u==null || t==null) return '—';
+  return `${u.toFixed(1)}/${t.toFixed(0)}G`;
+}
+
+function toggleAutoRedir(on){
+  try{ localStorage.setItem('hrpc_hub_autoredir', on ? '1' : '0'); }catch{}
+  toast(on ? 'Auto-redirect to Leader enabled' : 'Auto-redirect disabled');
+}
+function getAutoRedir(){
+  try{ return localStorage.getItem('hrpc_hub_autoredir') === '1'; }catch{ return false; }
+}
+
+function openChainPopover(){
+  if(!overview) return;
+  $('opt-autoredir').checked = getAutoRedir();
+  const el = overview.election || {};
+  const leader = el.leader;
+  const goBtn = $('btn-go-leader');
+  if(leader && !leader.is_self && leader.url){
+    goBtn.href = leader.url + '/';
+    goBtn.classList.remove('hidden');
+  } else {
+    goBtn.classList.add('hidden');
+  }
+  $('chain-list').innerHTML = (el.chain || []).map(c => {
+    const cls = c.is_leader ? 'chain-row active' : 'chain-row';
+    const st = c.online ? '<span class="badge ok">Online</span>' : '<span class="badge">Offline</span>';
+    const self = c.is_self ? ' <span class="badge violet">Here</span>' : '';
+    const lead = c.is_leader ? ' <span class="badge cyan">Leader</span>' : '';
+    const open = (c.online && c.url && !c.is_self) ? `<a class="btn sm" href="${esc(c.url)}/">Open ↗</a>` : '';
+    return `<div class="${cls}">
+      <div><b>#${c.rank} ${esc(c.hostname)}</b>${lead}${self}<div class="tile-sub">${esc(c.failover_role)} • ${esc(c.os)}/${esc(c.arch)} • prio ${c.priority}</div></div>
+      <div style="display:flex;align-items:center;gap:7px">${st}${open}</div>
+    </div>`;
+  }).join('');
+  $('chain-bg').classList.add('open');
+}
+function closeChainPopover(){ $('chain-bg').classList.remove('open'); }
+
+function startFailover(){
+  if(failoverTimer) return;
+  let chain = [];
+  try{ chain = JSON.parse(localStorage.getItem('hrpc_hub_chain') || '[]'); }catch{}
+  const here = location.origin.replace(/\/$/,'');
+  const next = chain.find(c => c.online && c.url && c.url.replace(/\/$/,'') !== here) || chain.find(c => c.url && c.url.replace(/\/$/,'') !== here);
+  if(!next) return;
+  failoverTargetUrl = next.url.replace(/\/$/,'') + '/';
+  failoverCountdown = 5;
+  $('failover-banner').classList.remove('hidden');
+  const tick = () => {
+    $('failover-msg').textContent = `Current Hub unreachable — failing over to ${next.hostname} (${next.failover_role}) in ${failoverCountdown}s…`;
+    if(failoverCountdown <= 0){ executeFailover(); return; }
+    failoverCountdown--;
+    failoverTimer = setTimeout(tick, 1000);
+  };
+  tick();
+}
+function cancelFailover(){
+  clearTimeout(failoverTimer); failoverTimer = null;
+  $('failover-banner').classList.add('hidden');
+}
+function executeFailover(){
+  cancelFailover();
+  if(failoverTargetUrl) location.href = failoverTargetUrl;
+}
+
+function renderOverview(d){
+  overview = d;
+  const el = d.election || {};
+  const leader = el.leader;
+  try{
+    if(Array.isArray(el.chain) && el.chain.length){
+      localStorage.setItem('hrpc_hub_chain', JSON.stringify(el.chain));
+    }
+  }catch{}
+
+  // Optional auto-redirect to leader
+  if(leader && !leader.is_self && leader.url && getAutoRedir() && !sessionStorage.getItem('hrpc_redir_done')){
+    sessionStorage.setItem('hrpc_redir_done', '1');
+    location.href = leader.url.replace(/\/$/,'') + '/';
+    return;
+  }
+
+  // Leader pill
+  const lp = $('leader-pill');
+  if(leader){
+    if(el.is_self_leader){
+      lp.className = 'leader-pill';
+      lp.textContent = `★ Leader: ${leader.hostname} (#${leader.rank})`;
+    } else {
+      lp.className = 'leader-pill fallback';
+      lp.textContent = `↪ Hub: ${leader.hostname} (#${leader.rank}) • viewing ${d.self_node}`;
+    }
+  } else {
+    lp.textContent = `Serving: ${d.self_node}`;
+  }
+
+  const tot = d.fleet_totals || {};
+  $('hdr-sub').textContent = `${tot.online_count||0}/${tot.total_count||0} online • ${(tot.fleet_wall_w||0).toFixed(0)} W • ${tot.degraded_count||0} degraded`;
+
+  // Top nav shared service shortcuts
+  const sv = d.shared_services || {};
+  const comfy0 = (sv.comfy_hosts||[])[0];
+  const llm0 = (sv.llm_hosts||[]).find(h=>h.lmchat) || (sv.llm_hosts||[])[0];
+  const game0 = (sv.games_hosts||[])[0];
+  const lora0 = (sv.lora_hosts||[])[0];
+  const showLink = (id, url) => {
+    const a = $(id); if(!a) return;
+    if(url){ a.href = url; a.classList.remove('hidden'); } else { a.classList.add('hidden'); }
+  };
+  showLink('nav-models', comfy0?.models);
+  showLink('nav-comfy', comfy0?.comfyui);
+  showLink('nav-lmchat', llm0?.lmchat);
+  showLink('nav-games', game0?.games);
+  showLink('nav-mesh', lora0?.mesh);
+  showLink('nav-lite', lora0?.lite);
+
+  // Vitals strip
+  $('v-power').textContent = `${(tot.fleet_wall_w||0).toFixed(0)} W`;
+  const en = sv.energy || {};
+  if(en.host){
+    const eb = $('v-energy-badge');
+    eb.textContent = en.grid_present === false ? 'Off-Grid' : 'Grid';
+    eb.className = 'badge ' + (en.grid_present === false ? 'warn' : 'ok');
+    $('v-energy-sub').textContent = `${en.host}: ${en.soc_pct!=null ? en.soc_pct.toFixed(0)+'% SoC' : 'standby'}`;
+  } else {
+    $('v-energy-badge').textContent = 'Est.';
+    $('v-energy-sub').textContent = 'Aggregated across online nodes';
+  }
+  $('v-online').textContent = `${tot.online_count||0} / ${tot.total_count||0}`;
+  const db = $('v-deg-badge');
+  db.textContent = `${tot.degraded_count||0} Degraded`;
+  db.className = 'badge ' + ((tot.degraded_count||0) > 0 ? 'err' : 'ok');
+  const shas = [...new Set((d.members||[]).filter(m=>m.online && m.git_sha).map(m=>m.git_sha))];
+  $('v-sha-sub').textContent = shas.length === 1 ? `Aligned @ ${shas[0]}` : (shas.length ? `SHAs: ${shas.join(', ')}` : 'Checking consensus…');
+
+  const ap = tot.advisors_pending || 0;
+  $('v-adv').textContent = `${ap} Pending`;
+  $('v-adv-sub').textContent = ap > 0 ? 'Click Check All or open a node card' : 'All online advisors clear';
+
+  const pills = [];
+  if(comfy0) pills.push(`<a class="btn sm" href="${esc(comfy0.models)}">Model Studio (${esc(comfy0.node)})</a>`);
+  if(llm0?.lmchat) pills.push(`<a class="btn sm" href="${esc(llm0.lmchat)}" target="_blank" rel="noopener">LM-Chat (${esc(llm0.node)}) ↗</a>`);
+  if(game0) pills.push(`<a class="btn sm" href="${esc(game0.games)}">Games${game0.total!=null?' ('+game0.total+')':''}</a>`);
+  if(lora0) pills.push(`<a class="btn sm" href="${esc(lora0.mesh)}">LoRa${lora0.neighbors!=null?' ('+lora0.neighbors+'n)':''}</a>`);
+  $('v-svcs').innerHTML = pills.length ? pills.join('') : '<span class="tile-sub">No optional shared services active.</span>';
+
+  // Insights strip
+  const ins = d.insights || [];
+  const insEl = $('insights-strip');
+  if(ins.length){
+    insEl.classList.remove('hidden');
+    insEl.innerHTML = ins.slice(0,8).map(i => {
+      const cls = i.severity === 'critical' ? 'err' : (i.severity === 'warn' ? 'warn' : 'cyan');
+      return `<span class="badge ${cls}">${esc(i.node)}: ${esc(i.code)}</span>`;
+    }).join('');
+  } else {
+    insEl.classList.add('hidden');
+  }
+
+  // Wire feed
+  const wire = d.wire_recent || [];
+  $('wire-list').innerHTML = wire.length ? wire.map(p => {
+    const prio = String(p.priority || 'info').toUpperCase();
+    return `<div class="wire-item"><span><b>[${esc(prio)}]</b> ${esc(p.from_node || p.node || '?')}: ${esc(p.code ? p.code+': ' : '')}${esc(p.body || '')}</span><span class="mono">${esc(p.wire_bytes || 0)}B</span></div>`;
+  }).join('') : '<div class="tile-sub">No recent Fleet Wire packets.</div>';
+
+  // Member cards
+  const wakeHost = sv.wake_broker_host;
+  $('members-grid').innerHTML = (d.members || []).map(m => {
+    const t = m.telemetry || {};
+    const mods = new Set(m.enabled_modules || []);
+    const classes = ['glass','mcard'];
+    if(m.is_leader) classes.push('leader');
+    if(!m.online) classes.push('offline');
+    const stBadge = m.online
+      ? `<span class="badge ok">Online${m.rtt_ms!=null?' · '+m.rtt_ms+'ms':''}</span>`
+      : `<span class="badge">Offline</span>`;
+    const leadB = m.is_leader ? `<span class="badge cyan">★ Hub</span>` : '';
+    const qB = m.workload_quiesced ? `<span class="badge warn">Quiet</span>` : '';
+    const degB = (m.degraded_modules||[]).length ? `<span class="badge err">${m.degraded_modules.length} deg</span>` : '';
+    const advB = (t.advisors_pending||0) > 0 ? `<span class="badge warn">${t.advisors_pending} upd</span>` : '';
+    const tags = [];
+    if(mods.has('ai')) tags.push('<span class="badge violet">ComfyUI</span>');
+    if(mods.has('lmrunner') || mods.has('macos_ai')) tags.push(`<span class="badge cyan">${t.llm_ready?'LLM Ready':'LLM'}</span>`);
+    if(mods.has('library')) tags.push(`<span class="badge ok">Games${t.games_total!=null?' '+t.games_total:''}</span>`);
+    if(mods.has('lora_mesh')) tags.push(`<span class="badge ok">LoRa${t.lora_neighbors!=null?' '+t.lora_neighbors+'n':''}</span>`);
+    if(mods.has('mac_gaming')) tags.push('<span class="badge violet">Mac Gaming</span>');
+    if(mods.has('surfaces')) tags.push('<span class="badge cyan">Surfaces</span>');
+
+    const quickLinks = [];
+    if(m.online && m.links?.comfyui) quickLinks.push(`<a class="btn sm" onclick="event.stopPropagation()" href="${esc(m.links.comfyui)}" target="_blank" rel="noopener">ComfyUI ↗</a>`);
+    if(m.online && m.links?.lmchat) quickLinks.push(`<a class="btn sm" onclick="event.stopPropagation()" href="${esc(m.links.lmchat)}" target="_blank" rel="noopener">LM-Chat ↗</a>`);
+    if(m.online && m.links?.mesh) quickLinks.push(`<a class="btn sm" onclick="event.stopPropagation()" href="${esc(m.links.mesh)}">Mesh</a>`);
+    if(!m.online && wakeHost){
+      quickLinks.push(`<button class="btn sm primary" onclick="event.stopPropagation();wakeNode('${esc(m.hostname)}','${esc(wakeHost)}')">Wake (WoL)</button>`);
+    }
+
+    return `<div class="${classes.join(' ')}" onclick="openNodeModal('${esc(m.target)}')">
+      <div class="mcard-top">
+        <div>
+          <div class="mcard-name">${esc(m.hostname)} ${leadB} ${qB} ${degB} ${advB}</div>
+          <div class="mcard-meta">#${m.rank} ${esc(m.failover_role)} • ${esc(m.os)}/${esc(m.arch)}${m.git_sha?' • '+esc(m.git_sha):''}</div>
+        </div>
+        ${stBadge}
+      </div>
+      <div class="mcard-stats">
+        <div class="stat"><span class="k">CPU / GPU</span><span class="v">${fmtTemp(t.cpu_temp_c)} / ${fmtTemp(t.gpu_temp_c)}</span></div>
+        <div class="stat"><span class="k">Power</span><span class="v">${fmtW(t.wall_w)}</span></div>
+        <div class="stat"><span class="k">RAM</span><span class="v">${fmtRam(t.ram_used_gb,t.ram_total_gb)}</span></div>
+      </div>
+      <div class="mcard-foot">
+        <div class="mcard-pills">${tags.length ? tags.join('') : '<span class="tile-sub">'+(m.slot?'Slot '+esc(m.slot.toUpperCase())+(m.rss_mb!=null?' · '+m.rss_mb+'MB':''):esc(m.address))+'</span>'}</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap">${quickLinks.join('')}</div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function pollOverview(){
+  try{
+    const r = await fetch('/hrpc/v1/hub/overview', {cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const d = await r.json();
+    failStreak = 0;
+    if(failoverTimer) cancelFailover();
+    renderOverview(d);
+  } catch(e){
+    failStreak++;
+    if(failStreak >= 2) startFailover();
+  }
+}
+
+async function sendWire(){
+  const inp = $('wire-input');
+  const body = (inp.value||'').trim();
+  if(!body) return;
+  const prio = $('wire-prio').value || 'info';
+  try{
+    await rpc('wire.emit', {channel:'operator',priority:prio,body,lora_eligible:prio==='emergency'}, 'local');
+    inp.value = '';
+    toast('Fleet Wire broadcast sent');
+    pollOverview();
+  }catch(e){ toast(e); }
+}
+
+async function checkAllAdvisors(){
+  if(!overview) return;
+  const calls = [];
+  for(const m of (overview.members||[])){
+    if(!m.online) continue;
+    for(const aid of (m.advisors||[])){
+      calls.push(rpc(aid+'.check', {force:true}, m.target).catch(()=>null));
+    }
+  }
+  toast(`Triggered ${calls.length} update advisor check(s)`);
+  await Promise.allSettled(calls);
+}
+
+async function wakeNode(hostname, wakeHost){
+  try{
+    await rpc('wake_broker.wake', {name:hostname}, wakeHost);
+    toast(`WoL magic packet sent for ${hostname}`);
+  }catch(e){ toast('Wake failed: '+e); }
+}
+
+async function openNodeModal(target){
+  activeNodeTarget = target;
+  $('node-modal-bg').classList.add('open');
+  await refreshNodeModal();
+  clearInterval(modalTimer);
+  modalTimer = setInterval(()=>{ if(!dragging) refreshNodeModal(); }, 4000);
+}
+function closeNodeModal(){
+  activeNodeTarget = null;
+  activeNodeHost = null;
+  clearInterval(modalTimer); modalTimer = null;
+  $('node-modal-bg').classList.remove('open');
+}
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape'){
+    if($('chain-bg').classList.contains('open')) closeChainPopover();
+    else if($('node-modal-bg').classList.contains('open')) closeNodeModal();
+  }
+});
+
+async function safeRpc(method, params, target){
+  try{ return await rpc(method, params, target); }catch{ return null; }
+}
+
+async function refreshNodeModal(){
+  if(!activeNodeTarget || !overview) return;
+  const m = (overview.members||[]).find(x => x.target === activeNodeTarget);
+  if(!m) return;
+  activeNodeHost = m;
+  const mods = new Set(m.enabled_modules || []);
+
+  $('nm-title').textContent = m.hostname;
+  $('nm-status').textContent = m.online ? 'Online' : 'Offline';
+  $('nm-status').className = 'badge ' + (m.online ? 'ok' : '');
+  const roleB = $('nm-role');
+  roleB.textContent = m.is_leader ? `★ Leader · ${m.failover_role}` : `#${m.rank} ${m.failover_role}`;
+  roleB.classList.remove('hidden');
+  const qB = $('nm-quiet');
+  if(m.workload_quiesced){ qB.textContent = `Quiet${m.workload_reason?': '+m.workload_reason:''}`; qB.classList.remove('hidden'); }
+  else { qB.classList.add('hidden'); }
+  $('nm-sub').textContent = `${m.os}/${m.arch} • ${m.dns_name || m.address}${m.git_sha?' • '+m.git_sha:''}${m.rtt_ms!=null?' • '+m.rtt_ms+'ms':''}`;
+
+  // Launch links
+  const l = m.links || {};
+  const lbtns = [];
+  if(l.comfyui) lbtns.push(`<a class="btn primary sm" href="${esc(l.comfyui)}" target="_blank" rel="noopener">ComfyUI ↗</a>`);
+  if(l.models) lbtns.push(`<a class="btn sm" href="${esc(l.models)}" target="_blank" rel="noopener">Model Studio ↗</a>`);
+  if(l.lmchat) lbtns.push(`<a class="btn primary sm" href="${esc(l.lmchat)}" target="_blank" rel="noopener">LM-Chat ↗</a>`);
+  if(l.games) lbtns.push(`<a class="btn sm" href="${esc(l.games)}" target="_blank" rel="noopener">Game Library ↗</a>`);
+  if(l.mesh) lbtns.push(`<a class="btn sm" href="${esc(l.mesh)}" target="_blank" rel="noopener">Mesh Radio ↗</a>`);
+  if(l.lite) lbtns.push(`<a class="btn sm" href="${esc(l.lite)}" target="_blank" rel="noopener">Lite /m ↗</a>`);
+  lbtns.push(`<a class="btn sm" href="${esc(l.modules || '/modules')}">Manage Modules ↗</a>`);
+  lbtns.push(`<a class="btn sm" href="${esc(l.setup || '/setup')}" target="_blank" rel="noopener">Setup &amp; Auth ↗</a>`);
+  lbtns.push(`<a class="btn sm" href="${esc(l.node_view || '/node')}" target="_blank" rel="noopener">Classic Node View ↗</a>`);
+  $('nm-links').innerHTML = lbtns.join('');
+
+  if(!m.online){
+    $('nm-panels').innerHTML = `<div class="panel"><h4>Node Offline</h4><div class="tile-sub">This fleet member is currently unreachable. Use Wake (WoL) from its card if configured.</div></div>`;
+    $('nm-mods').innerHTML = '';
+    return;
+  }
+
+  const tgt = m.target;
+  const activeAdvs = ADVISOR_IDS.filter(id => mods.has(id));
+  const [tel, pwr, tu, surf, periph, ops, ai, lmr, macAi, macGam, lora, en, qst, allMods, ...advRes] = await Promise.all([
+    mods.has('telemetry') ? safeRpc('telemetry.snapshot',{},tgt) : null,
+    mods.has('power') ? safeRpc('power.status',{},tgt) : null,
+    mods.has('tuning') ? safeRpc('tuning.status',{},tgt) : null,
+    mods.has('surfaces') ? safeRpc('surfaces.status',{},tgt) : null,
+    mods.has('peripherals') ? safeRpc('peripherals.status',{},tgt) : null,
+    mods.has('ops') ? safeRpc('ops.status',{},tgt) : null,
+    mods.has('ai') ? safeRpc('ai.status',{},tgt) : null,
+    mods.has('lmrunner') ? safeRpc('lmrunner.status',{},tgt) : null,
+    mods.has('macos_ai') ? safeRpc('macos_ai.status',{},tgt) : null,
+    mods.has('mac_gaming') ? safeRpc('mac_gaming.status',{},tgt) : null,
+    mods.has('lora_mesh') ? safeRpc('lora_mesh.status',{},tgt) : null,
+    mods.has('energy') ? safeRpc('energy.status',{},tgt) : null,
+    mods.has('compute') ? safeRpc('compute.quiesce_status',{},tgt) : null,
+    safeRpc('modules.list',{},tgt),
+    ...activeAdvs.map(id => safeRpc(id+'.status',{},tgt)),
+  ]);
+  if(activeNodeTarget !== tgt) return;
+
+  const panels = [];
+
+  // Telemetry & Power
+  if(tel || pwr){
+    const w = pwr?.estimate?.wall_w;
+    panels.push(`<div class="panel">
+      <h4>Telemetry &amp; Power</h4>
+      <div class="kv">
+        <span>CPU Temp / Util</span><span>${fmtTemp(tel?.cpu?.temp_c)} / ${tel?.cpu?.util_pct!=null?Math.round(tel.cpu.util_pct)+'%':'—'}</span>
+        <span>GPU Temp / Util</span><span>${fmtTemp(tel?.gpu?.temp_c)} / ${tel?.gpu?.util_pct!=null?Math.round(tel.gpu.util_pct)+'%':'—'}</span>
+        <span>GPU Power / VRAM</span><span>${tel?.gpu?.power_w!=null?Math.round(tel.gpu.power_w)+'W':'—'} / ${tel?.gpu?.vram_used_mb!=null?Math.round(tel.gpu.vram_used_mb)+'/'+Math.round(tel.gpu.vram_total_mb||0)+' MB':'—'}</span>
+        <span>Est. Wall Power</span><span>${fmtW(w)}</span>
+        <span>Supply / Path</span><span>${esc(pwr?.config?.supply || '—')} / ${esc(pwr?.config?.wall_path || '—')}</span>
+      </div>
+    </div>`);
+  }
+
+  // Tuning & Workload Quiet Mode
+  if(tu || qst){
+    const curMode = String(tel?.active_mode || tu?.active_mode || '').toLowerCase();
+    const isQ = Boolean(qst?.quiesced);
+    let ctrl = '';
+    if(tu){
+      ctrl += `<div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${['silent','balanced','turbo'].map(md => `<button class="btn sm ${curMode===md?'active-mode':''}" onclick="nodeAction('tuning.set_mode',{mode:'${md}'})">${md[0].toUpperCase()+md.slice(1)}</button>`).join('')}
+      </div>`;
+      if(tu?.gpu_power_limit?.supported){
+        const minW = tu.gpu_power_limit.min_w||100, maxW = tu.gpu_power_limit.max_w||300, valW = tu.gpu_power_limit.current_w||maxW;
+        ctrl += `<label style="font-size:11.5px;color:var(--muted)">GPU Limit: <span id="nm-gpu-lbl">${valW}W</span>
+          <input type="range" min="${minW}" max="${maxW}" value="${valW}" onmousedown="dragging=true" ontouchstart="dragging=true" onmouseup="dragging=false" ontouchend="dragging=false" oninput="$('nm-gpu-lbl').textContent=this.value+'W'" onchange="dragging=false;nodeAction('tuning.set_gpu_limit',{watts:+this.value})" />
+        </label>`;
+      }
+      if(tu?.charge_limit_pct != null){
+        ctrl += `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px">
+          <span>Battery Charge Limit: <b>${esc(tu.charge_limit_pct)}%</b></span>
+          <button class="btn sm" onclick="nodeAction('tuning.set_charge_limit',{limit_pct:${tu.charge_limit_pct===80?100:80}})">Toggle ${tu.charge_limit_pct===80?'100%':'80%'}</button>
+        </div>`;
+      }
+    }
+    if(qst){
+      ctrl += `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08)">
+        <span>Workload Quiet Mode: <b>${isQ?'ON'+(qst.reason?' ('+esc(qst.reason)+')':''):'OFF'}</b></span>
+        <button class="btn sm ${isQ?'warn':'good'}" onclick="nodeAction('compute.set_quiet_mode',{active:${!isQ},reason:'manual',ttl_secs:3600})">${isQ?'Resume Normal':'Enable Quiet'}</button>
+      </div>`;
+    }
+    panels.push(`<div class="panel"><h4>Performance &amp; Quiet Mode</h4>${ctrl}</div>`);
+  }
+
+  // ASUS Surfaces
+  if(surf){
+    const mat = surf.matrix || {};
+    const aura = surf.aura || {};
+    panels.push(`<div class="panel">
+      <h4>ASUS Surfaces</h4>
+      <div class="kv">
+        <span>Matrix</span><span>${mat.detected?'Detected':'—'} (${mat.enabled?'ON':'OFF'})</span>
+        <span>Aura Mode</span><span>${esc(aura.mode || '—')}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm" onclick="nodeAction('surfaces.set_matrix',{enabled:${!mat.enabled}})">${mat.enabled?'Matrix Off':'Matrix On'}</button>
+        <button class="btn sm" onclick="nodeAction('surfaces.set_aura',{mode:'static'})">Static</button>
+        <button class="btn sm" onclick="nodeAction('surfaces.set_aura',{mode:'breathe'})">Breathe</button>
+        <button class="btn sm" onclick="nodeAction('surfaces.set_aura',{mode:'rainbow'})">Rainbow</button>
+      </div>
+    </div>`);
+  }
+
+  // AI / ComfyUI & LM-Runner
+  if(ai || lmr){
+    let inner = '';
+    if(ai){
+      inner += `<div class="kv"><span>ComfyUI</span><span>${ai.comfy_running?'Online':'Stopped'} • ${ai.active_downloads||0} DL</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${ai.comfy_running
+          ? `<button class="btn sm danger" onclick="nodeAction('ai.comfy_stop',{})">Stop ComfyUI</button><button class="btn sm" onclick="nodeAction('ai.comfy_free',{})">Free VRAM</button>`
+          : `<button class="btn sm good" onclick="nodeAction('ai.comfy_launch',{})">Launch ComfyUI</button>`}
+      </div>`;
+    }
+    if(lmr){
+      inner += `<div class="kv" style="margin-top:4px"><span>LM-Runner</span><span>${esc(lmr.active_model || lmr.active_runner || 'Idle')}</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm danger" onclick="nodeAction('lmrunner.stop_all_llm',{})">Stop Active LLM</button>
+      </div>`;
+    }
+    panels.push(`<div class="panel"><h4>AI &amp; Inference</h4>${inner}</div>`);
+  }
+
+  // Mac Gaming & Apple Silicon MLX
+  if(macGam || macAi){
+    let inner = '';
+    if(macGam){
+      const rts = (macGam.runtimes||[]).map(r=>r.label).join(', ') || 'None detected';
+      inner += `<div class="kv">
+        <span>Rosetta 2</span><span>${macGam.rosetta2_ready?'Ready':'Missing'}</span>
+        <span>Runtimes</span><span>${esc(rts)}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm primary" onclick="nodeAction('mac_gaming.prepare_session',{unload_ai:true,keep_awake:true})">Prepare Gaming Session</button>
+        <button class="btn sm" onclick="nodeAction('mac_gaming.scan_runtimes',{})">Scan Runtimes</button>
+      </div>`;
+    }
+    if(macAi){
+      inner += `<div class="kv" style="margin-top:4px"><span>MLX Server</span><span>${macAi.server_running?'Online':'Idle'}${macAi.active_model?' ('+esc(macAi.active_model)+')':''}</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm warn" onclick="nodeAction('macos_ai.unload',{})">Unload MLX Weights</button>
+      </div>`;
+    }
+    panels.push(`<div class="panel"><h4>Apple Silicon Gaming &amp; AI</h4>${inner}</div>`);
+  }
+
+  // Split Firmware & Driver Advisors
+  if(activeAdvs.length){
+    let pend = 0;
+    const rows = [];
+    activeAdvs.forEach((aid, i) => {
+      const r = advRes[i];
+      if(!r) return;
+      pend += (r.pending_count || 0);
+      for(const it of (r.items||[])){
+        if(it.status==='update_available'){
+          const dl = it.download_url ? ` <a href="${esc(it.download_url)}" target="_blank" rel="noopener">↗</a>` : '';
+          rows.push(`<div style="font-size:11.5px;display:flex;justify-content:space-between;gap:8px"><span><b>[${esc(aid)}]</b> ${esc(it.title)}${dl}</span><span style="color:var(--amber);white-space:nowrap">${esc(it.installed_version||'—')} → ${esc(it.available_version||'—')}</span></div>`);
+        }
+      }
+    });
+    panels.push(`<div class="panel">
+      <h4>Update Advisors <span class="badge ${pend?'warn':'ok'}">${pend} Pending</span></h4>
+      <div class="tile-sub">Active: ${esc(activeAdvs.join(', '))}</div>
+      ${rows.length ? rows.slice(0,6).join('') : '<div class="tile-sub">Up to date.</div>'}
+      <div style="display:flex;gap:6px"><button class="btn sm primary" onclick="checkNodeAdvisors()">Check Now</button></div>
+    </div>`);
+  }
+
+  // Peripherals & Ops
+  if(periph || ops){
+    const ka = Boolean(ops?.keep_awake);
+    let inner = '';
+    if(periph){
+      inner += `<div class="kv"><span>Controllers</span><span>${periph.total||0} (BT ${periph.bt||0} / USB ${periph.usb||0})</span><span>Audio Devices</span><span>${periph.audio_devices_count??'—'}</span></div>`;
+    }
+    if(ops){
+      inner += `<div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm ${ka?'warn':''}" onclick="nodeAction('ops.keep_awake',{enabled:${!ka}})">${ka?'Release Keep-Awake':'Keep Awake'}</button>
+        <button class="btn sm" onclick="loadNodeLogs()">Show Logs</button>
+      </div><pre class="logs hidden" id="nm-logs"></pre>`;
+    }
+    panels.push(`<div class="panel"><h4>Peripherals &amp; System Ops</h4>${inner}</div>`);
+  }
+
+  // LoRa / Energy
+  if(lora || en){
+    let inner = '';
+    if(lora){
+      inner += `<div class="kv"><span>LoRa Radio</span><span>${lora.connected?'Connected':'Offline'} • ${lora.neighbor_count??0}n</span><span>TX Mode</span><span>${lora.tx_enabled?'TX Armed':'RX-Only (Safe)'}</span></div>`;
+    }
+    if(en){
+      const s = en.snapshot || {};
+      inner += `<div class="kv"><span>Power Station</span><span>${s.soc_pct!=null?Number(s.soc_pct).toFixed(1)+'%':'—'} (${esc(en.tier_label||en.tier||'—')})</span></div>`;
+    }
+    panels.push(`<div class="panel"><h4>Off-Grid Radio &amp; Energy</h4>${inner}</div>`);
+  }
+
+  $('nm-panels').innerHTML = panels.join('') || '<div class="panel"><div class="tile-sub">No module control surfaces reported.</div></div>';
+
+  // Installed modules list with live toggle/restart
+  const list = Array.isArray(allMods) ? allMods : (m.enabled_modules||[]).map(id=>({id,name:id,enabled:true,state:'active'}));
+  $('nm-mod-count').textContent = `${list.filter(x=>x.enabled).length}/${list.length} enabled`;
+  $('nm-mods').innerHTML = list.map(mod => {
+    const stCls = mod.state==='active'?'ok':(mod.state==='degraded'?'err':'');
+    return `<div class="mod-row">
+      <div style="min-width:0"><div style="font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(mod.name || mod.id)}</div><div class="tile-sub">${esc(mod.id)} • <span class="badge ${stCls}" style="padding:1px 6px;font-size:9.5px">${esc(mod.state||'—')}</span></div></div>
+      <div style="display:flex;gap:4px;flex-shrink:0">
+        <button class="btn sm ${mod.enabled?'danger':'good'}" onclick="toggleNodeModule('${esc(mod.id)}',${!mod.enabled})">${mod.enabled?'Off':'On'}</button>
+        ${mod.enabled?`<button class="btn sm" onclick="restartNodeModule('${esc(mod.id)}')">↻</button>`:''}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function nodeAction(method, params){
+  if(!activeNodeTarget) return;
+  try{
+    await rpc(method, params, activeNodeTarget);
+    toast(`${method} sent to ${activeNodeTarget}`);
+    await refreshNodeModal();
+    pollOverview();
+  }catch(e){ toast(e); }
+}
+async function checkNodeAdvisors(){
+  if(!activeNodeHost) return;
+  const advs = ADVISOR_IDS.filter(id => (activeNodeHost.enabled_modules||[]).includes(id));
+  await Promise.allSettled(advs.map(id => rpc(id+'.check',{force:true},activeNodeHost.target)));
+  toast(`Checking ${advs.length} advisor(s) on ${activeNodeHost.hostname}`);
+  refreshNodeModal();
+}
+async function toggleNodeModule(id, enabled){
+  if(!activeNodeTarget) return;
+  try{
+    await rpc('modules.toggle', {id, enabled, action: enabled?'enable':'disable'}, activeNodeTarget);
+    toast(`${id} ${enabled?'enabled':'disabled'}`);
+    await pollOverview();
+    await refreshNodeModal();
+  }catch(e){ toast(e); }
+}
+async function restartNodeModule(id){
+  if(!activeNodeTarget) return;
+  try{
+    await rpc('modules.toggle', {id, action:'restart'}, activeNodeTarget);
+    toast(`${id} restarted`);
+    await refreshNodeModal();
+  }catch(e){ toast(e); }
+}
+async function loadNodeLogs(){
+  const el = $('nm-logs'); if(!el || !activeNodeTarget) return;
+  el.classList.remove('hidden');
+  el.textContent = 'Loading…';
+  try{
+    const r = await rpc('ops.logs', {}, activeNodeTarget);
+    el.textContent = (r.lines||[]).join('\n') || 'No logs.';
+    el.scrollTop = el.scrollHeight;
+  }catch(e){ el.textContent = String(e); }
+}
+
+pollOverview();
+setInterval(()=>{ if(!dragging) pollOverview(); }, 6000);
+</script>
+</body>
+</html>
