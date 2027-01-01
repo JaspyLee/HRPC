@@ -395,6 +395,64 @@ nav button.active{
 .mv-ctrl-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
 .mv-ctrl-row>*{min-width:0;max-width:100%}
 .mv-ctrl-grow{flex:1 1 180px}
+.pill.click-pill{
+  cursor:pointer;font-family:inherit;font-weight:650;transition:.14s;min-height:30px;
+}
+.pill.click-pill:hover{background:rgba(255,255,255,.18);border-color:rgba(125,211,252,.55)}
+.pill.click-pill.active-dl{
+  border-color:rgba(56,189,248,.65);color:#e0f2fe;background:rgba(56,189,248,.18);
+  animation:dl-pulse 1.8s ease-in-out infinite;
+}
+@keyframes dl-pulse{0%,100%{box-shadow:0 0 0 0 rgba(56,189,248,.35)}50%{box-shadow:0 0 0 4px rgba(56,189,248,0)}}
+.tag.err{border-color:rgba(251,113,133,.5);color:#fecdd3;background:rgba(251,113,133,.15)}
+.origin-badge.paid{
+  left:auto;right:7px;background:rgba(245,158,11,.92);color:#1f1300;
+  border:1px solid rgba(254,240,138,.65);box-shadow:0 4px 12px rgba(0,0,0,.4);
+}
+.origin-badge.unavail{
+  left:auto;right:7px;background:rgba(159,18,57,.88);color:#ffe4e6;
+  border:1px solid rgba(251,113,133,.55);
+}
+.mv-access-banner{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;
+  padding:9px 11px;border-radius:11px;font-size:12.5px;line-height:1.4;
+}
+.mv-access-banner.paid{
+  background:rgba(245,158,11,.13);border:1px solid rgba(251,191,36,.52);color:#fef3c7;
+}
+.mv-access-banner.unavail{
+  background:rgba(251,113,133,.12);border:1px solid rgba(251,113,133,.48);color:#ffe4e6;
+}
+.dl-pbar{
+  width:100%;height:7px;border-radius:999px;background:rgba(255,255,255,.11);overflow:hidden;position:relative;
+}
+.dl-pbar.thin{height:5px}
+.dl-pbar-fill{
+  height:100%;border-radius:999px;transition:width .25s ease;
+  background:linear-gradient(90deg,#38bdf8,#34d399);
+}
+.dl-pbar-fill.indet{
+  width:38%!important;animation:dl-indet 1.25s ease-in-out infinite;
+}
+.dl-pbar-fill.ok{background:linear-gradient(90deg,#10b981,#34d399)}
+.dl-pbar-fill.err{background:linear-gradient(90deg,#f43f5e,#fb7185)}
+.dl-pbar-fill.cancelled{background:rgba(148,163,184,.55)}
+@keyframes dl-indet{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
+.dl-strip-row{display:flex;flex-direction:column;gap:4px}
+.dl-q-list{display:flex;flex-direction:column;gap:10px;max-height:66vh;overflow-y:auto;padding-right:2px}
+.dl-item{
+  padding:11px 13px;border-radius:13px;background:rgba(255,255,255,.055);
+  border:1px solid rgba(255,255,255,.14);display:flex;flex-direction:column;gap:7px;
+}
+.dl-item.err{border-color:rgba(251,113,133,.38);background:rgba(251,113,133,.06)}
+.dl-item.ok{border-color:rgba(52,211,153,.32)}
+.dl-item-hdr{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px}
+.dl-item-title{font-weight:700;font-size:13.5px;word-break:break-word}
+.dl-item-stats{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
+.dl-err-box{
+  padding:7px 9px;border-radius:9px;background:rgba(251,113,133,.12);
+  border:1px solid rgba(251,113,133,.32);color:#fecdd3;font-size:12px;word-break:break-word;
+}
 </style>
 </head>
 <body>
@@ -420,7 +478,7 @@ nav button.active{
       <button class="btn good" id="btn-launch-comfy">Launch ComfyUI</button>
       <button class="btn danger" id="btn-stop-comfy" style="display:none">Stop ComfyUI</button>
       <button class="btn" id="btn-free-vram">Free VRAM</button>
-      <span class="pill" id="pill-dls">Downloads: 0</span>
+      <button class="pill click-pill" id="pill-dls" type="button" title="Open Download Queue">⬇ Downloads: 0</button>
       <label class="row sub card-size-wrap" style="gap:6px">Card Size
         <input type="range" id="card-size" min="175" max="340" step="5" value="225" />
       </label>
@@ -778,6 +836,26 @@ nav button.active{
   </div>
 </div>
 
+<!-- DOWNLOAD QUEUE MODAL -->
+<div class="modal-bg" id="dl-modal" role="dialog" aria-modal="true" aria-label="Download Queue">
+  <div class="glass modal single" id="dl-modal-card" style="width:min(820px,100%)">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <div class="row">
+        <div style="font-weight:700;font-size:16px">Download Queue</div>
+        <span class="pill" id="dlq-summary">0 jobs</span>
+      </div>
+      <div class="row">
+        <button class="btn danger" id="btn-dl-cancel-all" type="button" disabled>Cancel All</button>
+        <button class="btn" id="btn-dl-clear" type="button" disabled>Clear Finished</button>
+        <button class="btn" id="btn-close-dl" type="button">Close</button>
+      </div>
+    </div>
+    <div class="dl-q-list" id="dl-queue-list">
+      <div class="sub">No downloads in queue.</div>
+    </div>
+  </div>
+</div>
+
 <datalist id="folder-list"></datalist>
 <datalist id="img-folder-list"></datalist>
 <div id="toast"></div>
@@ -861,6 +939,8 @@ let civPage = 1;
 let civCursors = [''];
 let civHasNext = false;
 let lastActiveDownloads = 0;
+let lastDownloadsList = [];
+let dlPollTimer = null;
 let imgOffset = 0;
 let imgTotal = 0;
 let imgItems = [];
@@ -954,33 +1034,185 @@ async function loadMeta(){
   }
 }
 
+function formatBytes(n){
+  const b = Number(n || 0);
+  if(b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB';
+  if(b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+  if(b >= 1024) return (b / 1024).toFixed(0) + ' KB';
+  return b + ' B';
+}
+
+function formatEta(remBytes, bps){
+  if(!remBytes || !bps || bps <= 0) return '';
+  const sec = Math.max(1, Math.round(remBytes / bps));
+  if(sec >= 3600) return `~${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m left`;
+  if(sec >= 60) return `~${Math.floor(sec / 60)}m ${sec % 60}s left`;
+  return `~${sec}s left`;
+}
+
+function shortIsoDate(ts){
+  const s = String(ts || '').trim();
+  return s.length >= 10 ? s.slice(0, 10) : s;
+}
+
+function formatAccessBadge(obj){
+  if(!obj) return null;
+  if(obj.downloadable === false){
+    return { kind: 'unavail', label: '🔒 Unavailable', cls: 'err', title: obj.access_reason || 'Not downloadable from CivitAI' };
+  }
+  if(obj.paid_access){
+    if(obj.paid_permanent){
+      return { kind: 'paid', label: '💰 Paid / Buzz', cls: 'warn', title: obj.access_reason || 'Requires Buzz purchase on CivitAI' };
+    }
+    const dt = obj.paid_ends_at ? ` until ${shortIsoDate(obj.paid_ends_at)}` : '';
+    return { kind: 'paid', label: '⏳ Early Access', cls: 'warn', title: obj.access_reason || `Early Access — Buzz required${dt}` };
+  }
+  return null;
+}
+
+function openDownloadQueue(){
+  renderDownloadQueue(lastDownloadsList);
+  $('dl-modal').classList.add('open');
+  pollDownloads();
+}
+
+function closeDownloadQueue(){
+  $('dl-modal').classList.remove('open');
+  scheduleDownloadPoll(lastActiveDownloads > 0);
+}
+
+function scheduleDownloadPoll(fast){
+  if(dlPollTimer) clearTimeout(dlPollTimer);
+  dlPollTimer = setTimeout(pollDownloads, fast ? 1000 : 3000);
+}
+
+function renderDownloadQueue(dls){
+  const listEl = $('dl-queue-list');
+  const sumEl = $('dlq-summary');
+  const cancelAllBtn = $('btn-dl-cancel-all');
+  const clearBtn = $('btn-dl-clear');
+  if(!listEl) return;
+
+  const active = dls.filter(j => j.status === 'downloading' || j.status === 'starting');
+  const finished = dls.filter(j => j.status !== 'downloading' && j.status !== 'starting');
+  if(sumEl){
+    const parts = [];
+    if(active.length) parts.push(`${active.length} active`);
+    if(finished.length) parts.push(`${finished.length} done/stopped`);
+    sumEl.textContent = parts.length ? parts.join(' • ') : '0 jobs';
+  }
+  if(cancelAllBtn) cancelAllBtn.disabled = active.length === 0;
+  if(clearBtn) clearBtn.disabled = finished.length === 0;
+
+  if(!dls.length){
+    listEl.innerHTML = '<div class="sub">No downloads in queue.</div>';
+    return;
+  }
+
+  listEl.innerHTML = dls.map(j => {
+    const isActive = j.status === 'downloading' || j.status === 'starting';
+    const isErr = j.status === 'error';
+    const isOk = j.status === 'complete';
+    const isCanc = j.status === 'cancelled';
+    const hasTotal = Number(j.total_bytes || 0) > 0;
+    const pct = isOk ? 100 : (hasTotal ? Math.min(100, Math.round((j.bytes_downloaded / j.total_bytes) * 100)) : 0);
+    const barCls = isOk ? 'ok' : isErr ? 'err' : isCanc ? 'cancelled' : (!hasTotal ? 'indet' : '');
+    const statusMap = { starting: 'Starting', downloading: 'Downloading', complete: 'Complete', error: 'Failed', cancelled: 'Cancelled' };
+    const pillCls = isOk ? 'ok' : isErr ? 'warn' : (isActive ? 'ok' : '');
+    const bps = Number(j.bytes_per_sec || 0);
+    const speedTxt = isActive && bps > 0 ? `${(bps / 1048576).toFixed(1)} MB/s` : '';
+    const etaTxt = isActive && hasTotal && bps > 0 ? formatEta(Math.max(0, j.total_bytes - j.bytes_downloaded), bps) : '';
+    const sizeTxt = hasTotal
+      ? `${formatBytes(j.bytes_downloaded)} / ${formatBytes(j.total_bytes)}`
+      : (j.bytes_downloaded ? `${formatBytes(j.bytes_downloaded)} / ?` : (isActive ? 'Connecting…' : '—'));
+    const title = j.model_name || j.filename;
+    const subParts = [];
+    if(j.model_name && j.model_name !== j.filename) subParts.push(j.filename);
+    if(j.dest_folder) subParts.push(j.dest_folder);
+    const civUrl = j.model_id ? `https://civitai.com/models/${j.model_id}${j.version_id ? '?modelVersionId=' + j.version_id : ''}` : '';
+
+    return `<div class="dl-item ${isErr ? 'err' : isOk ? 'ok' : ''}">
+      <div class="dl-item-hdr">
+        <div style="min-width:0;flex:1">
+          <div class="dl-item-title">${esc(title)}</div>
+          <div class="sub">${esc(subParts.join(' • ') || '—')}</div>
+        </div>
+        <div class="row">
+          <span class="pill ${pillCls}" style="${isErr ? 'border-color:rgba(251,113,133,.6);color:#fecdd3;background:rgba(251,113,133,.16)' : ''}">${esc(statusMap[j.status] || j.status)}</span>
+          ${isActive ? `<button class="btn danger" style="padding:4px 10px;min-height:30px;font-size:12px" onclick="cancelDownload('${esc(j.id)}')">Cancel</button>` : ''}
+        </div>
+      </div>
+      <div class="dl-pbar"><div class="dl-pbar-fill ${barCls}" style="width:${hasTotal || isOk ? pct : 38}%"></div></div>
+      <div class="dl-item-stats">
+        <span>${hasTotal || isOk ? pct + '% • ' : ''}${esc(sizeTxt)}</span>
+        <span>${esc([speedTxt, etaTxt].filter(Boolean).join(' • '))}</span>
+      </div>
+      ${j.error ? `<div class="dl-err-box">${esc(j.error)}${isErr && civUrl ? ` <a class="btn" style="padding:2px 8px;min-height:24px;font-size:11px;margin-left:6px" href="${civUrl}" target="_blank" rel="noopener">Open on CivitAI ↗</a>` : ''}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+async function cancelAllDownloads(){
+  try{
+    const r = await rpc('ai.downloads_cancel_all');
+    toast(`Cancelled ${r.cancelled || 0} download(s)`);
+    pollDownloads();
+  }catch(e){ toast('Cancel all error: ' + e.message); }
+}
+
+async function clearFinishedDownloads(){
+  try{
+    const r = await rpc('ai.downloads_clear');
+    toast(`Cleared ${r.cleared || 0} finished job(s)`);
+    pollDownloads();
+  }catch(e){ toast('Clear error: ' + e.message); }
+}
+
 async function pollDownloads(){
   try{
     const r = await rpc('ai.downloads');
     const dls = r.downloads || [];
+    lastDownloadsList = dls;
     const active = dls.filter(j => j.status === 'downloading' || j.status === 'starting');
-    const failed = dls.filter(j => j.status === 'error').slice(0, 3);
-    for(const j of failed){
+    const failed = dls.filter(j => j.status === 'error');
+    for(const j of failed.slice(0, 5)){
       if(!toastedErrDownloads.has(j.id)){
         toastedErrDownloads.add(j.id);
         toast(`Download failed (${j.filename}): ${j.error || 'error'}`);
       }
     }
     const pill = $('pill-dls');
-    pill.textContent = `Downloads: ${active.length}`;
-    pill.className = 'pill ' + (active.length ? 'warn' : (failed.length ? 'warn' : ''));
+    pill.textContent = `⬇ Downloads: ${active.length}${failed.length ? ' • ' + failed.length + '!' : ''}`;
+    pill.className = 'pill click-pill' + (active.length ? ' active-dl' : (failed.length ? ' warn' : ''));
+
+    renderDownloadQueue(dls);
 
     const strip = $('dl-strip');
     if(active.length || failed.length){
       strip.style.display = 'flex';
-      const activeHtml = active.map(j => {
+      const headRow = `<div class="row" style="justify-content:space-between">
+        <span class="sub" style="font-weight:650">${active.length ? `${active.length} active download(s)` : `${failed.length} failed download(s)`}</span>
+        <div class="row">
+          ${active.length > 1 ? `<button class="btn danger" style="padding:3px 9px;min-height:26px;font-size:11px" onclick="cancelAllDownloads()">Cancel All</button>` : ''}
+          <button class="btn" style="padding:3px 9px;min-height:26px;font-size:11px" onclick="openDownloadQueue()">Queue ↗</button>
+        </div>
+      </div>`;
+      const activeHtml = active.slice(0, 3).map(j => {
+        const hasTotal = Number(j.total_bytes || 0) > 0;
+        const pct = hasTotal ? Math.min(100, Math.round((j.bytes_downloaded / j.total_bytes) * 100)) : 0;
         const mb = (j.bytes_downloaded / 1048576).toFixed(1);
-        const tot = j.total_bytes ? (j.total_bytes / 1048576).toFixed(1) + ' MB' : '?';
-        const pct = j.total_bytes ? Math.round((j.bytes_downloaded / j.total_bytes) * 100) : 0;
-        return `<div class="row" style="justify-content:space-between"><span class="sub">${esc(j.filename)} • ${esc(j.dest_folder)} • ${mb}/${tot} (${pct}%)</span><button class="btn danger" style="padding:3px 9px;font-size:11px" onclick="cancelDownload('${esc(j.id)}')">Cancel</button></div>`;
+        const tot = hasTotal ? (j.total_bytes / 1048576).toFixed(1) + ' MB' : '?';
+        const spd = j.bytes_per_sec > 0 ? ` • ${(j.bytes_per_sec / 1048576).toFixed(1)} MB/s` : '';
+        return `<div class="dl-strip-row">
+          <div class="row" style="justify-content:space-between">
+            <span class="sub" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.filename)} • ${mb}/${tot}${hasTotal ? ' (' + pct + '%)' : ''}${esc(spd)}</span>
+            <button class="btn danger" style="padding:2px 9px;min-height:26px;font-size:11px" onclick="cancelDownload('${esc(j.id)}')">Cancel</button>
+          </div>
+          <div class="dl-pbar thin"><div class="dl-pbar-fill ${hasTotal ? '' : 'indet'}" style="width:${hasTotal ? pct : 38}%"></div></div>
+        </div>`;
       });
-      const failedHtml = failed.map(j => `<div class="row" style="justify-content:space-between"><span class="sub" style="color:#fecdd3">${esc(j.filename)} failed: ${esc(j.error || 'Unknown error')}</span></div>`);
-      strip.innerHTML = [...activeHtml, ...failedHtml].join('');
+      const failedHtml = failed.slice(0, 2).map(j => `<div class="row" style="justify-content:space-between"><span class="sub" style="color:#fecdd3">${esc(j.filename)} failed: ${esc(j.error || 'Unknown error')}</span></div>`);
+      strip.innerHTML = [headRow, ...activeHtml, ...failedHtml].join('');
     }else{
       strip.style.display = 'none';
     }
@@ -989,7 +1221,10 @@ async function pollDownloads(){
       if($('view-local').classList.contains('active')) loadModels();
     }
     lastActiveDownloads = active.length;
-  }catch{}
+    scheduleDownloadPoll(active.length > 0 || $('dl-modal').classList.contains('open'));
+  }catch{
+    scheduleDownloadPoll(false);
+  }
 }
 
 function updateBadgeHtml(u){
@@ -1377,8 +1612,12 @@ function renderMvVersionControls(card){
   if(versions.length){
     const matchIdx = mvState.versionId ? versions.findIndex(v => Number(v.id) === Number(mvState.versionId)) : -1;
     const initIdx = matchIdx >= 0 ? matchIdx : 0;
-    const verOpts = versions.map((v, i) => `<option value="${i}">${esc(v.name)} (${esc(v.base_model || '—')})${v.installed ? ' ✓' : ''}</option>`).join('');
-    box.innerHTML = `<div class="mv-ctrl-row">
+    const verOpts = versions.map((v, i) => {
+      const ab = formatAccessBadge(v);
+      const sfx = ab ? ` · ${ab.label}` : '';
+      return `<option value="${i}">${esc(v.name)} (${esc(v.base_model || '—')})${v.installed ? ' ✓' : ''}${esc(sfx)}</option>`;
+    }).join('');
+    box.innerHTML = `<div id="mv-access-notice"></div><div class="mv-ctrl-row">
       <select id="mv-ver-sel" class="mv-ctrl-grow">${verOpts}</select>
       <input id="mv-dl-dest" list="folder-list" value="${esc(defaultDestForType(mtype, versions[initIdx]?.base_model))}" placeholder="Destination folder" class="mv-ctrl-grow" />
       <button class="btn primary" id="mv-dl-btn" type="button">Download</button>
@@ -1390,13 +1629,53 @@ function renderMvVersionControls(card){
       const v = versions[idx] || versions[0];
       if(v?.id) mvState.versionId = v.id;
       const f = v?.files?.[0];
+      const civVerUrl = mvState.modelId ? `https://civitai.com/models/${mvState.modelId}${v?.id ? '?modelVersionId=' + v.id : ''}` : '';
       if($('mv-dl-dest')) $('mv-dl-dest').value = defaultDestForType(mtype, v?.base_model);
-      if($('mv-dl-btn')){
-        $('mv-dl-btn').disabled = !f;
-        $('mv-dl-btn').textContent = f ? `Download (${(f.size_kb / 1024).toFixed(0)} MB)` : 'No File';
+
+      const notice = $('mv-access-notice');
+      if(notice){
+        if(v?.downloadable === false){
+          notice.innerHTML = `<div class="mv-access-banner unavail">
+            <span><b>🔒 Not Downloadable</b> — ${esc(v.access_reason || 'This version cannot be downloaded via the CivitAI API.')}</span>
+            ${civVerUrl ? `<a class="btn" style="min-height:30px;padding:4px 10px;font-size:12px" target="_blank" rel="noopener" href="${civVerUrl}">View on CivitAI ↗</a>` : ''}
+          </div>`;
+        }else if(v?.paid_access){
+          const headline = v.paid_permanent ? '💰 Paid Model (Buzz Required)' : '⏳ Early Access (Buzz Required)';
+          const subNote = 'Already unlocked it on your CivitAI account? You can still try downloading with your API key.';
+          notice.innerHTML = `<div class="mv-access-banner paid">
+            <div style="flex:1;min-width:200px">
+              <b>${esc(headline)}</b> — ${esc(v.access_reason || 'Requires purchase on CivitAI.')}<br/>
+              <span style="opacity:.86;font-size:11.5px">${esc(subNote)}</span>
+            </div>
+            ${civVerUrl ? `<a class="btn warn" style="min-height:30px;padding:4px 10px;font-size:12px" target="_blank" rel="noopener" href="${civVerUrl}">Open on CivitAI to Purchase ↗</a>` : ''}
+          </div>`;
+        }else{
+          notice.innerHTML = '';
+        }
       }
-      if($('mv-civ-link') && mvState.modelId){
-        $('mv-civ-link').href = `https://civitai.com/models/${mvState.modelId}${v?.id ? '?modelVersionId=' + v.id : ''}`;
+
+      const btn = $('mv-dl-btn');
+      if(btn){
+        if(v?.downloadable === false){
+          btn.disabled = true;
+          btn.className = 'btn';
+          btn.textContent = 'Unavailable';
+        }else if(!f){
+          btn.disabled = true;
+          btn.className = 'btn';
+          btn.textContent = 'No File';
+        }else if(v?.paid_access){
+          btn.disabled = false;
+          btn.className = 'btn warn';
+          btn.textContent = `💰 Try Download (${(f.size_kb / 1024).toFixed(0)} MB)`;
+        }else{
+          btn.disabled = false;
+          btn.className = 'btn primary';
+          btn.textContent = `Download (${(f.size_kb / 1024).toFixed(0)} MB)`;
+        }
+      }
+      if($('mv-civ-link') && civVerUrl){
+        $('mv-civ-link').href = civVerUrl;
       }
       if(v?.trained_words?.length && $('mv-trained-words')){
         $('mv-trained-words').innerHTML = v.trained_words.slice(0, 14).map(w => `<span class="tag violet">${esc(w)}</span>`).join('');
@@ -1470,9 +1749,11 @@ function renderMvHeader(card){
     $('mv-civ-link').href = `https://civitai.com/models/${resolvedId}${activeVerId ? '?modelVersionId=' + activeVerId : ''}`;
   }
   if($('mv-tags-row')){
+    const ab = formatAccessBadge(activeVer);
     $('mv-tags-row').innerHTML = `
       ${mtype ? `<span class="tag">${esc(mtype)}</span>` : ''}
       ${base ? `<span class="tag cyan">${esc(base)}</span>` : ''}
+      ${ab ? `<span class="tag ${ab.cls}" title="${esc(ab.title)}">${esc(ab.label)}</span>` : ''}
       ${localItem ? `<span class="tag">${(localItem.size_bytes / 1048576).toFixed(1)} MB</span>` : ''}
       ${card?.downloads ? `<span class="tag">${Number(card.downloads).toLocaleString()} DL</span>` : ''}
       ${card?.thumbs_up ? `<span class="tag">👍 ${Number(card.thumbs_up).toLocaleString()}</span>` : ''}
@@ -2590,6 +2871,8 @@ document.addEventListener('keydown', e => {
     else if(e.key === 'ArrowLeft') stepIvSlide(-1);
     else if(e.key === 'ArrowRight') stepIvSlide(1);
     else if(e.key === 'Delete' && ivState.slides[ivState.index]?.mode === 'gallery') deleteCurrentIvSlide();
+  }else if($('dl-modal').classList.contains('open') && e.key === 'Escape'){
+    closeDownloadQueue();
   }else if($('mdl-modal').classList.contains('open') && e.key === 'Escape'){
     closeModelViewer();
   }
@@ -3012,6 +3295,11 @@ async function searchCivitai(scrollToTop = false){
 
       const wrap = document.createElement('div');
       wrap.className = 'img-wrap';
+      const versions = it.versions || [];
+      const allUnavail = versions.length > 0 && versions.every(v => v.downloadable === false);
+      const cardBadge = it.paid_access
+        ? formatAccessBadge({ paid_access: true, paid_permanent: it.paid_permanent, paid_ends_at: it.paid_ends_at, downloadable: true })
+        : (allUnavail ? formatAccessBadge({ downloadable: false, access_reason: versions[0]?.access_reason }) : null);
       if(it.installed){
         const badge = document.createElement('span');
         badge.className = 'origin-badge';
@@ -3019,6 +3307,13 @@ async function searchCivitai(scrollToTop = false){
         badge.style.color = '#022c22';
         badge.textContent = 'Installed';
         wrap.appendChild(badge);
+      }
+      if(cardBadge){
+        const pbadge = document.createElement('span');
+        pbadge.className = `origin-badge ${cardBadge.kind}`;
+        pbadge.title = cardBadge.title;
+        pbadge.textContent = cardBadge.label;
+        wrap.appendChild(pbadge);
       }
       if(it.thumb_url){
         const img = document.createElement('img');
@@ -3041,7 +3336,6 @@ async function searchCivitai(scrollToTop = false){
       title.title = it.name;
       title.textContent = it.name;
 
-      const versions = it.versions || [];
       const sub = document.createElement('div');
       sub.className = 'sub';
       const subText = [versions[0]?.base_model, it.creator ? 'by ' + it.creator : ''].filter(Boolean).join(' • ') || 'CivitAI';
@@ -3053,7 +3347,10 @@ async function searchCivitai(scrollToTop = false){
       const scoreBadge = it.thumbs_up
         ? `<span class="tag">👍 ${Number(it.thumbs_up).toLocaleString()}</span>`
         : (it.rating > 0 ? `<span class="tag">★ ${it.rating.toFixed(1)}</span>` : '');
-      tags.innerHTML = `<span class="tag">${esc(it.model_type)}</span>${scoreBadge}<span class="tag">${(it.downloads || 0).toLocaleString()} DL</span>${it.installed ? '<span class="tag ok">Installed</span>' : ''}`;
+      const accessTag = it.paid_access
+        ? `<span class="tag warn" title="${esc(cardBadge?.title || 'Requires purchase on CivitAI')}">${it.has_free_version ? '💰 Paid · Free ver.' : (it.paid_permanent ? '💰 Requires Purchase' : '⏳ Early Access')}</span>`
+        : (allUnavail ? `<span class="tag err" title="${esc(versions[0]?.access_reason || 'Unavailable')}">🔒 Unavailable</span>` : '');
+      tags.innerHTML = `<span class="tag">${esc(it.model_type)}</span>${accessTag}${scoreBadge}<span class="tag">${(it.downloads || 0).toLocaleString()} DL</span>${it.installed ? '<span class="tag ok">Installed</span>' : ''}`;
 
       body.append(title, sub, tags);
       card.append(wrap, body);
@@ -3212,6 +3509,11 @@ $('settings-modal').onclick = e => { if(e.target === $('settings-modal')) $('set
 $('btn-open-settings').onclick = () => $('settings-modal').classList.add('open');
 $('btn-close-settings').onclick = () => $('settings-modal').classList.remove('open');
 $('btn-civ-key-banner').onclick = () => $('settings-modal').classList.add('open');
+$('pill-dls').onclick = openDownloadQueue;
+$('btn-close-dl').onclick = closeDownloadQueue;
+$('dl-modal').onclick = e => { if(e.target === $('dl-modal')) closeDownloadQueue(); };
+$('btn-dl-cancel-all').onclick = cancelAllDownloads;
+$('btn-dl-clear').onclick = clearFinishedDownloads;
 
 $('btn-free-vram').onclick = async () => {
   try{ const r = await rpc('ai.comfy_free'); toast(r.message || 'VRAM freed'); }catch(e){ toast(e.message); }
@@ -3458,7 +3760,6 @@ $('btn-civ-key-clear').onclick = async () => {
   loadMeta();
   loadCivitaiEnums();
   pollDownloads();
-  setInterval(pollDownloads, 2500);
   const initial = ['images','local','civitai','sorter','comfy','workflows','trainer'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'images';
   switchView(initial);
 })();

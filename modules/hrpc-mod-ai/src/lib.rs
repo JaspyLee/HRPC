@@ -705,7 +705,14 @@ impl HrpcModule for AiModule {
                 Ok(json!({ "job": job }))
             }
             "ai.downloads" => {
-                let list: Vec<_> = self.downloads.lock().values().cloned().collect();
+                let mut list: Vec<_> = self.downloads.lock().values().cloned().collect();
+                list.sort_by(|a, b| {
+                    let a_active = a.status == "starting" || a.status == "downloading";
+                    let b_active = b.status == "starting" || b.status == "downloading";
+                    b_active
+                        .cmp(&a_active)
+                        .then_with(|| b.started_at.cmp(&a.started_at))
+                });
                 Ok(json!({ "downloads": list }))
             }
             "ai.downloads_cancel" => {
@@ -715,6 +722,14 @@ impl HrpcModule for AiModule {
                     .ok_or_else(|| "missing download 'id'".to_string())?;
                 let cancelled = civitai::cancel_download(&self.downloads, &self.cancel_flags, id)?;
                 Ok(json!({ "ok": true, "cancelled": cancelled }))
+            }
+            "ai.downloads_cancel_all" => {
+                let cancelled = civitai::cancel_all_downloads(&self.downloads, &self.cancel_flags);
+                Ok(json!({ "ok": true, "cancelled": cancelled }))
+            }
+            "ai.downloads_clear" => {
+                let cleared = civitai::clear_finished_downloads(&self.downloads);
+                Ok(json!({ "ok": true, "cleared": cleared }))
             }
             "ai.civitai_by_id" => {
                 let id = params

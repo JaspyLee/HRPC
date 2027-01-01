@@ -1040,7 +1040,19 @@ mod tests {
                 preview_urls: vec![],
                 preview_images: vec![],
                 installed: ver_id == 10,
+                availability: "Public".into(),
+                paid_access: false,
+                paid_permanent: false,
+                paid_ends_at: None,
+                buzz_price: None,
+                access_reason: None,
+                downloadable: true,
             }],
+            paid_access: false,
+            paid_permanent: false,
+            paid_ends_at: None,
+            has_free_version: true,
+            model_mode: None,
         }
     }
 
@@ -1065,6 +1077,13 @@ mod tests {
             preview_urls: vec![],
             preview_images: vec![],
             installed: ver_id == 10,
+            availability: "Public".into(),
+            paid_access: false,
+            paid_permanent: false,
+            paid_ends_at: None,
+            buzz_price: None,
+            access_reason: None,
+            downloadable: true,
         }
     }
 
@@ -1083,6 +1102,11 @@ mod tests {
             installed: true,
             thumb_url: None,
             versions,
+            paid_access: false,
+            paid_permanent: false,
+            paid_ends_at: None,
+            has_free_version: true,
+            model_mode: None,
         }
     }
 

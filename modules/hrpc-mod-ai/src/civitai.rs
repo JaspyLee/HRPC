@@ -35,6 +35,10 @@ pub struct CivitaiPreviewImage {
     pub has_meta: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CivitaiVersion {
     pub id: u64,
@@ -52,6 +56,20 @@ pub struct CivitaiVersion {
     #[serde(default)]
     pub preview_images: Vec<CivitaiPreviewImage>,
     pub installed: bool,
+    #[serde(default)]
+    pub availability: String,
+    #[serde(default)]
+    pub paid_access: bool,
+    #[serde(default)]
+    pub paid_permanent: bool,
+    #[serde(default)]
+    pub paid_ends_at: Option<String>,
+    #[serde(default)]
+    pub buzz_price: Option<u64>,
+    #[serde(default)]
+    pub access_reason: Option<String>,
+    #[serde(default = "default_true")]
+    pub downloadable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +89,16 @@ pub struct CivitaiCard {
     pub installed: bool,
     pub thumb_url: Option<String>,
     pub versions: Vec<CivitaiVersion>,
+    #[serde(default)]
+    pub paid_access: bool,
+    #[serde(default)]
+    pub paid_permanent: bool,
+    #[serde(default)]
+    pub paid_ends_at: Option<String>,
+    #[serde(default)]
+    pub has_free_version: bool,
+    #[serde(default)]
+    pub model_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,13 +106,19 @@ pub struct DownloadJob {
     pub id: String,
     pub filename: String,
     pub dest_folder: String,
+    #[serde(default)]
+    pub model_name: Option<String>,
     pub model_id: Option<u64>,
     pub version_id: Option<u64>,
     pub status: String,
     pub bytes_downloaded: u64,
     pub total_bytes: u64,
+    #[serde(default)]
+    pub bytes_per_sec: u64,
     pub error: Option<String>,
     pub started_at: u64,
+    #[serde(default)]
+    pub finished_at: Option<u64>,
 }
 
 pub type DownloadMap = Arc<Mutex<BTreeMap<String, DownloadJob>>>;
@@ -217,6 +251,182 @@ fn extract_civitai_image_id(im: &Value, url: &str) -> Option<u64> {
     None
 }
 
+fn is_future_rfc3339(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    chrono::DateTime::parse_from_rfc3339(trimmed)
+        .map(|dt| dt.with_timezone(&chrono::Utc) > chrono::Utc::now())
+        .unwrap_or(true)
+}
+
+fn short_date(s: &str) -> &str {
+    let trimmed = s.trim();
+    if trimmed.len() >= 10 && trimmed.is_ascii() {
+        &trimmed[..10]
+    } else {
+        trimmed
+    }
+}
+
+fn parse_version_access(
+    item: &Value,
+    v: &Value,
+    files: &[CivitaiFile],
+) -> (String, bool, bool, Option<String>, Option<u64>, Option<String>, bool) {
+    let availability = v
+        .get("availability")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let mut paid_access = false;
+    let mut paid_permanent = false;
+    let mut paid_ends_at: Option<String> = None;
+    let mut buzz_price: Option<u64> = None;
+    let mut access_reason: Option<String> = None;
+    let mut downloadable = true;
+
+    // Primary CivitAI API v1 signal: modelVersions[].paidAccess
+    if let Some(pa) = v.get("paidAccess") {
+        if let Some(b) = pa.as_bool() {
+            if b {
+                paid_access = true;
+            }
+        } else if let Some(obj) = pa.as_object() {
+            let perm = obj
+                .get("permanent")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            let ends = obj
+                .get("endsAt")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if perm {
+                paid_access = true;
+                paid_permanent = true;
+                paid_ends_at = ends;
+            } else if let Some(ref ts) = ends {
+                if is_future_rfc3339(ts) {
+                    paid_access = true;
+                    paid_ends_at = Some(ts.clone());
+                }
+            }
+        }
+    }
+
+    // Legacy / secondary availability & Early Access signals
+    if availability.eq_ignore_ascii_case("EarlyAccess") {
+        paid_access = true;
+    } else if availability.eq_ignore_ascii_case("Private")
+        || availability.eq_ignore_ascii_case("Unsearchable")
+    {
+        downloadable = false;
+        access_reason = Some(format!("Version is {availability} on CivitAI"));
+    }
+
+    if let Some(ea_ends) = v
+        .get("earlyAccessEndsAt")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if is_future_rfc3339(ea_ends) {
+            paid_access = true;
+            if paid_ends_at.is_none() {
+                paid_ends_at = Some(ea_ends.to_string());
+            }
+        }
+    }
+
+    if let Some(cfg) = v.get("earlyAccessConfig").and_then(|x| x.as_object()) {
+        for k in ["downloadPrice", "price", "buzzPrice"] {
+            if let Some(p) = cfg.get(k).and_then(|x| x.as_u64()).filter(|&n| n > 0) {
+                buzz_price = Some(p);
+                break;
+            }
+        }
+        let charge_dl = cfg
+            .get("chargeForDownload")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        let ea_future = v
+            .get("earlyAccessEndsAt")
+            .and_then(|x| x.as_str())
+            .map(is_future_rfc3339)
+            .unwrap_or(false);
+        if charge_dl && (ea_future || paid_ends_at.is_none()) {
+            paid_access = true;
+        }
+    }
+
+    if let Some(fee) = v.get("licensingFee").and_then(|x| x.as_u64()).filter(|&n| n > 0) {
+        paid_access = true;
+        if buzz_price.is_none() {
+            buzz_price = Some(fee);
+        }
+    }
+
+    if let Some(uc) = v
+        .get("usageControl")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if uc.eq_ignore_ascii_case("Generation") || uc.eq_ignore_ascii_case("Internal") {
+            downloadable = false;
+            access_reason = Some("On-site generation only (not downloadable)".into());
+        }
+    }
+
+    if let Some(mode) = item
+        .get("mode")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if mode.eq_ignore_ascii_case("Archived") || mode.eq_ignore_ascii_case("TakenDown") {
+            downloadable = false;
+            access_reason = Some(format!("Model {mode} on CivitAI"));
+        }
+    }
+
+    if downloadable && !files.iter().any(|f| !f.download_url.trim().is_empty()) {
+        downloadable = false;
+        if access_reason.is_none() {
+            access_reason = Some("No downloadable file listed".into());
+        }
+    }
+
+    if paid_access && downloadable && access_reason.is_none() {
+        let price_sfx = buzz_price
+            .map(|p| format!(" ({p} Buzz)"))
+            .unwrap_or_default();
+        let reason = if paid_permanent {
+            format!("Requires Buzz purchase on CivitAI{price_sfx}")
+        } else if let Some(ref ts) = paid_ends_at {
+            format!("Early Access — Buzz required until {}{price_sfx}", short_date(ts))
+        } else {
+            format!("Early Access / Buzz purchase required{price_sfx}")
+        };
+        access_reason = Some(reason);
+    }
+
+    (
+        availability,
+        paid_access,
+        paid_permanent,
+        paid_ends_at,
+        buzz_price,
+        access_reason,
+        downloadable,
+    )
+}
+
 fn parse_model_card(
     item: &Value,
     installed_models: &HashSet<u64>,
@@ -345,7 +555,7 @@ fn parse_model_card(
             if thumb_url.is_none() {
                 thumb_url = preview_url.clone();
             }
-            let files = v
+            let files: Vec<CivitaiFile> = v
                 .get("files")
                 .and_then(|x| x.as_array())
                 .map(|arr| {
@@ -375,6 +585,16 @@ fn parse_model_card(
                 })
                 .unwrap_or_default();
 
+            let (
+                availability,
+                paid_access,
+                paid_permanent,
+                paid_ends_at,
+                buzz_price,
+                access_reason,
+                downloadable,
+            ) = parse_version_access(item, v, &files);
+
             versions.push(CivitaiVersion {
                 id: vid,
                 name: vname,
@@ -387,9 +607,29 @@ fn parse_model_card(
                 preview_urls,
                 preview_images,
                 installed: installed_versions.contains(&vid),
+                availability,
+                paid_access,
+                paid_permanent,
+                paid_ends_at,
+                buzz_price,
+                access_reason,
+                downloadable,
             });
         }
     }
+
+    let first_ver = versions.first();
+    let paid_access = first_ver.map(|v| v.paid_access).unwrap_or(false)
+        || (!versions.is_empty() && versions.iter().all(|v| v.paid_access));
+    let paid_permanent = first_ver.map(|v| v.paid_permanent).unwrap_or(false);
+    let paid_ends_at = first_ver.and_then(|v| v.paid_ends_at.clone());
+    let has_free_version = versions.iter().any(|v| v.downloadable && !v.paid_access);
+    let model_mode = item
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     Some(CivitaiCard {
         id,
@@ -405,6 +645,11 @@ fn parse_model_card(
         installed: installed_models.contains(&id),
         thumb_url,
         versions,
+        paid_access,
+        paid_permanent,
+        paid_ends_at,
+        has_free_version,
+        model_mode,
     })
 }
 
@@ -1306,6 +1551,99 @@ pub struct DownloadParams {
     pub replace_old_rel: Option<String>,
 }
 
+struct CancelGuard {
+    map: CancelFlagMap,
+    id: String,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        self.map.lock().remove(&self.id);
+    }
+}
+
+pub(crate) fn classify_download_http_error(status: u16, body: &str, has_api_key: bool) -> String {
+    let trimmed = body.trim();
+    let parsed: Option<Value> = serde_json::from_str(trimmed).ok();
+    let err_field = parsed
+        .as_ref()
+        .and_then(|v| v.get("error"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let msg_field = parsed
+        .as_ref()
+        .and_then(|v| v.get("message"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let deadline_field = parsed
+        .as_ref()
+        .and_then(|v| v.get("deadline"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+
+    let detail = if !msg_field.is_empty() {
+        msg_field.to_string()
+    } else if !err_field.is_empty() {
+        err_field.to_string()
+    } else if !trimmed.is_empty() && !trimmed.starts_with('<') {
+        trimmed.chars().take(180).collect::<String>()
+    } else {
+        String::new()
+    };
+
+    let combined = format!("{err_field} {msg_field} {}", trimmed.chars().take(400).collect::<String>())
+        .to_ascii_lowercase();
+    let is_paid_gate = status == 402
+        || combined.contains("early access")
+        || combined.contains("buzz")
+        || combined.contains("purchase")
+        || combined.contains("paid")
+        || combined.contains("payment")
+        || combined.contains("tier")
+        || combined.contains("subscription");
+
+    if is_paid_gate {
+        let dl_suffix = if !deadline_field.is_empty() {
+            format!(" until {}", short_date(deadline_field))
+        } else {
+            String::new()
+        };
+        let extra = if !msg_field.is_empty() && !msg_field.eq_ignore_ascii_case("early access") {
+            format!(" ({msg_field})")
+        } else {
+            String::new()
+        };
+        return format!(
+            "Purchase / Buzz required on CivitAI (Early Access{dl_suffix}) — unlock on CivitAI first, then retry with your API key{extra}"
+        );
+    }
+
+    if status == 401 || status == 403 {
+        if !has_api_key {
+            return format!(
+                "HTTP {status} — CivitAI requires an API key for this download (add it in Settings)"
+            );
+        }
+        let reason = if !detail.is_empty() {
+            detail
+        } else {
+            "access denied".into()
+        };
+        return format!(
+            "HTTP {status} — CivitAI denied download ({reason}; model may require Buzz purchase, Early Access, or creator permission)"
+        );
+    }
+
+    if !detail.is_empty() {
+        format!("HTTP {status} — {detail}")
+    } else {
+        format!("HTTP {status}")
+    }
+}
+
 pub fn cancel_download(downloads: &DownloadMap, cancel_flags: &CancelFlagMap, id: &str) -> Result<bool, String> {
     if let Some(flag) = cancel_flags.lock().get(id) {
         flag.store(true, Ordering::SeqCst);
@@ -1314,10 +1652,48 @@ pub fn cancel_download(downloads: &DownloadMap, cancel_flags: &CancelFlagMap, id
         if job.status == "starting" || job.status == "downloading" {
             job.status = "cancelled".into();
             job.error = Some("cancelled by user".into());
+            job.bytes_per_sec = 0;
+            job.finished_at = Some(epoch_s());
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+pub fn cancel_all_downloads(downloads: &DownloadMap, cancel_flags: &CancelFlagMap) -> usize {
+    for flag in cancel_flags.lock().values() {
+        flag.store(true, Ordering::SeqCst);
+    }
+    let now = epoch_s();
+    let mut cancelled = 0usize;
+    for job in downloads.lock().values_mut() {
+        if job.status == "starting" || job.status == "downloading" {
+            job.status = "cancelled".into();
+            job.error = Some("cancelled by user".into());
+            job.bytes_per_sec = 0;
+            job.finished_at = Some(now);
+            cancelled += 1;
+        }
+    }
+    cancelled
+}
+
+pub fn clear_finished_downloads(downloads: &DownloadMap) -> usize {
+    let mut map = downloads.lock();
+    let before = map.len();
+    map.retain(|_, job| job.status == "starting" || job.status == "downloading");
+    before.saturating_sub(map.len())
+}
+
+fn finish_job_error(downloads: &DownloadMap, id: &str, err_msg: String) {
+    if let Some(j) = downloads.lock().get_mut(id) {
+        if j.status != "cancelled" {
+            j.status = "error".into();
+            j.error = Some(err_msg);
+        }
+        j.bytes_per_sec = 0;
+        j.finished_at = Some(epoch_s());
+    }
 }
 
 pub fn spawn_download(
@@ -1341,13 +1717,16 @@ pub fn spawn_download(
         id: id.clone(),
         filename: params.filename.clone(),
         dest_folder: params.dest_folder.clone(),
+        model_name: params.model_name.clone(),
         model_id: params.model_id,
         version_id: params.version_id,
         status: "starting".into(),
         bytes_downloaded: 0,
         total_bytes: 0,
+        bytes_per_sec: 0,
         error: None,
         started_at: epoch_s(),
+        finished_at: None,
     };
     downloads.lock().insert(id.clone(), job.clone());
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -1355,13 +1734,16 @@ pub fn spawn_download(
 
     let downloads_bg = Arc::clone(&downloads);
     let cancel_bg = Arc::clone(&cancel_flags);
+    let has_api_key = !api_key.trim().is_empty();
     tokio::spawn(async move {
+        let _cancel_guard = CancelGuard {
+            map: cancel_bg,
+            id: id.clone(),
+        };
+
         let dest_dir = Path::new(&models_dir).join(params.dest_folder.trim_matches(&['/', '\\'][..]));
         if let Err(e) = tokio::fs::create_dir_all(&dest_dir).await {
-            if let Some(j) = downloads_bg.lock().get_mut(&id) {
-                j.status = "error".into();
-                j.error = Some(format!("mkdir: {e}"));
-            }
+            finish_job_error(&downloads_bg, &id, format!("mkdir: {e}"));
             return;
         }
         let part_path = dest_dir.join(format!("{}.part", params.filename));
@@ -1370,10 +1752,7 @@ pub fn spawn_download(
         let client = match download_http_client(&api_key) {
             Ok(c) => c,
             Err(e) => {
-                if let Some(j) = downloads_bg.lock().get_mut(&id) {
-                    j.status = "error".into();
-                    j.error = Some(redact_key(e, &api_key));
-                }
+                finish_job_error(&downloads_bg, &id, redact_key(e, &api_key));
                 return;
             }
         };
@@ -1383,30 +1762,55 @@ pub fn spawn_download(
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
                 let status = r.status().as_u16();
-                let err_msg = if status == 401 || status == 403 {
-                    format!(
-                        "HTTP {status} — CivitAI requires an API key for this download (add it in CivitAI Browser)"
-                    )
-                } else {
-                    format!("HTTP {status}")
-                };
-                if let Some(j) = downloads_bg.lock().get_mut(&id) {
-                    j.status = "error".into();
-                    j.error = Some(err_msg);
-                }
+                let body = r.text().await.unwrap_or_default();
+                let snippet: String = body.chars().take(1024).collect();
+                let safe_body = redact_key(snippet, &api_key);
+                let err_msg = classify_download_http_error(status, &safe_body, has_api_key);
+                finish_job_error(&downloads_bg, &id, err_msg);
                 return;
             }
             Err(e) => {
-                if let Some(j) = downloads_bg.lock().get_mut(&id) {
-                    j.status = "error".into();
-                    j.error = Some(redact_key(e.to_string(), &api_key));
-                }
+                finish_job_error(&downloads_bg, &id, redact_key(e.to_string(), &api_key));
                 return;
             }
         };
 
+        // Guard against HTTP 200 HTML/JSON login or purchase gates being saved as corrupt model files.
+        let ct_lower = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ct_lower.starts_with("text/html") || ct_lower.starts_with("application/json") {
+            let mut body_buf = Vec::new();
+            let mut preview_stream = resp.bytes_stream();
+            while body_buf.len() < 4096 {
+                match preview_stream.next().await {
+                    Some(Ok(chunk)) => {
+                        let take = (4096 - body_buf.len()).min(chunk.len());
+                        body_buf.extend_from_slice(&chunk[..take]);
+                    }
+                    _ => break,
+                }
+            }
+            let safe_body = redact_key(String::from_utf8_lossy(&body_buf).into_owned(), &api_key);
+            let err_msg = if ct_lower.starts_with("application/json") {
+                classify_download_http_error(200, &safe_body, has_api_key)
+            } else {
+                "CivitAI returned a login/purchase page instead of a model file — check your API key or purchase status on CivitAI".into()
+            };
+            finish_job_error(&downloads_bg, &id, err_msg);
+            return;
+        }
+
         let total = resp.content_length().unwrap_or(0);
         if let Some(j) = downloads_bg.lock().get_mut(&id) {
+            if cancel_flag.load(Ordering::SeqCst) || j.status == "cancelled" {
+                j.bytes_per_sec = 0;
+                j.finished_at = Some(epoch_s());
+                return;
+            }
             j.status = "downloading".into();
             j.total_bytes = total;
         }
@@ -1414,16 +1818,15 @@ pub fn spawn_download(
         let mut file = match tokio::fs::File::create(&part_path).await {
             Ok(f) => f,
             Err(e) => {
-                if let Some(j) = downloads_bg.lock().get_mut(&id) {
-                    j.status = "error".into();
-                    j.error = Some(format!("create file: {e}"));
-                }
+                finish_job_error(&downloads_bg, &id, format!("create file: {e}"));
                 return;
             }
         };
 
         let mut stream = resp.bytes_stream();
         let mut received = 0u64;
+        let mut last_tick = Instant::now();
+        let mut last_bytes = 0u64;
         while let Some(chunk) = stream.next().await {
             if cancel_flag.load(Ordering::SeqCst) {
                 drop(file);
@@ -1431,41 +1834,62 @@ pub fn spawn_download(
                 if let Some(j) = downloads_bg.lock().get_mut(&id) {
                     j.status = "cancelled".into();
                     j.error = Some("cancelled by user".into());
+                    j.bytes_per_sec = 0;
+                    j.finished_at = Some(epoch_s());
                 }
-                cancel_bg.lock().remove(&id);
                 return;
             }
             match chunk {
                 Ok(bytes) => {
                     if let Err(e) = file.write_all(&bytes).await {
-                        if let Some(j) = downloads_bg.lock().get_mut(&id) {
-                            j.status = "error".into();
-                            j.error = Some(format!("write: {e}"));
-                        }
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        finish_job_error(&downloads_bg, &id, format!("write: {e}"));
                         return;
                     }
                     received += bytes.len() as u64;
+                    let elapsed = last_tick.elapsed();
+                    let update_speed = elapsed >= Duration::from_millis(350)
+                        || (last_bytes == 0 && received > 0 && elapsed >= Duration::from_millis(150));
                     if let Some(j) = downloads_bg.lock().get_mut(&id) {
                         j.bytes_downloaded = received;
+                        if update_speed && elapsed.as_secs_f64() > 0.0 {
+                            let inst_bps = ((received.saturating_sub(last_bytes)) as f64 / elapsed.as_secs_f64()) as u64;
+                            j.bytes_per_sec = if j.bytes_per_sec == 0 {
+                                inst_bps
+                            } else {
+                                (j.bytes_per_sec.saturating_mul(3) + inst_bps.saturating_mul(7)) / 10
+                            };
+                            last_tick = Instant::now();
+                            last_bytes = received;
+                        }
                     }
                 }
                 Err(e) => {
-                    if let Some(j) = downloads_bg.lock().get_mut(&id) {
-                        j.status = "error".into();
-                        j.error = Some(redact_key(e.to_string(), &api_key));
-                    }
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    finish_job_error(&downloads_bg, &id, redact_key(e.to_string(), &api_key));
                     return;
                 }
             }
+        }
+        if cancel_flag.load(Ordering::SeqCst) {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part_path).await;
+            if let Some(j) = downloads_bg.lock().get_mut(&id) {
+                j.status = "cancelled".into();
+                j.error = Some("cancelled by user".into());
+                j.bytes_per_sec = 0;
+                j.finished_at = Some(epoch_s());
+            }
+            return;
         }
         let _ = file.flush().await;
         drop(file);
 
         if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
-            if let Some(j) = downloads_bg.lock().get_mut(&id) {
-                j.status = "error".into();
-                j.error = Some(format!("rename: {e}"));
-            }
+            let _ = tokio::fs::remove_file(&part_path).await;
+            finish_job_error(&downloads_bg, &id, format!("rename: {e}"));
             return;
         }
 
@@ -1522,8 +1946,9 @@ pub fn spawn_download(
             if j.total_bytes == 0 {
                 j.total_bytes = received;
             }
+            j.bytes_per_sec = 0;
+            j.finished_at = Some(epoch_s());
         }
-        cancel_bg.lock().remove(&id);
     });
 
     Ok(job)
@@ -1805,5 +2230,220 @@ mod tests {
         assert_eq!(expand_civitai_search_types("DoRA"), vec!["DoRA"]);
         assert_eq!(expand_civitai_search_types("Checkpoint"), vec!["Checkpoint"]);
         assert!(expand_civitai_search_types("All").is_empty());
+    }
+
+    #[test]
+    fn parse_model_card_detects_paid_early_access_and_unavailable_versions() {
+        let perm_raw = json!({
+            "id": 3101680,
+            "name": "Permanent Paid",
+            "type": "LORA",
+            "modelVersions": [{
+                "id": 3543626,
+                "name": "v1",
+                "baseModel": "Krea 2",
+                "availability": "Public",
+                "paidAccess": { "permanent": true, "endsAt": null },
+                "files": [{ "id": 1, "name": "a.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/3543626" }]
+            }]
+        });
+        let perm = parse_model_card(&perm_raw, &HashSet::new(), &HashSet::new()).unwrap();
+        assert!(perm.paid_access);
+        assert!(perm.paid_permanent);
+        assert!(!perm.has_free_version);
+        assert!(perm.versions[0].paid_access);
+        assert!(perm.versions[0].paid_permanent);
+        assert!(perm.versions[0].downloadable);
+        assert!(perm.versions[0].access_reason.as_deref().unwrap_or("").contains("Buzz purchase"));
+
+        let timed_raw = json!({
+            "id": 2249315,
+            "name": "Timed EA with Free Old Ver",
+            "type": "LORA",
+            "modelVersions": [
+                {
+                    "id": 3541385,
+                    "name": "v2",
+                    "baseModel": "Krea 2",
+                    "availability": "Public",
+                    "paidAccess": { "permanent": false, "endsAt": "2099-01-16T17:00:00.000Z" },
+                    "earlyAccessConfig": { "downloadPrice": 250, "chargeForDownload": true },
+                    "files": [{ "id": 1, "name": "v2.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/3541385" }]
+                },
+                {
+                    "id": 11111,
+                    "name": "v1",
+                    "baseModel": "Krea 2",
+                    "availability": "Public",
+                    "paidAccess": null,
+                    "files": [{ "id": 2, "name": "v1.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/11111" }]
+                }
+            ]
+        });
+        let timed = parse_model_card(&timed_raw, &HashSet::new(), &HashSet::new()).unwrap();
+        assert!(timed.paid_access);
+        assert!(!timed.paid_permanent);
+        assert!(timed.has_free_version);
+        assert_eq!(timed.versions[0].buzz_price, Some(250));
+        assert!(timed.versions[0].access_reason.as_deref().unwrap_or("").contains("2099-01-16"));
+        assert!(!timed.versions[1].paid_access);
+
+        let expired_raw = json!({
+            "id": 77,
+            "name": "Expired EA",
+            "type": "LORA",
+            "modelVersions": [{
+                "id": 88,
+                "name": "v1",
+                "baseModel": "Illustrious",
+                "availability": "Public",
+                "paidAccess": { "permanent": false, "endsAt": "2020-01-01T00:00:00.000Z" },
+                "files": [{ "id": 3, "name": "x.safetensors", "sizeKB": 100.0, "downloadUrl": "https://civitai.com/api/download/models/88" }]
+            }]
+        });
+        let exp = parse_model_card(&expired_raw, &HashSet::new(), &HashSet::new()).unwrap();
+        assert!(!exp.paid_access);
+        assert!(exp.has_free_version);
+
+        let unavail_raw = json!({
+            "id": 99,
+            "name": "Archived Model",
+            "mode": "Archived",
+            "type": "Checkpoint",
+            "modelVersions": [{
+                "id": 100,
+                "name": "v1",
+                "baseModel": "SDXL",
+                "availability": "Public",
+                "files": []
+            }]
+        });
+        let unavail = parse_model_card(&unavail_raw, &HashSet::new(), &HashSet::new()).unwrap();
+        assert_eq!(unavail.model_mode.as_deref(), Some("Archived"));
+        assert!(!unavail.versions[0].downloadable);
+        assert!(!unavail.has_free_version);
+        assert!(unavail.versions[0].access_reason.as_deref().unwrap_or("").contains("Archived"));
+
+        let gen_only_raw = json!({
+            "id": 101,
+            "name": "Gen Only",
+            "type": "LORA",
+            "modelVersions": [{
+                "id": 102,
+                "name": "v1",
+                "baseModel": "Illustrious",
+                "usageControl": "Generation",
+                "files": [{ "id": 4, "name": "g.safetensors", "sizeKB": 10.0, "downloadUrl": "https://civitai.com/api/download/models/102" }]
+            }]
+        });
+        let gen_only = parse_model_card(&gen_only_raw, &HashSet::new(), &HashSet::new()).unwrap();
+        assert!(!gen_only.versions[0].downloadable);
+        assert!(gen_only.versions[0].access_reason.as_deref().unwrap_or("").contains("generation only"));
+    }
+
+    #[test]
+    fn classify_download_http_error_distinguishes_early_access_buzz_from_missing_key() {
+        let ea = classify_download_http_error(
+            403,
+            r#"{"error":"Early Access","deadline":"2027-01-16T17:00:00.000Z","message":"This asset is in Early Access. You can use Buzz access it now!"}"#,
+            true,
+        );
+        assert!(ea.contains("Purchase / Buzz required"));
+        assert!(ea.contains("2027-01-16"));
+        assert!(!ea.contains("add it in Settings"));
+
+        let no_key = classify_download_http_error(
+            401,
+            r#"{"error":"Unauthorized","message":"login required"}"#,
+            false,
+        );
+        assert!(no_key.contains("API key"));
+
+        let with_key = classify_download_http_error(
+            403,
+            r#"{"error":"Forbidden","message":"creator disabled"}"#,
+            true,
+        );
+        assert!(with_key.contains("denied download"));
+        assert!(with_key.contains("creator disabled"));
+        assert!(!with_key.contains("add it in Settings"));
+    }
+
+    #[test]
+    fn cancel_all_and_clear_finished_downloads_work_cleanly() {
+        let downloads = new_download_map();
+        let flags = new_cancel_map();
+        let f1 = Arc::new(AtomicBool::new(false));
+        let f2 = Arc::new(AtomicBool::new(false));
+        flags.lock().insert("a".into(), Arc::clone(&f1));
+        flags.lock().insert("b".into(), Arc::clone(&f2));
+        downloads.lock().insert(
+            "a".into(),
+            DownloadJob {
+                id: "a".into(),
+                filename: "a.safetensors".into(),
+                dest_folder: "Lora".into(),
+                model_name: Some("Model A".into()),
+                model_id: Some(1),
+                version_id: Some(10),
+                status: "downloading".into(),
+                bytes_downloaded: 50,
+                total_bytes: 100,
+                bytes_per_sec: 1024,
+                error: None,
+                started_at: 100,
+                finished_at: None,
+            },
+        );
+        downloads.lock().insert(
+            "b".into(),
+            DownloadJob {
+                id: "b".into(),
+                filename: "b.safetensors".into(),
+                dest_folder: "Lora".into(),
+                model_name: None,
+                model_id: None,
+                version_id: None,
+                status: "starting".into(),
+                bytes_downloaded: 0,
+                total_bytes: 0,
+                bytes_per_sec: 0,
+                error: None,
+                started_at: 101,
+                finished_at: None,
+            },
+        );
+        downloads.lock().insert(
+            "c".into(),
+            DownloadJob {
+                id: "c".into(),
+                filename: "c.safetensors".into(),
+                dest_folder: "Lora".into(),
+                model_name: None,
+                model_id: None,
+                version_id: None,
+                status: "complete".into(),
+                bytes_downloaded: 200,
+                total_bytes: 200,
+                bytes_per_sec: 0,
+                error: None,
+                started_at: 90,
+                finished_at: Some(95),
+            },
+        );
+
+        let cancelled = cancel_all_downloads(&downloads, &flags);
+        assert_eq!(cancelled, 2);
+        assert!(f1.load(Ordering::SeqCst));
+        assert!(f2.load(Ordering::SeqCst));
+        assert_eq!(downloads.lock()["a"].status, "cancelled");
+        assert_eq!(downloads.lock()["a"].bytes_per_sec, 0);
+        assert!(downloads.lock()["a"].finished_at.is_some());
+        assert_eq!(downloads.lock()["b"].status, "cancelled");
+        assert_eq!(downloads.lock()["c"].status, "complete");
+
+        let cleared = clear_finished_downloads(&downloads);
+        assert_eq!(cleared, 3);
+        assert!(downloads.lock().is_empty());
     }
 }
