@@ -84,6 +84,14 @@ pub struct EmulatorHint {
     pub emulator_id: String,
     pub linux_counterpart: Option<String>,
     pub requires_manual_save_selection: bool,
+    pub title_id: Option<String>,
+    pub shortcut_path: Option<String>,
+    #[serde(default)]
+    pub save_folders: Vec<String>,
+    #[serde(default)]
+    pub rpcn_enabled: bool,
+    #[serde(default)]
+    pub recomp_linked_game_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -593,6 +601,7 @@ fn build_entry_from_fields(
             emulator_id: emu_id,
             linux_counterpart,
             requires_manual_save_selection: true,
+            ..Default::default()
         })
     } else if runtime_kind == RuntimeKind::ConsoleEmulated {
         Some(EmulatorHint {
@@ -600,6 +609,7 @@ fn build_entry_from_fields(
             emulator_id: slugify_id(&platform),
             linux_counterpart: None,
             requires_manual_save_selection: true,
+            ..Default::default()
         })
     } else {
         None

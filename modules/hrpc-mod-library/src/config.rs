@@ -108,6 +108,8 @@ pub struct LibraryConfig {
     pub game_roots: Vec<GameRootConfig>,
     pub launchbox_root: String,
     pub launchbox_platforms: Vec<String>,
+    #[serde(default)]
+    pub rpcs3_root: String,
     pub watched_save_roots: Vec<String>,
     pub metadata: MetadataConfig,
 
@@ -162,6 +164,7 @@ impl Default for LibraryConfig {
             game_roots: Vec::new(),
             launchbox_root: String::new(),
             launchbox_platforms: vec!["Windows".into()],
+            rpcs3_root: String::new(),
             watched_save_roots: Vec::new(),
             metadata: MetadataConfig::default(),
             default_profile: "owner".into(),
@@ -464,6 +467,7 @@ impl LibraryConfig {
             "game_roots": self.game_roots,
             "launchbox_root": self.launchbox_root,
             "launchbox_platforms": self.launchbox_platforms,
+            "rpcs3_root": self.rpcs3_root,
             "watched_save_roots": self.watched_save_roots,
             "metadata": {
                 "providers_order": self.metadata.providers_order,

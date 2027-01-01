@@ -247,6 +247,7 @@
       <span class="pill ok" id="pill-ready">0 Ready</span>
       <a class="btn" href="/">← Dashboard</a>
       <button class="btn ok host-only" onclick="openHostLobbyModal()">🎮 Host LAN / Co-Op</button>
+      <button class="btn host-only" onclick="openRpcs3Modal()">🕹 RPCS3 / PS3</button>
       <button class="btn host-only" onclick="openCarryModal()">💾 USB Carry Pack</button>
       <button class="btn primary host-only" onclick="openPortalManager()">📡 LAN Game Drop</button>
       <button class="btn" id="btn-settings" onclick="openSettings()">⚙ Settings</button>
@@ -309,6 +310,15 @@
     <button class="modal-close" onclick="closeModal('mdl-seat')">✕</button>
     <h2 style="margin-top:0" id="mdl-seat-title">Player Seat</h2>
     <div id="mdl-seat-body"></div>
+  </div>
+</div>
+
+<!-- RPCS3 / PS3 & Native Recomp Save Porting Modal -->
+<div class="modal-bg" id="mdl-rpcs3" onclick="if(event.target===this)closeModal('mdl-rpcs3')">
+  <div class="modal">
+    <button class="modal-close" onclick="closeModal('mdl-rpcs3')">✕</button>
+    <h2 style="margin-top:0">🕹 RPCS3 (PS3), RPCN Online &amp; Recomp Save Porting</h2>
+    <div id="mdl-rpcs3-body"></div>
   </div>
 </div>
 
@@ -850,6 +860,33 @@ async function openGame(id) {
         </div>
       </div>
     </div>
+
+    ${g.emulator_hint?.emulator_id === 'rpcs3' ? `
+    <div class="section" style="border-color:rgba(96,165,250,.45)">
+      <h3>🕹 RPCS3 Controls &amp; Native Recomp Save Port</h3>
+      <div class="pills" style="margin-bottom:8px">
+        <span class="pill mono">Title ID: ${esc(g.emulator_hint.title_id || '—')}</span>
+        <span class="pill ${g.emulator_hint.rpcn_enabled ? 'ok' : ''}">${g.emulator_hint.rpcn_enabled ? 'RPCN Online ✓' : 'RPCN Offline'}</span>
+        <span class="pill">${(g.emulator_hint.save_folders || []).length} Save Folder(s)</span>
+      </div>
+      ${g.emulator_hint.shortcut_path ? `<div class="mono" style="color:var(--muted);margin-bottom:4px;word-break:break-all">Shortcut: ${esc(g.emulator_hint.shortcut_path)}</div>` : ''}
+      ${(g.emulator_hint.save_folders || []).length ? `<div class="mono" style="color:var(--muted);margin-bottom:8px">Saves: ${esc(g.emulator_hint.save_folders.join(', '))}</div>` : ''}
+      <div class="row ${READ_ONLY ? 'hidden' : ''}">
+        <button class="btn ok" onclick="launchRpcs3Game('${esc(g.id)}')">▶ Launch in RPCS3 (--user-id)</button>
+        <button class="btn primary" onclick="syncRpcs3Save('${esc(g.id)}','to_vault')">↓ Sync RPCS3 Saves → Vault</button>
+        <button class="btn" onclick="syncRpcs3Save('${esc(g.id)}','to_rpcs3')">↑ Restore Vault → RPCS3</button>
+      </div>
+      <div class="row ${READ_ONLY ? 'hidden' : ''}" style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px">
+        <select id="rcp-target-${esc(g.id)}" style="flex:1">
+          ${GAMES.filter(x => x.id !== g.id && x.runtime_kind !== 'console_emulated').map(x => `<option value="${esc(x.id)}">${esc(x.title)} (${esc(x.platform)})</option>`).join('')}
+        </select>
+        <select id="rcp-strat-${esc(g.id)}">
+          <option value="direct_payload">Direct Payload (strip PARAM.SFO/PFD)</option>
+          <option value="preserve_full_tree">Preserve Full PS3 Save Tree</option>
+        </select>
+        <button class="btn primary" onclick="portSaveToRecomp('${esc(g.id)}')">🔄 Port Save to Recomp</button>
+      </div>
+    </div>` : ''}
 
     <div class="section ${READ_ONLY ? 'hidden' : ''}">
       <h3>🎮 Co-Op &amp; Emulator Save Strategy</h3>
@@ -1625,6 +1662,114 @@ async function runProfileContainerImport() {
     const r = await rpc('library.profile_container_import', { source_path: src });
     toast(`Imported ${r.imported_count || 0} game save(s) into profile '${r.profile_id}'!`);
     await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function openRpcs3Modal() {
+  try {
+    const [st, pairsRes] = await Promise.all([
+      rpc('library.rpcs3_status', {}),
+      rpc('library.recomp_detect_pairs', {}).catch(() => ({ pairs: [] })),
+    ]);
+    const rpcn = st.rpcn || {};
+    const users = st.users || [];
+    const maps = st.profile_mappings || [];
+    const pairs = pairsRes.pairs || [];
+
+    const mapRows = PROFILES.map(p => {
+      const m = maps.find(x => x.hrpc_profile_id === p.id);
+      return `<div class="cand">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="avatar-dot" style="background:${esc(p.avatar_color||'#10b981')}">${esc(p.avatar_badge||'PL')}</span>
+          <b>${esc(p.display_name)}</b> <span class="mono">${esc(p.id)}</span>
+          ${m ? `<span class="pill ok mono">RPCS3 UID ${esc(m.rpcs3_user_id)} (${esc(m.local_username)})${m.rpcn_npid ? ' · NPID: '+esc(m.rpcn_npid) : ''}</span>` : `<span class="pill">Unmapped</span>`}
+        </div>
+        <button class="btn ${m?'':'primary'}" onclick="provisionRpcs3Profile('${esc(p.id)}')">${m?'Update Mapping':'Provision RPCS3 User'}</button>
+      </div>`;
+    }).join('');
+
+    const pairRows = pairs.map(pr => `<div class="cand">
+      <div><b>${esc(pr.source_title)}</b> (${esc(pr.source_title_id||'')}) → <b>${esc(pr.target_title)}</b> <span class="pill ok">${esc(pr.match_kind)}</span></div>
+      <button class="btn primary" onclick="quickPortPair('${esc(pr.source_game_id)}','${esc(pr.target_game_id)}')">Port Save</button>
+    </div>`).join('');
+
+    document.getElementById('mdl-rpcs3-body').innerHTML = `
+      <div class="section" style="margin-top:0">
+        <div class="mono" style="margin-bottom:8px;word-break:break-all">RPCS3 Root: <b>${esc(st.rpcs3_root || 'Not detected')}</b> · PS3 Games in Catalog: <b>${st.ps3_game_count || 0}</b></div>
+        <div class="pills" style="margin-bottom:8px">
+          <span class="pill ${rpcn.configured?'ok':'warn'}">RPCN: ${rpcn.configured ? `${esc(rpcn.npid)} @ ${esc(rpcn.host)}` : 'Not configured'}</span>
+          <span class="pill">Global Net: ${esc(rpcn.global_psn_status || 'Disconnected')}</span>
+          <span class="pill">${users.length} RPCS3 User(s)</span>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:8px">${esc(rpcn.note || '')}</div>
+        <div class="row">
+          <input id="rpcs3-root-inp" style="flex:1" value="${esc(st.rpcs3_root || '')}" placeholder="Path to RPCS3 folder (containing rpcs3.exe)" />
+          <button class="btn primary" onclick="scanRpcs3Games()">Scan &amp; Import PS3 Games</button>
+        </div>
+      </div>
+      <div class="section">
+        <h3>HRPC Gamer Profiles ↔ RPCS3 User Accounts (<code>--user-id</code>)</h3>
+        ${mapRows || '<div style="color:var(--muted)">No HRPC profiles found.</div>'}
+      </div>
+      <div class="section">
+        <h3>Detected PS3 ↔ Native PC Recomp Pairs (${pairs.length})</h3>
+        ${pairRows || '<div style="color:var(--muted);font-size:12px">No native PC recomps auto-matched yet. Open any PS3 game card to manually port saves to any PC title.</div>'}
+      </div>`;
+    document.getElementById('mdl-rpcs3').classList.add('open');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function scanRpcs3Games() {
+  const root = (document.getElementById('rpcs3-root-inp')?.value || '').trim();
+  try {
+    toast('Scanning RPCS3 games, shortcuts, saves & RPCN configs…');
+    const r = await rpc('library.rpcs3_scan', { rpcs3_root: root });
+    toast(`RPCS3 scan: ${r.games_found} games (${r.shortcuts_matched} shortcuts, ${r.games_with_saves} with saves, ${r.rpcn_enabled_games} RPCN)`);
+    await Promise.all([refreshAll(), openRpcs3Modal()]);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function provisionRpcs3Profile(profile_id) {
+  try {
+    const r = await rpc('library.rpcs3_profile_provision', { profile_id });
+    toast(`Mapped ${profile_id} → RPCS3 UID ${r.binding.rpcs3_user_id}`);
+    await openRpcs3Modal();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function launchRpcs3Game(game_id) {
+  const profile_id = document.getElementById('sel-profile')?.value || 'owner';
+  try {
+    const r = await rpc('library.rpcs3_launch', { game_id, profile_id });
+    toast(`Launched RPCS3 (PID ${r.pid}) as UID ${r.rpcs3_user_id}`);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function syncRpcs3Save(game_id, direction) {
+  const profile_id = document.getElementById('sel-profile')?.value || 'owner';
+  try {
+    const r = await rpc('library.rpcs3_save_sync', { game_id, profile_id, direction });
+    toast(direction === 'to_rpcs3' ? `Restored saves to RPCS3 UID ${r.rpcs3_user_id}` : `Synced ${(r.save_folders||[]).length} save folder(s) to Vault!`);
+    await refreshAll();
+    openGame(game_id);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function portSaveToRecomp(source_game_id) {
+  const target_game_id = document.getElementById(`rcp-target-${source_game_id}`)?.value;
+  const strategy = document.getElementById(`rcp-strat-${source_game_id}`)?.value || 'direct_payload';
+  const profile_id = document.getElementById('sel-profile')?.value || 'owner';
+  if (!target_game_id) return toast('Select a target native PC game', true);
+  try {
+    const r = await rpc('library.recomp_port_save', { source_game_id, target_game_id, profile_id, strategy });
+    toast(`Ported ${r.receipt.files_ported} save file(s) (${r.receipt.metadata_files_stripped} PS3 metadata stripped)!`);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function quickPortPair(src, dst) {
+  try {
+    const r = await rpc('library.recomp_port_save', { source_game_id: src, target_game_id: dst, profile_id: document.getElementById('sel-profile')?.value || 'owner', strategy: 'direct_payload' });
+    toast(`Ported ${r.receipt.files_ported} file(s) cleanly!`);
   } catch (e) { toast(e.message, true); }
 }
 

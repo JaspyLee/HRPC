@@ -10,6 +10,7 @@ pub mod portal;
 pub mod primer;
 pub mod profiles;
 pub mod redirect;
+pub mod rpcs3;
 pub mod spool;
 
 use catalog::{CatalogData, GameEntry, ReadinessStage};
@@ -376,6 +377,9 @@ impl LibraryModule {
         }
         if let Some(v) = params.get("launchbox_root").and_then(|v| v.as_str()) {
             lc.launchbox_root = v.trim().to_string();
+        }
+        if let Some(v) = params.get("rpcs3_root").and_then(|v| v.as_str()) {
+            lc.rpcs3_root = v.trim().to_string();
         }
         if let Some(arr) = params.get("launchbox_platforms").and_then(|v| v.as_array()) {
             let list: Vec<String> = arr
@@ -1882,6 +1886,226 @@ impl HrpcModule for LibraryModule {
             }
             "library.scan_launchbox" | "library.import_external_catalog" => {
                 self.rpc_scan_launchbox(params)
+            }
+            "library.rpcs3_status" => {
+                let lc = self.cfg.read().clone();
+                let root = rpcs3::detect_rpcs3_root(&lc.rpcs3_root);
+                let vault = lc.vault_path();
+                let mut pmap = rpcs3::Rpcs3ProfileMap::load(&vault);
+                let (exe, rpcn, users) = if let Some(ref r) = root {
+                    pmap.ensure_default_owner(r);
+                    let _ = pmap.save(&vault);
+                    (
+                        Some(rpcs3::rpcs3_exe_path(r)),
+                        rpcs3::read_rpcn_summary(r),
+                        rpcs3::list_rpcs3_users(r),
+                    )
+                } else {
+                    (None, json!({ "configured": false }), Vec::new())
+                };
+                let ps3_count = self
+                    .catalog
+                    .read()
+                    .games
+                    .values()
+                    .filter(|g| {
+                        g.emulator_hint
+                            .as_ref()
+                            .is_some_and(|h| h.emulator_id.eq_ignore_ascii_case("rpcs3"))
+                    })
+                    .count();
+                Ok(json!({
+                    "ok": true,
+                    "detected": root.is_some(),
+                    "rpcs3_root": root,
+                    "rpcs3_exe": exe,
+                    "ps3_game_count": ps3_count,
+                    "rpcn": rpcn,
+                    "users": users,
+                    "profile_mappings": pmap.mappings.values().collect::<Vec<_>>(),
+                }))
+            }
+            "library.rpcs3_scan" => {
+                self.require_host()?;
+                let configured = self.cfg.read().rpcs3_root.clone();
+                let raw_root = params
+                    .get("rpcs3_root")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&configured);
+                let root = rpcs3::detect_rpcs3_root(raw_root)
+                    .ok_or_else(|| "RPCS3 installation not found; specify rpcs3_root".to_string())?;
+                let vault = self.cfg.read().vault_path();
+                let (scanned, summary) = rpcs3::scan_rpcs3_library(&root, &vault, &self.hostname)?;
+                let (added, updated, total) = {
+                    let mut cat = self.catalog.write();
+                    let (a, u) = catalog::merge_scanned_entries(&mut cat, scanned, &self.hostname);
+                    (a, u, cat.games.len())
+                };
+                {
+                    let mut lc = self.cfg.write();
+                    lc.rpcs3_root = root.to_string_lossy().to_string();
+                    if self.persist_runtime {
+                        let _ = lc.save_to(&LibraryConfig::runtime_path());
+                    }
+                }
+                self.save_catalog_if_persistent()?;
+                let mut out = summary;
+                out["added"] = json!(added);
+                out["updated"] = json!(updated);
+                out["total_catalog_games"] = json!(total);
+                Ok(out)
+            }
+            "library.rpcs3_profile_provision" => {
+                let lc = self.cfg.read().clone();
+                let root = rpcs3::detect_rpcs3_root(&lc.rpcs3_root)
+                    .ok_or_else(|| "RPCS3 not found".to_string())?;
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing profile_id".to_string())?;
+                let rpcn_npid = params.get("rpcn_npid").and_then(|v| v.as_str());
+                let vault = lc.vault_path();
+                let disp = profiles::load_profiles(&vault)
+                    .into_iter()
+                    .find(|p| p.id == profile_id)
+                    .map(|p| p.display_name)
+                    .unwrap_or_else(|| profile_id.to_string());
+                let binding =
+                    rpcs3::provision_rpcs3_user(&root, &vault, profile_id, &disp, rpcn_npid)?;
+                Ok(json!({ "ok": true, "binding": binding }))
+            }
+            "library.rpcs3_save_sync" => {
+                let lc = self.cfg.read().clone();
+                let root = rpcs3::detect_rpcs3_root(&lc.rpcs3_root)
+                    .ok_or_else(|| "RPCS3 not found".to_string())?;
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&lc.default_profile);
+                let dir = params
+                    .get("direction")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("to_vault");
+                let tid = self
+                    .catalog
+                    .read()
+                    .games
+                    .get(game_id)
+                    .and_then(|g| g.emulator_hint.as_ref().and_then(|h| h.title_id.clone()))
+                    .ok_or_else(|| format!("game '{game_id}' has no RPCS3 title_id"))?;
+                let vault = lc.vault_path();
+                if dir.eq_ignore_ascii_case("to_rpcs3") {
+                    rpcs3::restore_rpcs3_game_saves_from_vault(&root, &vault, profile_id, game_id, &tid)
+                } else {
+                    let res = rpcs3::sync_rpcs3_game_saves_to_vault(
+                        &root,
+                        &vault,
+                        profile_id,
+                        game_id,
+                        &tid,
+                        &self.hostname,
+                        lc.corruption_guard,
+                    )?;
+                    if let Some(g) = self.catalog.write().games.get_mut(game_id) {
+                        g.checklist.save_located = true;
+                        g.checklist.compressed_archived = true;
+                        g.readiness = g.checklist.compute_stage();
+                    }
+                    let _ = self.save_catalog_if_persistent();
+                    Ok(res)
+                }
+            }
+            "library.rpcs3_launch" => {
+                let lc = self.cfg.read().clone();
+                let root = rpcs3::detect_rpcs3_root(&lc.rpcs3_root)
+                    .ok_or_else(|| "RPCS3 not found".to_string())?;
+                let game_id = params
+                    .get("game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing game_id".to_string())?;
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&lc.default_profile);
+                let fullscreen = params
+                    .get("fullscreen")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let tid = self
+                    .catalog
+                    .read()
+                    .games
+                    .get(game_id)
+                    .and_then(|g| g.emulator_hint.as_ref().and_then(|h| h.title_id.clone()))
+                    .ok_or_else(|| format!("game '{game_id}' has no RPCS3 title_id"))?;
+                rpcs3::launch_rpcs3_for_profile(&root, &lc.vault_path(), profile_id, &tid, fullscreen)
+            }
+            "library.recomp_detect_pairs" => {
+                let pairs = rpcs3::detect_recomp_pairs(&self.catalog.read());
+                Ok(json!({ "ok": true, "count": pairs.len(), "pairs": pairs }))
+            }
+            "library.recomp_port_save" => {
+                let source_id = params
+                    .get("source_game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing source_game_id".to_string())?;
+                let target_id = params
+                    .get("target_game_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "missing target_game_id".to_string())?;
+                let lc = self.cfg.read().clone();
+                let profile_id = params
+                    .get("profile_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&lc.default_profile);
+                let strategy = params
+                    .get("strategy")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("direct_payload");
+                let custom_dest = params
+                    .get("custom_dest_dir")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from);
+                let (src_g, dst_g) = {
+                    let cat = self.catalog.read();
+                    let s = cat
+                        .games
+                        .get(source_id)
+                        .cloned()
+                        .ok_or_else(|| format!("source game '{source_id}' not found"))?;
+                    let d = cat
+                        .games
+                        .get(target_id)
+                        .cloned()
+                        .ok_or_else(|| format!("target game '{target_id}' not found"))?;
+                    (s, d)
+                };
+                let root = rpcs3::detect_rpcs3_root(&lc.rpcs3_root);
+                let res = rpcs3::port_save_to_recomp(
+                    &lc.vault_path(),
+                    root.as_deref(),
+                    &src_g,
+                    &dst_g,
+                    profile_id,
+                    strategy,
+                    custom_dest.as_deref(),
+                    &self.hostname,
+                )?;
+                if let Some(sg) = self.catalog.write().games.get_mut(source_id)
+                    && let Some(ref mut eh) = sg.emulator_hint
+                {
+                    eh.recomp_linked_game_id = Some(target_id.to_string());
+                }
+                let _ = self.save_catalog_if_persistent();
+                Ok(res)
             }
             "library.scan_roots" => self.rpc_scan_roots(),
             "library.catalog_list" => self.rpc_catalog_list(params),
@@ -4491,6 +4715,151 @@ sync_savestates = false
         let resolved = m.resolve_artwork_file("g-art", "cover").unwrap();
         assert!(resolved.starts_with(fs::canonicalize(vault.join("artwork")).unwrap()));
         assert_eq!(m.catalog.read().games["g-art"].metadata.provider, "imported");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rpcs3_param_sfo_parser_and_multi_folder_save_sync() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_rpcs3_sfo_{nanos}"));
+        let rpcs3_dir = root.join("rpcs3");
+        let vault = root.join("vault");
+        let s1 = rpcs3_dir.join("dev_hdd0/home/00000001/savedata/BLUS30443DEMONSS005");
+        let s2 = rpcs3_dir.join("dev_hdd0/home/00000001/savedata/BLUS30443EXTRA001");
+        fs::create_dir_all(&s1).unwrap();
+        fs::create_dir_all(&s2).unwrap();
+        fs::write(s1.join("USER.DAT"), b"demons-souls-slot1").unwrap();
+        fs::write(s2.join("SLOT2.DAT"), b"demons-souls-slot2").unwrap();
+        fs::write(rpcs3_dir.join("dev_hdd0/home/00000001/localusername"), b"Jasper").unwrap();
+
+        // Build minimal binary PARAM.SFO containing TITLE = "Demon's Souls"
+        let key = b"TITLE\0\0\0";
+        let val = b"Demon's Souls\0\0\0";
+        let mut sfo = Vec::new();
+        sfo.extend_from_slice(b"\x00PSF");
+        sfo.extend_from_slice(&0x00000101u32.to_le_bytes());
+        sfo.extend_from_slice(&(36u32).to_le_bytes()); // key_table_off
+        sfo.extend_from_slice(&(36u32 + key.len() as u32).to_le_bytes()); // data_table_off
+        sfo.extend_from_slice(&1u32.to_le_bytes()); // count
+        sfo.extend_from_slice(&0u16.to_le_bytes()); // key_off
+        sfo.extend_from_slice(&0x0204u16.to_le_bytes()); // utf8
+        sfo.extend_from_slice(&(14u32).to_le_bytes()); // dlen
+        sfo.extend_from_slice(&(val.len() as u32).to_le_bytes()); // dmax
+        sfo.extend_from_slice(&0u32.to_le_bytes()); // data_off
+        sfo.extend_from_slice(key);
+        sfo.extend_from_slice(val);
+        let sfo_path = root.join("PARAM.SFO");
+        fs::write(&sfo_path, &sfo).unwrap();
+        assert_eq!(rpcs3::parse_param_sfo(&sfo_path).get("TITLE").map(String::as_str), Some("Demon's Souls"));
+
+        let res = rpcs3::sync_rpcs3_game_saves_to_vault(
+            &rpcs3_dir,
+            &vault,
+            "owner",
+            "ps3-blus30443",
+            "BLUS30443",
+            "host-a",
+            true,
+        )
+        .unwrap();
+        assert_eq!(res["save_folders"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            fs::read(profiles::vault_save_dir(&vault, "owner", "ps3-blus30443").join("BLUS30443DEMONSS005/USER.DAT")).unwrap(),
+            b"demons-souls-slot1"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rpcs3_profile_provisioning_allocates_uid_and_copies_exdata() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_rpcs3_prof_{nanos}"));
+        let rpcs3_dir = root.join("rpcs3");
+        let vault = root.join("vault");
+        let ex0 = rpcs3_dir.join("dev_hdd0/home/00000001/exdata");
+        fs::create_dir_all(&ex0).unwrap();
+        fs::write(rpcs3_dir.join("dev_hdd0/home/00000001/localusername"), b"Jasper").unwrap();
+        fs::write(ex0.join("UP0001-TEST00001.rap"), b"rap-license-123").unwrap();
+
+        let b = rpcs3::provision_rpcs3_user(&rpcs3_dir, &vault, "friend-alex", "Alex", Some("Alex_RPCN")).unwrap();
+        assert_eq!(b.rpcs3_user_id, "00000002");
+        assert_eq!(b.rpcn_npid.as_deref(), Some("Alex_RPCN"));
+        assert_eq!(
+            fs::read_to_string(rpcs3_dir.join("dev_hdd0/home/00000002/localusername")).unwrap(),
+            "Alex"
+        );
+        assert!(rpcs3_dir.join("dev_hdd0/home/00000002/exdata/UP0001-TEST00001.rap").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recomp_pair_detection_and_direct_payload_port_strips_ps3_metadata() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_recomp_{nanos}"));
+        let vault = root.join("vault");
+        let ps3_save = profiles::vault_save_dir(&vault, "owner", "ps3-blus30443").join("BLUS30443DEMONSS005");
+        fs::create_dir_all(&ps3_save).unwrap();
+        fs::write(ps3_save.join("PARAM.SFO"), b"sfo-meta").unwrap();
+        fs::write(ps3_save.join("PARAM.PFD"), b"pfd-meta").unwrap();
+        fs::write(ps3_save.join("ICON0.PNG"), b"icon-meta").unwrap();
+        fs::write(ps3_save.join("1.DAT"), b"real-hero-save").unwrap();
+
+        let src_game = GameEntry {
+            id: "ps3-blus30443".into(),
+            title: "Demon's Souls".into(),
+            platform: "PlayStation 3".into(),
+            runtime_kind: RuntimeKind::ConsoleEmulated,
+            emulator_hint: Some(catalog::EmulatorHint {
+                emulator_name: "RPCS3".into(),
+                emulator_id: "rpcs3".into(),
+                title_id: Some("BLUS30443".into()),
+                save_folders: vec!["BLUS30443DEMONSS005".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let dst_game = GameEntry {
+            id: "dir-demons-souls-recomp".into(),
+            title: "Demon's Souls Recompiled".into(),
+            platform: "Windows".into(),
+            source: "SSD Root (pc)".into(),
+            runtime_kind: RuntimeKind::WindowsNativeProton,
+            ..Default::default()
+        };
+        let mut cat = CatalogData::default();
+        cat.games.insert(src_game.id.clone(), src_game.clone());
+        cat.games.insert(dst_game.id.clone(), dst_game.clone());
+
+        let pairs = rpcs3::detect_recomp_pairs(&cat);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0]["target_game_id"], "dir-demons-souls-recomp");
+
+        let port_dest = root.join("recomp_saves");
+        let res = rpcs3::port_save_to_recomp(
+            &vault,
+            None,
+            &src_game,
+            &dst_game,
+            "owner",
+            "direct_payload",
+            Some(&port_dest),
+            "host-a",
+        )
+        .unwrap();
+        assert_eq!(res["receipt"]["files_ported"], 1);
+        assert_eq!(res["receipt"]["metadata_files_stripped"], 3);
+        assert_eq!(fs::read(port_dest.join("1.DAT")).unwrap(), b"real-hero-save");
+        assert!(!port_dest.join("PARAM.SFO").exists());
+        assert!(vault.join("profiles/owner/dir-demons-souls-recomp/recomp_port_receipt.json").is_file());
         let _ = fs::remove_dir_all(&root);
     }
 }
