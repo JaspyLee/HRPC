@@ -547,6 +547,7 @@ pub struct FleetLlmTarget {
 
 pub fn strip_think_tags(raw: &str) -> String {
     let mut s = raw.to_string();
+    // Strip Qwen/DeepSeek <think>...</think> blocks (closed or unclosed).
     loop {
         let Some(start) = s.find("<think>") else {
             break;
@@ -557,6 +558,37 @@ pub fn strip_think_tags(raw: &str) -> String {
         } else {
             s.truncate(start);
             break;
+        }
+    }
+    // Strip Gemma-4 <|channel>thought...<channel|> blocks (closed or unclosed).
+    loop {
+        let Some(start) = s.find("<|channel>thought") else {
+            break;
+        };
+        if let Some(rel_end) = s[start..].find("<channel|>") {
+            let end = start + rel_end + "<channel|>".len();
+            s.replace_range(start..end, "");
+        } else {
+            s.truncate(start);
+            break;
+        }
+    }
+    // Strip stray closing tags if present.
+    s = s.replace("</think>", "").replace("<channel|>", "");
+    // Strip leading plain-text "Thinking Process:" preamble if followed by a clear final answer separator.
+    let trimmed = s.trim_start();
+    if trimmed.starts_with("Thinking Process:") {
+        for sep in ["\n\nFinal Answer:", "\nFinal Answer:", "\n\nAnswer:", "\n\n---", "\n\n* ", "\n\n- "] {
+            if let Some(idx) = trimmed.rfind(sep) {
+                let tail = trimmed[idx + sep.len()..].trim();
+                if !tail.is_empty() {
+                    return if sep.contains("* ") || sep.contains("- ") {
+                        trimmed[idx + 2..].trim().to_string()
+                    } else {
+                        tail.to_string()
+                    };
+                }
+            }
         }
     }
     s.trim().to_string()
@@ -614,6 +646,9 @@ pub fn is_allowed_ai_rpc(method: &str, params: &Value, allow_actions: bool) -> R
         "net_sentinel.status",
         "wake_broker.status",
         "ble_beacon.status",
+        "kb.status",
+        "kb.snapshot",
+        "kb.insights",
         "modules.list",
         "ops.status",
     ];
@@ -666,6 +701,14 @@ async fn execute_ai_fleet_command(
         if method == "modules.list" {
             let mods = st.modules.list_statuses();
             hrpc_proto::RpcResponse::ok(serde_json::to_value(mods).unwrap_or(Value::Null))
+        } else if method == "kb.status" {
+            hrpc_proto::RpcResponse::ok(st.fleet_kb.status_json())
+        } else if method == "kb.insights" {
+            hrpc_proto::RpcResponse::ok(st.fleet_kb.insights_json())
+        } else if method == "kb.snapshot" {
+            let tier = safe_params.get("tier").and_then(|v| v.as_str()).unwrap_or("micro");
+            let topics = safe_params.get("topics").and_then(|v| v.as_str()).unwrap_or("all");
+            hrpc_proto::RpcResponse::ok(st.fleet_kb.snapshot_json(tier, topics))
         } else {
             let mgr = Arc::clone(&st.modules);
             let m_owned = method.to_string();
@@ -686,27 +729,50 @@ async fn execute_ai_fleet_command(
 }
 
 pub async fn discover_fleet_llm(st: &DaemonState) -> Option<FleetLlmTarget> {
-    let has_local_openai = st
-        .modules
-        .list_statuses()
+    let local_mods = st.modules.list_statuses();
+    let has_local_lmrunner = local_mods
         .iter()
         .any(|m| m.id == "lmrunner" && m.enabled && m.capabilities.iter().any(|c| c == "openai_compat"));
-    let (host_label, base_v1_url) = if has_local_openai {
+    let has_local_macos_ai = local_mods
+        .iter()
+        .any(|m| m.id == "macos_ai" && m.enabled && m.capabilities.iter().any(|c| c == "openai_compat"));
+    let (host_label, base_v1_url) = if has_local_lmrunner {
         (
             st.hostname.clone(),
             "http://127.0.0.1:7472/proxy/openai/v1".to_string(),
+        )
+    } else if has_local_macos_ai {
+        (
+            st.hostname.clone(),
+            "http://127.0.0.1:7472/proxy/macos_ai/v1".to_string(),
         )
     } else {
         let peers = st.peers.read();
         let peer = peers
             .iter()
-            .find(|p| p.online && p.capabilities.iter().any(|c| c == "openai_compat"))?
+            .find(|p| {
+                p.online
+                    && p.capabilities.iter().any(|c| c == "openai_compat")
+                    && p.modules.iter().any(|m| m.id == "lmrunner" && m.enabled)
+            })
+            .or_else(|| {
+                peers
+                    .iter()
+                    .find(|p| p.online && p.capabilities.iter().any(|c| c == "openai_compat"))
+            })?
             .clone();
         let port = if peer.port == 0 { 7472 } else { peer.port };
-        (
-            peer.name,
-            format!("http://{}:{port}/proxy/openai/v1", peer.address),
-        )
+        let use_macos_ai = peer
+            .modules
+            .iter()
+            .any(|m| m.id == "macos_ai" && m.enabled && m.capabilities.iter().any(|c| c == "openai_compat"))
+            && !peer.modules.iter().any(|m| m.id == "lmrunner" && m.enabled);
+        let suffix = if use_macos_ai {
+            "proxy/macos_ai/v1"
+        } else {
+            "proxy/openai/v1"
+        };
+        (peer.name, format!("http://{}:{port}/{suffix}", peer.address))
     };
 
     let model = match st
@@ -759,15 +825,22 @@ pub async fn run_mesh_ai_agent(
         peer_lines.push(format!("- {} ({}) [{}]", p.name, p.os, mods.join(",")));
     }
 
+    let kb_micro = st.fleet_kb.render_text("micro", "all");
+    let kb_block = if kb_micro.is_empty() {
+        String::new()
+    } else {
+        format!("\nLive Fleet KB (explicit key=value units):\n{kb_micro}\n")
+    };
     let sys_prompt = format!(
         "You are HRPC Mesh AI over an ultra-low-bandwidth LoRa link.\n\
-Online fleet nodes:\n{}\n\
-Allowed read RPCs: telemetry.snapshot, power.status, energy.status, lora_mesh.status, lora_mesh.nodes, oem_updates.status, update.status, wire.status, wire.feed, ai.status, lmrunner.status, modules.list, ops.status.\n\
+Online fleet nodes:\n{}\n{}\
+Allowed read RPCs: kb.status, kb.snapshot, kb.insights, telemetry.snapshot, power.status, energy.status, lora_mesh.status, lora_mesh.nodes, oem_updates.status, update.status, wire.status, wire.feed, ai.status, lmrunner.status, modules.list, ops.status.\n\
 {}\n\
 RULES:\n\
 1) To inspect a node or run an allowed command, reply ONLY with JSON: {{\"tool\":{{\"target\":\"<node_name|local>\",\"method\":\"<rpc>\",\"params\":{{}}}}}}\n\
 2) Otherwise reply with a concise telegraphic plain-text brief STRICTLY <= 195 bytes (no markdown, no backticks).",
         peer_lines.join("\n"),
+        kb_block,
         if allow_actions {
             "Allowed safe actions: tuning.set_mode(silent|balanced|turbo), ops.keep_awake, ai.comfy_stop, ai.comfy_free, lmrunner.stop_all_llm, wake_broker.wake, wire.emit."
         } else {
@@ -1290,6 +1363,16 @@ mod tests {
 
         let huge = "A".repeat(400);
         assert_eq!(compact_lora_brief(&huge).len(), MAX_MESH_AI_BRIEF_BYTES);
+    }
+
+    #[test]
+    fn strip_think_tags_handles_gemma4_channel_and_qwen_think() {
+        let g4 = "<|channel>thought\nchecking nodes...\n<channel|>mac-mini-m4 wall_w=11 cpu_c=38";
+        assert_eq!(strip_think_tags(g4), "mac-mini-m4 wall_w=11 cpu_c=38");
+        let unclosed_g4 = "ok<|channel>thought\ndangling...";
+        assert_eq!(strip_think_tags(unclosed_g4), "ok");
+        let preamble = "Thinking Process: analyzing telemetry\n\nFinal Answer: Fleet nominal, 5 online.";
+        assert_eq!(strip_think_tags(preamble), "Fleet nominal, 5 online.");
     }
 
     #[test]

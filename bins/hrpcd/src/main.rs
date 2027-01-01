@@ -4,6 +4,7 @@
 
 mod client_modules;
 mod drop_portal;
+mod fleet_kb;
 mod mesh_lite;
 mod setup;
 
@@ -79,6 +80,7 @@ pub(crate) struct DaemonState {
     pub(crate) update_mod: Arc<UpdateModule>,
     pub(crate) proxy_client: reqwest::Client,
     pub(crate) peers: PeerTable,
+    pub(crate) fleet_kb: Arc<fleet_kb::FleetKbHandle>,
     pub(crate) web_enabled: bool,
     pub(crate) started_at: Instant,
     pub(crate) mesh_ai_history: std::sync::Mutex<Vec<mesh_lite::MeshAiEntry>>,
@@ -317,6 +319,30 @@ async fn post_call(
 
     let mgr = Arc::clone(&st.modules);
     let method = req.method;
+    if matches!(method.as_str(), "kb.status" | "kb.snapshot" | "kb.insights" | "kb.refresh") {
+        let resp = match method.as_str() {
+            "kb.status" => RpcResponse::ok(st.fleet_kb.status_json()),
+            "kb.insights" => RpcResponse::ok(st.fleet_kb.insights_json()),
+            "kb.refresh" => {
+                fleet_kb::FleetKbHandle::refresh(&st).await;
+                RpcResponse::ok(st.fleet_kb.status_json())
+            }
+            _ => {
+                let tier = req
+                    .params
+                    .get("tier")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("standard");
+                let topics = req
+                    .params
+                    .get("topics")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("all");
+                RpcResponse::ok(st.fleet_kb.snapshot_json(tier, topics))
+            }
+        };
+        return Json(resp);
+    }
     let is_portal_cfg = method == "library.portal_config_set";
     let params = req.params;
     let hostname = st.hostname.clone();
@@ -617,19 +643,37 @@ fn resolve_allowlisted_proxy_port(st: &DaemonState, service: &str) -> Option<u16
             return None;
         }
     }
+    if svc == "macos_ai" || svc == "mlx" {
+        #[cfg(target_os = "macos")]
+        {
+            return Some(18080);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return None;
+        }
+    }
     #[cfg(feature = "lmrunner")]
     {
-        return st.lmrunner_mod.resolve_proxy_port(&svc);
+        if let Some(p) = st.lmrunner_mod.resolve_proxy_port(&svc) {
+            return Some(p);
+        }
     }
-    #[cfg(not(feature = "lmrunner"))]
-    {
-        let _ = st;
-        None
+    #[cfg(target_os = "macos")]
+    if svc == "openai" {
+        let has_mac_ai = st.modules.list_statuses().iter().any(|m| {
+            m.id == "macos_ai" && m.enabled && m.capabilities.iter().any(|c| c == "openai_compat")
+        });
+        if has_mac_ai {
+            return Some(18080);
+        }
     }
+    let _ = st;
+    None
 }
 
 fn inject_lmchat_proxy_shim(html: &str) -> String {
-    const SHIM: &str = r#"<script>(function(){const P="/proxy/lmchat";function rw(u){if(typeof u!=="string")return u;if(u.startsWith("/")&&!u.startsWith("//")&&!u.startsWith(P+"/")&&u!==P)return P+u;return u;}const origFetch=window.fetch;if(origFetch){window.fetch=function(input,init){if(typeof input==="string"){input=rw(input);}else if(input instanceof Request){const nu=rw(new URL(input.url).pathname+new URL(input.url).search);if(nu!==new URL(input.url).pathname+new URL(input.url).search&&input.url.startsWith(window.location.origin)){input=new Request(nu,input);}}return origFetch.call(this,input,init);};}const OrigES=window.EventSource;if(OrigES){window.EventSource=function(u,cfg){return new OrigES(rw(String(u)),cfg);};window.EventSource.prototype=OrigES.prototype;}const origOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){const args=Array.from(arguments);args[1]=rw(String(u));return origOpen.apply(this,args);};})();</script>"#;
+    const SHIM: &str = r##"<script>(function(){const P="/proxy/lmchat";function rw(u){if(typeof u!=="string")return u;if(u.startsWith("/")&&!u.startsWith("//")&&!u.startsWith(P+"/")&&u!==P)return P+u;return u;}function kbOn(){try{return localStorage.getItem("hrpc_fleet_kb")==="1";}catch(_){return false;}}const origFetch=window.fetch;if(origFetch){window.fetch=async function(input,init){let uStr="";if(typeof input==="string"){input=rw(input);uStr=input;}else if(input instanceof Request){const nu=rw(new URL(input.url).pathname+new URL(input.url).search);uStr=nu;if(nu!==new URL(input.url).pathname+new URL(input.url).search&&input.url.startsWith(window.location.origin)){input=new Request(nu,input);}}if(kbOn()&&init&&String(init.method||"GET").toUpperCase()==="POST"&&/\/chat\/completions/i.test(uStr)&&typeof init.body==="string"){try{const kr=await origFetch("/hrpc/v1/kb.txt?tier=standard");if(kr.ok){const kb=await kr.text();if(kb){const b=JSON.parse(init.body);if(Array.isArray(b.messages)){b.messages=[{role:"system",content:"[HRPC Live Fleet Knowledge Base]\n"+kb}].concat(b.messages);init=Object.assign({},init,{body:JSON.stringify(b)});}}}}catch(_){}}return origFetch.call(this,input,init);};}const OrigES=window.EventSource;if(OrigES){window.EventSource=function(u,cfg){return new OrigES(rw(String(u)),cfg);};window.EventSource.prototype=OrigES.prototype;}const origOpen=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){const args=Array.from(arguments);args[1]=rw(String(u));return origOpen.apply(this,args);};window.addEventListener("DOMContentLoaded",function(){if(document.getElementById("hrpc-kb-btn"))return;const b=document.createElement("button");b.id="hrpc-kb-btn";b.type="button";function paint(){const on=kbOn();b.textContent=on?"\uD83E\uDDE0 Fleet KB: ON":"\uD83E\uDDE0 Fleet KB: OFF";b.style.background=on?"rgba(16,185,129,.22)":"rgba(15,23,42,.82)";b.style.borderColor=on?"rgba(16,185,129,.65)":"rgba(148,163,184,.35)";b.style.color=on?"#6ee7b7":"#e2e8f0";}b.style.cssText="position:fixed;right:14px;bottom:14px;z-index:99999;padding:6px 11px;border-radius:999px;border:1px solid rgba(148,163,184,.35);font:600 12px/1.2 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(10px)";b.onclick=function(){try{localStorage.setItem("hrpc_fleet_kb",kbOn()?"0":"1");}catch(_){}paint();};paint();document.body.appendChild(b);});})();</script>"##;
     let mut out = html
         .replace("href=\"/", "href=\"/proxy/lmchat/")
         .replace("src=\"/", "src=\"/proxy/lmchat/")
@@ -1155,6 +1199,7 @@ async fn main() {
         update_mod,
         proxy_client,
         peers,
+        fleet_kb: Arc::new(fleet_kb::FleetKbHandle::new()),
         web_enabled: cfg.web_enabled,
         started_at: Instant::now(),
         mesh_ai_history: std::sync::Mutex::new(Vec::new()),
@@ -1162,6 +1207,20 @@ async fn main() {
         is_active: std::sync::atomic::AtomicBool::new(role == SlotRole::Active),
         drop_listener: std::sync::Mutex::new(None),
     });
+
+    // Live in-RAM Fleet Knowledge Base refresh loop (Active slot only, 30s cadence, zero SSD writes).
+    {
+        let st_kb = Arc::clone(&state);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            loop {
+                if st_kb.is_active.load(std::sync::atomic::Ordering::SeqCst) {
+                    fleet_kb::FleetKbHandle::refresh(&st_kb).await;
+                }
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+    }
 
     // Opt-in inbound @ai / ?ai Meshtastic DM bridge (only active when enabled AND TX armed).
     {
@@ -1262,6 +1321,8 @@ async fn main() {
         .route("/smart-sorter", get(serve_smart_sorter))
         .route("/games", get(serve_games_library))
         .route("/hrpc/v1/manifest", get(get_manifest))
+        .route("/hrpc/v1/kb", get(fleet_kb::serve_kb_json))
+        .route("/hrpc/v1/kb.txt", get(fleet_kb::serve_kb_txt))
         .route("/hrpc/v1/setup/status", get(setup::get_setup_status))
         .route("/hrpc/v1/setup/verify", post(setup::post_setup_verify))
         .route("/hrpc/v1/setup/wifi/scan", post(setup::post_wifi_scan))

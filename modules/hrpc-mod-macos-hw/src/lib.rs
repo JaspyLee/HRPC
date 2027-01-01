@@ -3,6 +3,7 @@
 //! Zero x86/AMD/ASUS/NVIDIA probes, zero `sudo`/`powermetrics`, and zero TCC prompts.
 //! Automatically registers on macOS and returns `None` on all other operating systems.
 
+pub mod macos_ai;
 pub mod sensors;
 
 use hrpc_core::{HrpcConfig, ModuleManager};
@@ -523,6 +524,10 @@ pub fn register_macos_modules(
             role: Mutex::new(SlotRole::Standby),
         }),
         cfg.default_module_enabled("ops", true),
+    );
+    mgr.register(
+        crate::macos_ai::make_macos_ai_module(),
+        cfg.default_module_enabled("macos_ai", true),
     );
 
     Some(summary)
