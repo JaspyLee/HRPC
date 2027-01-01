@@ -74,3 +74,4 @@ RyzenSMU.bin
 *.bundle
 *.bkp
 *.log
+!crates/hrpc-web/web/module_heroes/*.webp
