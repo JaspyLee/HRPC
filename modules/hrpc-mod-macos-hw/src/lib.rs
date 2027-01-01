@@ -3,7 +3,9 @@
 //! Zero x86/AMD/ASUS/NVIDIA probes, zero `sudo`/`powermetrics`, and zero TCC prompts.
 //! Automatically registers on macOS and returns `None` on all other operating systems.
 
+pub mod mac_gaming;
 pub mod macos_ai;
+pub mod peripherals;
 pub mod sensors;
 
 use hrpc_core::{HrpcConfig, ModuleManager};
@@ -13,7 +15,7 @@ use std::sync::Arc;
 
 #[cfg(not(target_os = "macos"))]
 pub fn register_macos_modules(
-    _mgr: &ModuleManager,
+    _mgr: &Arc<ModuleManager>,
     _power: Arc<PowerModule>,
     _cfg: &HrpcConfig,
 ) -> Option<HardwareSummary> {
@@ -22,7 +24,7 @@ pub fn register_macos_modules(
 
 #[cfg(target_os = "macos")]
 pub fn register_macos_modules(
-    mgr: &ModuleManager,
+    mgr: &Arc<ModuleManager>,
     power: Arc<PowerModule>,
     cfg: &HrpcConfig,
 ) -> Option<HardwareSummary> {
@@ -528,6 +530,14 @@ pub fn register_macos_modules(
     mgr.register(
         crate::macos_ai::make_macos_ai_module(),
         cfg.default_module_enabled("macos_ai", true),
+    );
+    mgr.register(
+        crate::peripherals::make_macos_peripherals_module(),
+        cfg.default_module_enabled("peripherals", true),
+    );
+    mgr.register(
+        crate::mac_gaming::make_macos_gaming_module(Arc::downgrade(mgr)),
+        cfg.default_module_enabled("mac_gaming", true),
     );
 
     Some(summary)

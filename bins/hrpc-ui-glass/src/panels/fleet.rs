@@ -1096,7 +1096,7 @@ impl FleetPanel {
         let rows = summarize_fleet_oem_updates(ctx.snap);
         let total_pending: u64 = rows.iter().map(|r| r.pending_count).sum();
         ui.horizontal_wrap(|ui| {
-            ui.heading("OEM Firmware & Drivers (Fleet)");
+            ui.heading("Firmware & Driver Advisors (Fleet)");
             ui.space(8.0);
             if total_pending > 0 {
                 badge_pill(
@@ -1109,7 +1109,7 @@ impl FleetPanel {
             }
         });
         ui.secondary(
-            "Lightweight read-only advisories across ASUS ROG, Dell Precision (LVFS), NVIDIA, Linux OEM frameworks, and macOS.",
+            "Lightweight read-only firmware, driver, and OS update advisories aggregated across enabled fleet advisor modules.",
         );
         ui.separator();
         for row in rows {
@@ -1144,15 +1144,20 @@ impl FleetPanel {
                 }
                 ui.space(6.0);
                 if ui.button("Check").clicked() {
-                    ctx.client.call_rpc_on(
-                        row.target_node.clone(),
-                        "oem_updates.check",
-                        serde_json::json!({ "force": true }),
-                        Some(format!("OEM check started on {}", row.name)),
-                        true,
-                    );
+                    for aid in &row.advisor_ids {
+                        ctx.client.call_rpc_on(
+                            row.target_node.clone(),
+                            &format!("{aid}.check"),
+                            serde_json::json!({ "force": true }),
+                            Some(format!("Update check ({aid}) started on {}", row.name)),
+                            true,
+                        );
+                    }
                 }
             });
+            if !row.advisor_ids.is_empty() {
+                ui.caption(&format!("  Advisors: {}", row.advisor_ids.join(", ")));
+            }
         }
     }
 
@@ -1257,8 +1262,10 @@ impl GlassPanel for FleetPanel {
         if snap.module_enabled("update") {
             out.push("update.status");
         }
-        if snap.module_enabled("oem_updates") {
-            out.push("oem_updates.status");
+        for aid in UPDATE_ADVISOR_IDS {
+            if snap.module_enabled(aid) {
+                out.push(advisor_status_method(aid));
+            }
         }
         out
     }
@@ -1280,9 +1287,11 @@ impl GlassPanel for FleetPanel {
                 out.push((target, "lora_mesh.messages".to_string()));
             }
         }
-        for host in snap.fleet_hosts_for_module("oem_updates", "oem_updates") {
+        for host in collect_advisor_hosts(snap) {
             if host.target_node.is_some() {
-                out.push((host.target_node, "oem_updates.status".to_string()));
+                for aid in host.advisor_ids {
+                    out.push((host.target_node.clone(), format!("{aid}.status")));
+                }
             }
         }
         out
@@ -1318,7 +1327,7 @@ impl GlassPanel for FleetPanel {
                 min_width_pt: 360.0,
             });
         }
-        let has_oem = !ctx.snap.fleet_hosts_for_module("oem_updates", "oem_updates").is_empty();
+        let has_oem = !collect_advisor_hosts(ctx.snap).is_empty();
         if has_oem {
             specs.push(TileSpec {
                 id: "fleet_oem_updates",
@@ -1349,6 +1358,88 @@ impl GlassPanel for FleetPanel {
     }
 }
 
+const UPDATE_ADVISOR_IDS: &[&str] = &[
+    "asus_updates",
+    "nvidia_updates",
+    "lvfs_updates",
+    "bazzite_updates",
+    "macos_updates",
+    "oem_updates",
+];
+
+fn advisor_status_method(id: &str) -> &'static str {
+    match id {
+        "asus_updates" => "asus_updates.status",
+        "nvidia_updates" => "nvidia_updates.status",
+        "lvfs_updates" => "lvfs_updates.status",
+        "bazzite_updates" => "bazzite_updates.status",
+        "macos_updates" => "macos_updates.status",
+        _ => "oem_updates.status",
+    }
+}
+
+struct AdvisorHost {
+    display_name: String,
+    target_node: Option<String>,
+    is_external: bool,
+    os: String,
+    advisor_ids: Vec<String>,
+}
+
+fn collect_advisor_hosts(snap: &UiSnapshot) -> Vec<AdvisorHost> {
+    let mut out = Vec::new();
+    let local_ids: Vec<String> = UPDATE_ADVISOR_IDS
+        .iter()
+        .filter(|id| snap.module_enabled(id))
+        .map(|s| (*s).to_string())
+        .collect();
+    if !local_ids.is_empty() {
+        let display_name = snap
+            .manifest
+            .as_ref()
+            .map(|m| m.hostname.clone())
+            .unwrap_or_else(|| "Local".into());
+        let os = snap
+            .manifest
+            .as_ref()
+            .map(|m| m.os.clone())
+            .unwrap_or_else(|| hrpc_hal::os_name().into());
+        out.push(AdvisorHost {
+            display_name,
+            target_node: None,
+            is_external: false,
+            os,
+            advisor_ids: local_ids,
+        });
+    }
+    let self_node_id = snap.manifest.as_ref().map(|m| m.node_id.as_str());
+    for peer in &snap.peers {
+        if !peer.online {
+            continue;
+        }
+        if let (Some(pid), Some(sid)) = (peer.node_id.as_deref(), self_node_id)
+            && pid == sid
+        {
+            continue;
+        }
+        let ids: Vec<String> = UPDATE_ADVISOR_IDS
+            .iter()
+            .filter(|id| peer.modules.iter().any(|m| m.id == **id && m.enabled))
+            .map(|s| (*s).to_string())
+            .collect();
+        if !ids.is_empty() {
+            out.push(AdvisorHost {
+                display_name: peer.name.clone(),
+                target_node: Some(peer.name.clone()),
+                is_external: true,
+                os: peer.os.clone(),
+                advisor_ids: ids,
+            });
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct FleetOemEntry {
     pub name: String,
@@ -1362,53 +1453,80 @@ pub struct FleetOemEntry {
     pub loading: bool,
     pub checked: bool,
     pub top_pending: Option<String>,
+    pub advisor_ids: Vec<String>,
 }
 
 pub fn summarize_fleet_oem_updates(snap: &UiSnapshot) -> Vec<FleetOemEntry> {
-    let hosts = snap.fleet_hosts_for_module("oem_updates", "oem_updates");
+    let hosts = collect_advisor_hosts(snap);
     let mut rows = Vec::with_capacity(hosts.len());
     for h in hosts {
-        let data = snap.rpc_for(h.target_node.as_deref(), "oem_updates.status");
-        let vendor = data
-            .and_then(|v| v.pointer("/platform/vendor").and_then(|x| x.as_str()))
-            .unwrap_or(&h.os)
-            .to_string();
-        let model = data
-            .and_then(|v| v.pointer("/platform/model").and_then(|x| x.as_str()))
-            .unwrap_or("—")
-            .to_string();
-        let bios_version = data
-            .and_then(|v| v.pointer("/platform/bios_version").and_then(|x| x.as_str()))
-            .unwrap_or("—")
-            .to_string();
-        let pending_count = data
-            .and_then(|v| v.get("pending_count").and_then(|x| x.as_u64()))
-            .unwrap_or(0);
-        let bios_pending = data
-            .and_then(|v| v.get("bios_pending").and_then(|x| x.as_bool()))
-            .unwrap_or(false);
-        let loading = data
-            .and_then(|v| v.get("loading").and_then(|x| x.as_bool()))
-            .unwrap_or(false);
-        let checked = data
-            .and_then(|v| v.get("last_checked_epoch_s").and_then(|x| x.as_u64()))
-            .unwrap_or(0)
-            > 0;
-        let top_pending = data
-            .and_then(|v| v.get("top_pending").and_then(|x| x.as_str()))
-            .map(|s| s.to_string());
+        let mut vendor: Option<String> = None;
+        let mut model: Option<String> = None;
+        let mut bios_version: Option<String> = None;
+        let mut pending_count = 0u64;
+        let mut bios_pending = false;
+        let mut loading = false;
+        let mut checked = false;
+        let mut top_bios: Option<String> = None;
+        let mut top_other: Option<String> = None;
+
+        for aid in &h.advisor_ids {
+            let method = format!("{aid}.status");
+            let Some(data) = snap.rpc_for(h.target_node.as_deref(), &method) else {
+                continue;
+            };
+            if vendor.is_none() {
+                vendor = data
+                    .pointer("/platform/vendor")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+            }
+            if model.is_none() {
+                model = data
+                    .pointer("/platform/model")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+            }
+            if bios_version.is_none() {
+                bios_version = data
+                    .pointer("/platform/bios_version")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+            }
+            let p = data.get("pending_count").and_then(|x| x.as_u64()).unwrap_or(0);
+            let bp = data.get("bios_pending").and_then(|x| x.as_bool()).unwrap_or(false);
+            pending_count += p;
+            bios_pending |= bp;
+            loading |= data.get("loading").and_then(|x| x.as_bool()).unwrap_or(false);
+            checked |= data
+                .get("last_checked_epoch_s")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0)
+                > 0;
+            if p > 0
+                && let Some(top) = data.get("top_pending").and_then(|x| x.as_str())
+            {
+                if bp && top_bios.is_none() {
+                    top_bios = Some(top.to_string());
+                } else if top_other.is_none() {
+                    top_other = Some(top.to_string());
+                }
+            }
+        }
+
         rows.push(FleetOemEntry {
             name: h.display_name,
             target_node: h.target_node,
             is_external: h.is_external,
-            vendor,
-            model,
-            bios_version,
+            vendor: vendor.unwrap_or(h.os),
+            model: model.unwrap_or_else(|| "—".into()),
+            bios_version: bios_version.unwrap_or_else(|| "—".into()),
             pending_count,
             bios_pending,
             loading,
             checked,
-            top_pending,
+            top_pending: top_bios.or(top_other),
+            advisor_ids: h.advisor_ids,
         });
     }
     rows
@@ -1511,19 +1629,35 @@ mod tests {
                 fleet_address: None,
                 fleet_dns_name: None,
                 serve_routes: Default::default(),
+                workload_quiesced: false,
+                workload_reason: None,
             }),
-            modules: vec![hrpc_proto::ModuleStatus {
-                id: "oem_updates".into(),
-                name: "OEM & Driver Advisor".into(),
-                category: "Operations".into(),
-                version: "0.1.0".into(),
-                description: String::new(),
-                enabled: true,
-                state: hrpc_proto::ModuleState::Active,
-                exclusive_hardware: false,
-                capabilities: vec!["oem_updates".into()],
-                last_error: None,
-            }],
+            modules: vec![
+                hrpc_proto::ModuleStatus {
+                    id: "asus_updates".into(),
+                    name: "ASUS Firmware & Driver Advisor".into(),
+                    category: "Hardware / Updates".into(),
+                    version: "0.2.0".into(),
+                    description: String::new(),
+                    enabled: true,
+                    state: hrpc_proto::ModuleState::Active,
+                    exclusive_hardware: false,
+                    capabilities: vec!["asus_updates".into(), "update_advisor".into()],
+                    last_error: None,
+                },
+                hrpc_proto::ModuleStatus {
+                    id: "nvidia_updates".into(),
+                    name: "NVIDIA GPU Driver Advisor".into(),
+                    category: "Hardware / Updates".into(),
+                    version: "0.2.0".into(),
+                    description: String::new(),
+                    enabled: true,
+                    state: hrpc_proto::ModuleState::Active,
+                    exclusive_hardware: false,
+                    capabilities: vec!["nvidia_updates".into(), "update_advisor".into()],
+                    last_error: None,
+                },
+            ],
             peers: vec![hrpc_proto::PeerInfo {
                 name: "player-2".into(),
                 address: "100.87.17.5".into(),
@@ -1534,17 +1668,17 @@ mod tests {
                 node_id: Some("p2-1".into()),
                 port: 7472,
                 rtt_ms: Some(5),
-                capabilities: vec!["oem_updates".into()],
+                capabilities: vec!["lvfs_updates".into(), "update_advisor".into()],
                 modules: vec![hrpc_proto::ModuleStatus {
-                    id: "oem_updates".into(),
-                    name: "OEM & Driver Advisor".into(),
-                    category: "Operations".into(),
-                    version: "0.1.0".into(),
+                    id: "lvfs_updates".into(),
+                    name: "LVFS Firmware Advisor".into(),
+                    category: "OS / Updates".into(),
+                    version: "0.2.0".into(),
                     description: String::new(),
                     enabled: true,
                     state: hrpc_proto::ModuleState::Active,
                     exclusive_hardware: false,
-                    capabilities: vec!["oem_updates".into()],
+                    capabilities: vec!["lvfs_updates".into(), "update_advisor".into()],
                     last_error: None,
                 }],
                 update: None,
@@ -1555,7 +1689,7 @@ mod tests {
             ..Default::default()
         };
         snap.rpc_cache.insert(
-            "oem_updates.status".into(),
+            "asus_updates.status".into(),
             json!({
                 "platform": { "vendor": "ASUS", "model": "B650E-I", "bios_version": "3854" },
                 "pending_count": 1,
@@ -1566,7 +1700,18 @@ mod tests {
             }),
         );
         snap.rpc_cache.insert(
-            "player-2::oem_updates.status".into(),
+            "nvidia_updates.status".into(),
+            json!({
+                "platform": { "vendor": "ASUS", "model": "B650E-I", "bios_version": "3854" },
+                "pending_count": 1,
+                "bios_pending": false,
+                "loading": false,
+                "last_checked_epoch_s": 1000,
+                "top_pending": "WHQL Driver 622.00"
+            }),
+        );
+        snap.rpc_cache.insert(
+            "player-2::lvfs_updates.status".into(),
             json!({
                 "platform": { "vendor": "Dell", "model": "Precision Tower 3430", "bios_version": "1.40.1" },
                 "pending_count": 0,
@@ -1579,11 +1724,14 @@ mod tests {
         let rows = summarize_fleet_oem_updates(&snap);
         assert_eq!(rows.len(), 2);
         assert!(!rows[0].is_external);
-        assert_eq!(rows[0].pending_count, 1);
+        assert_eq!(rows[0].pending_count, 2);
         assert!(rows[0].bios_pending);
+        assert_eq!(rows[0].top_pending.as_deref(), Some("BIOS 4017"));
+        assert_eq!(rows[0].advisor_ids, vec!["asus_updates", "nvidia_updates"]);
         assert!(rows[1].is_external);
         assert_eq!(rows[1].vendor, "Dell");
         assert!(rows[1].checked);
+        assert_eq!(rows[1].advisor_ids, vec!["lvfs_updates"]);
     }
 
     #[test]
@@ -1642,6 +1790,8 @@ mod tests {
                 fleet_address: None,
                 fleet_dns_name: None,
                 serve_routes: Default::default(),
+                workload_quiesced: false,
+                workload_reason: None,
             }),
             peers: vec![
                 hrpc_proto::PeerInfo {

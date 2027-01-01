@@ -1,5 +1,5 @@
-//! Core data types, platform detection, configuration, and persisted cache for
-//! the cross-OS HRPC OEM Firmware, Driver & Framework Update Advisor.
+//! Core data types, platform detection, advisor kinds, configuration, and persisted cache for
+//! the cross-OS HRPC single-purpose firmware, driver & OS update advisor modules.
 
 use hrpc_proto::HardwareSummary;
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,142 @@ pub const DEFAULT_POLL_INTERVAL_HOURS: u64 = 24;
 pub const MIN_POLL_INTERVAL_HOURS: u64 = 1;
 pub const MAX_POLL_INTERVAL_HOURS: u64 = 168;
 pub const DEFAULT_STARTUP_DELAY_SECS: u64 = 900;
+
+/// Module IDs of the five single-purpose update advisor modules.
+pub const UPDATE_ADVISOR_IDS: &[&str] = &[
+    "asus_updates",
+    "nvidia_updates",
+    "lvfs_updates",
+    "bazzite_updates",
+    "macos_updates",
+];
+
+/// Distinct single-purpose firmware, driver, and OS update advisor kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdvisorKind {
+    Asus,
+    Nvidia,
+    Lvfs,
+    Bazzite,
+    Macos,
+}
+
+impl AdvisorKind {
+    pub fn all() -> &'static [AdvisorKind] {
+        &[
+            Self::Asus,
+            Self::Nvidia,
+            Self::Lvfs,
+            Self::Bazzite,
+            Self::Macos,
+        ]
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim() {
+            "asus_updates" => Some(Self::Asus),
+            "nvidia_updates" => Some(Self::Nvidia),
+            "lvfs_updates" => Some(Self::Lvfs),
+            "bazzite_updates" => Some(Self::Bazzite),
+            "macos_updates" => Some(Self::Macos),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Asus => "asus_updates",
+            Self::Nvidia => "nvidia_updates",
+            Self::Lvfs => "lvfs_updates",
+            Self::Bazzite => "bazzite_updates",
+            Self::Macos => "macos_updates",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Asus => "ASUS Firmware & Driver Advisor",
+            Self::Nvidia => "NVIDIA GPU Driver Advisor",
+            Self::Lvfs => "LVFS Firmware Advisor",
+            Self::Bazzite => "Bazzite & Handheld OS Advisor",
+            Self::Macos => "macOS & Homebrew Advisor",
+        }
+    }
+
+    pub fn category(self) -> &'static str {
+        match self {
+            Self::Asus | Self::Nvidia => "Hardware / Updates",
+            Self::Lvfs | Self::Bazzite | Self::Macos => "OS / Updates",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Asus => "Lightweight read-only advisor polling official ASUS BIOS and component driver endpoints for ASUS motherboards, laptops, and handhelds.",
+            Self::Nvidia => "Lightweight read-only advisor comparing the installed NVIDIA GPU driver against official WHQL or Linux releases.",
+            Self::Lvfs => "Lightweight read-only Linux Vendor Firmware Service advisor querying fwupdmgr for pending UEFI/BIOS, storage, and dock firmware.",
+            Self::Bazzite => "Lightweight read-only advisor checking rpm-ostree immutable OS images and Linux handheld/vendor frameworks (hhd, asusctl, supergfxctl).",
+            Self::Macos => "Zero-network macOS Software Update plist monitor with optional active scan and read-only Homebrew outdated index check.",
+        }
+    }
+
+    pub fn capabilities(self) -> Vec<String> {
+        let extra = match self {
+            Self::Asus => "bios_advisor",
+            Self::Nvidia => "driver_advisor",
+            Self::Lvfs => "firmware_advisory",
+            Self::Bazzite => "framework_advisor",
+            Self::Macos => "os_advisor",
+        };
+        vec![
+            self.id().to_string(),
+            "update_advisor".to_string(),
+            extra.to_string(),
+        ]
+    }
+
+    pub fn is_os_compatible(self, os: &str) -> bool {
+        match self {
+            Self::Asus | Self::Nvidia => os.eq_ignore_ascii_case("windows") || os.eq_ignore_ascii_case("linux"),
+            Self::Lvfs | Self::Bazzite => os.eq_ignore_ascii_case("linux"),
+            Self::Macos => os.eq_ignore_ascii_case("macos"),
+        }
+    }
+
+    pub fn is_applicable(self, platform: &OemPlatformInfo) -> bool {
+        match self {
+            Self::Asus => platform.is_asus(),
+            Self::Nvidia => platform.has_nvidia_gpu(),
+            Self::Lvfs => platform.os.eq_ignore_ascii_case("linux") && has_binary("fwupdmgr"),
+            Self::Bazzite => {
+                platform.os.eq_ignore_ascii_case("linux")
+                    && (platform.is_immutable_linux
+                        || has_binary("hhd")
+                        || has_binary("asusctl")
+                        || has_binary("supergfxctl"))
+            }
+            Self::Macos => platform.os.eq_ignore_ascii_case("macos"),
+        }
+    }
+}
+
+fn has_binary(bin: &str) -> bool {
+    if ["/usr/bin", "/bin", "/usr/local/bin", "/usr/sbin", "/sbin"]
+        .iter()
+        .any(|dir| std::path::Path::new(dir).join(bin).exists())
+    {
+        return true;
+    }
+    if let Some(path_env) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            if dir.join(bin).exists() {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 pub fn epoch_now() -> u64 {
     SystemTime::now()
@@ -259,6 +395,7 @@ pub struct OemUpdatesConfig {
     pub startup_delay_secs: u64,
     pub skip_on_battery: bool,
     pub skip_off_grid: bool,
+    pub skip_when_busy: bool,
     pub emit_wire_notices: bool,
     pub check_homebrew: bool,
     pub allow_macos_network_scan: bool,
@@ -271,6 +408,7 @@ impl Default for OemUpdatesConfig {
             startup_delay_secs: DEFAULT_STARTUP_DELAY_SECS,
             skip_on_battery: true,
             skip_off_grid: true,
+            skip_when_busy: true,
             emit_wire_notices: true,
             check_homebrew: true,
             allow_macos_network_scan: false,
@@ -303,10 +441,27 @@ pub struct OemUpdatesCache {
     pub config: OemUpdatesConfig,
 }
 
-/// Optional runtime interlock callbacks wired by `hrpcd` from HAL, power, and energy modules.
+/// Optional runtime interlock callbacks wired by `hrpcd` from HAL, power, energy, and compute modules.
 pub struct OemInterlockHooks {
     pub is_on_battery: Arc<dyn Fn() -> bool + Send + Sync>,
     pub is_off_grid: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub is_busy: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl OemInterlockHooks {
+    pub fn clone_hooks(&self) -> Self {
+        Self {
+            is_on_battery: Arc::clone(&self.is_on_battery),
+            is_off_grid: Arc::clone(&self.is_off_grid),
+            is_busy: Arc::clone(&self.is_busy),
+        }
+    }
+}
+
+impl Clone for OemInterlockHooks {
+    fn clone(&self) -> Self {
+        self.clone_hooks()
+    }
 }
 
 impl Default for OemInterlockHooks {
@@ -314,6 +469,7 @@ impl Default for OemInterlockHooks {
         Self {
             is_on_battery: Arc::new(hrpc_hal::is_on_battery),
             is_off_grid: Arc::new(|| false),
+            is_busy: Arc::new(|| false),
         }
     }
 }

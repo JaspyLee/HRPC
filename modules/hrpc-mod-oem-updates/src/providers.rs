@@ -10,8 +10,8 @@
 
 use crate::http::{build_http_client, fetch_text_cached, FetchOutcome};
 use crate::types::{
-    epoch_now, HttpCacheMeta, OemItemStatus, OemPlatformInfo, OemUpdateCategory, OemUpdateItem,
-    OemUpdatesConfig, ProviderRunSummary, SupportLink,
+    epoch_now, AdvisorKind, HttpCacheMeta, OemItemStatus, OemPlatformInfo, OemUpdateCategory,
+    OemUpdateItem, OemUpdatesConfig, ProviderRunSummary, SupportLink,
 };
 use crate::version::{
     asus_bios_endpoint, compare_versions, dell_support_url, is_bloatware_title, make_item_id,
@@ -1550,74 +1550,8 @@ fn run_macos_updates(ctx: &ProviderContext<'_>) -> Option<(Vec<OemUpdateItem>, P
     ))
 }
 
-/// Runs all matching OEM/driver/framework providers for the local host and drops the HTTP client
-/// immediately upon return.
-pub fn run_all_providers(
-    ctx: &mut ProviderContext<'_>,
-) -> (Vec<OemUpdateItem>, Vec<ProviderRunSummary>, Vec<SupportLink>) {
-    let mut all_items = Vec::new();
-    let mut summaries = Vec::new();
-    let mut links = Vec::new();
-    let mut client_slot: Option<Client> = None;
-
-    // Platform support links
-    if let Some(dell_url) = dell_support_url(&ctx.platform.model) {
-        links.push(SupportLink {
-            label: format!("Dell Support ({})", ctx.platform.model),
-            url: dell_url,
-        });
-    }
-    if ctx.platform.has_nvidia_gpu() {
-        links.push(SupportLink {
-            label: "NVIDIA Drivers".into(),
-            url: "https://www.nvidia.com/en-us/drivers/".into(),
-        });
-    }
-
-    let asus_support = if ctx.platform.is_asus() {
-        let (ms, _) = parse_asus_bios_and_model(&ctx.platform.bios_version, &ctx.platform.model);
-        asus_bios_endpoint(&ms, &ctx.platform.model)
-            .map(|(_, s)| s)
-            .unwrap_or_else(|| "https://rog.asus.com/support/".into())
-    } else {
-        "https://rog.asus.com/support/".into()
-    };
-
-    if let Some((items, sum)) = run_asus_windows(ctx, &asus_support) {
-        all_items.extend(items);
-        summaries.push(sum);
-    }
-
-    if let Some((items, sum, link)) = run_asus_bios(ctx, &mut client_slot) {
-        all_items.extend(items);
-        summaries.push(sum);
-        if let Some(l) = link {
-            links.push(l);
-        }
-    }
-
-    if let Some((items, sum)) = run_lvfs_fwupd(ctx) {
-        all_items.extend(items);
-        summaries.push(sum);
-    }
-
-    if let Some((items, sum)) = run_nvidia_driver(ctx, &mut client_slot) {
-        all_items.extend(items);
-        summaries.push(sum);
-    }
-
-    if let Some((items, sum)) = run_linux_oem_frameworks(ctx, &mut client_slot) {
-        all_items.extend(items);
-        summaries.push(sum);
-    }
-
-    if let Some((items, sum)) = run_macos_updates(ctx) {
-        all_items.extend(items);
-        summaries.push(sum);
-    }
-
-    // Sort: UpdateAvailable first (critical/BIOS first), then UpToDate, then Advisory.
-    all_items.sort_by(|a, b| {
+fn sort_items(items: &mut [OemUpdateItem]) {
+    items.sort_by(|a, b| {
         let sr = |s: OemItemStatus| match s {
             OemItemStatus::UpdateAvailable => 0u8,
             OemItemStatus::Advisory => 1u8,
@@ -1629,7 +1563,99 @@ pub fn run_all_providers(
             .then_with(|| a.category.label().cmp(b.category.label()))
             .then_with(|| a.title.cmp(&b.title))
     });
+}
 
+/// Runs only the provider(s) belonging to a single `AdvisorKind` and drops the HTTP client
+/// immediately upon return.
+pub fn run_provider_for_kind(
+    kind: AdvisorKind,
+    ctx: &mut ProviderContext<'_>,
+) -> (Vec<OemUpdateItem>, Vec<ProviderRunSummary>, Vec<SupportLink>) {
+    let mut all_items = Vec::new();
+    let mut summaries = Vec::new();
+    let mut links = Vec::new();
+    let mut client_slot: Option<Client> = None;
+
+    match kind {
+        AdvisorKind::Asus => {
+            let asus_support = if ctx.platform.is_asus() {
+                let (ms, _) = parse_asus_bios_and_model(&ctx.platform.bios_version, &ctx.platform.model);
+                asus_bios_endpoint(&ms, &ctx.platform.model)
+                    .map(|(_, s)| s)
+                    .unwrap_or_else(|| "https://rog.asus.com/support/".into())
+            } else {
+                "https://rog.asus.com/support/".into()
+            };
+
+            if let Some((items, sum)) = run_asus_windows(ctx, &asus_support) {
+                all_items.extend(items);
+                summaries.push(sum);
+            }
+            if let Some((items, sum, link)) = run_asus_bios(ctx, &mut client_slot) {
+                all_items.extend(items);
+                summaries.push(sum);
+                if let Some(l) = link {
+                    links.push(l);
+                }
+            }
+        }
+        AdvisorKind::Nvidia => {
+            if ctx.platform.has_nvidia_gpu() {
+                links.push(SupportLink {
+                    label: "NVIDIA Drivers".into(),
+                    url: "https://www.nvidia.com/en-us/drivers/".into(),
+                });
+            }
+            if let Some((items, sum)) = run_nvidia_driver(ctx, &mut client_slot) {
+                all_items.extend(items);
+                summaries.push(sum);
+            }
+        }
+        AdvisorKind::Lvfs => {
+            if let Some(dell_url) = dell_support_url(&ctx.platform.model) {
+                links.push(SupportLink {
+                    label: format!("Dell Support ({})", ctx.platform.model),
+                    url: dell_url,
+                });
+            }
+            if let Some((items, sum)) = run_lvfs_fwupd(ctx) {
+                all_items.extend(items);
+                summaries.push(sum);
+            }
+        }
+        AdvisorKind::Bazzite => {
+            if let Some((items, sum)) = run_linux_oem_frameworks(ctx, &mut client_slot) {
+                all_items.extend(items);
+                summaries.push(sum);
+            }
+        }
+        AdvisorKind::Macos => {
+            if let Some((items, sum)) = run_macos_updates(ctx) {
+                all_items.extend(items);
+                summaries.push(sum);
+            }
+        }
+    }
+
+    sort_items(&mut all_items);
+    (all_items, summaries, links)
+}
+
+/// Runs all matching OEM/driver/framework providers for the local host and drops the HTTP client
+/// immediately upon return.
+pub fn run_all_providers(
+    ctx: &mut ProviderContext<'_>,
+) -> (Vec<OemUpdateItem>, Vec<ProviderRunSummary>, Vec<SupportLink>) {
+    let mut all_items = Vec::new();
+    let mut summaries = Vec::new();
+    let mut links = Vec::new();
+    for kind in AdvisorKind::all() {
+        let (items, sums, lks) = run_provider_for_kind(*kind, ctx);
+        all_items.extend(items);
+        summaries.extend(sums);
+        links.extend(lks);
+    }
+    sort_items(&mut all_items);
     (all_items, summaries, links)
 }
 

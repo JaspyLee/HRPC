@@ -1,10 +1,12 @@
-//! Cross-OS OEM Firmware, Component Driver & Framework Update Advisor (`hrpc-mod-oem-updates`).
+//! Single-Purpose Firmware, Component Driver & OS Update Advisors (`hrpc-mod-oem-updates`).
 //!
-//! - Ultra-lightweight: defaults to a 24-hour poll cadence with a 15-minute startup delay,
-//!   conditional HTTP (`If-None-Match` / `If-Modified-Since`), lazy per-check HTTP client,
-//!   and persisted JSON cache so daemon restarts and A/B hot-swaps never re-hammer servers.
-//! - Strictly read-only advisory: never flashes BIOS or installs drivers automatically.
-//! - Emits concise deduped `BIOS_UPD` / `OEM_UPD` notices to Fleet Wire (`hrpc-mod-wire`).
+//! Exposes five independent, lightweight read-only `HrpcModule` implementations sharing the
+//! same conditional-HTTP/ETag cache, battery/off-grid interlocks, and Fleet Wire emitter:
+//! - `asus_updates`    — ASUS motherboard/ROG BIOS & component drivers
+//! - `nvidia_updates`  — NVIDIA GPU WHQL / Linux driver release advisor
+//! - `lvfs_updates`    — Linux Vendor Firmware Service (`fwupdmgr`) advisor
+//! - `bazzite_updates` — `rpm-ostree` immutable OS & Linux handheld frameworks (`hhd`/`asusctl`/`supergfxctl`)
+//! - `macos_updates`   — macOS Software Update plist monitor + optional Homebrew outdated check
 
 pub mod http;
 pub mod providers;
@@ -12,14 +14,15 @@ pub mod types;
 pub mod version;
 
 pub use types::{
-    detect_platform_info, OemInterlockHooks, OemItemStatus, OemPlatformInfo, OemUpdateCategory,
-    OemUpdateItem, OemUpdatesCache, OemUpdatesConfig, ProviderRunSummary, SupportLink,
+    detect_platform_info, AdvisorKind, OemInterlockHooks, OemItemStatus, OemPlatformInfo,
+    OemUpdateCategory, OemUpdateItem, OemUpdatesCache, OemUpdatesConfig, ProviderRunSummary,
+    SupportLink, UPDATE_ADVISOR_IDS,
 };
 
 use hrpc_core::{HrpcConfig, HrpcModule, ModuleManager};
 use hrpc_proto::{HardwareSummary, ModuleDescriptor, ModuleState, SlotRole};
 use parking_lot::Mutex;
-use providers::{run_all_providers, ProviderContext};
+use providers::{run_provider_for_kind, ProviderContext};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,8 +34,10 @@ use types::epoch_now;
 
 const SCHEDULER_TICK_SECS: u64 = 30;
 
-fn default_cache_path() -> PathBuf {
-    hrpc_hal::data_dir().join("state").join("oem_updates_cache.json")
+fn default_cache_path(kind: AdvisorKind) -> PathBuf {
+    hrpc_hal::data_dir()
+        .join("state")
+        .join(format!("{}_cache.json", kind.id()))
 }
 
 fn load_cache(path: &Path) -> OemUpdatesCache {
@@ -54,29 +59,83 @@ fn save_cache(path: &Path, cache: &OemUpdatesCache) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| format!("commit cache: {e}"))
 }
 
-fn apply_config_overrides(cfg: &mut OemUpdatesConfig, hrpc_cfg: &HrpcConfig) {
-    if let Some(h) = hrpc_cfg.module_u64("oem_updates", "poll_interval_hours") {
+fn apply_config_overrides(cfg: &mut OemUpdatesConfig, hrpc_cfg: &HrpcConfig, kind: AdvisorKind) {
+    let id = kind.id();
+    let get_u64 = |key: &str| {
+        hrpc_cfg
+            .module_u64(id, key)
+            .or_else(|| hrpc_cfg.module_u64("oem_updates", key))
+    };
+    let get_bool = |key: &str| {
+        hrpc_cfg
+            .module_bool(id, key)
+            .or_else(|| hrpc_cfg.module_bool("oem_updates", key))
+    };
+    if let Some(h) = get_u64("poll_interval_hours") {
         cfg.poll_interval_hours = h;
     }
-    if let Some(d) = hrpc_cfg.module_u64("oem_updates", "startup_delay_secs") {
+    if let Some(d) = get_u64("startup_delay_secs") {
         cfg.startup_delay_secs = d;
     }
-    if let Some(b) = hrpc_cfg.module_bool("oem_updates", "skip_on_battery") {
+    if let Some(b) = get_bool("skip_on_battery") {
         cfg.skip_on_battery = b;
     }
-    if let Some(b) = hrpc_cfg.module_bool("oem_updates", "skip_off_grid") {
+    if let Some(b) = get_bool("skip_off_grid") {
         cfg.skip_off_grid = b;
     }
-    if let Some(b) = hrpc_cfg.module_bool("oem_updates", "emit_wire_notices") {
+    if let Some(b) = get_bool("skip_when_busy") {
+        cfg.skip_when_busy = b;
+    }
+    if let Some(b) = get_bool("emit_wire_notices") {
         cfg.emit_wire_notices = b;
     }
-    if let Some(b) = hrpc_cfg.module_bool("oem_updates", "check_homebrew") {
+    if let Some(b) = get_bool("check_homebrew") {
         cfg.check_homebrew = b;
     }
-    if let Some(b) = hrpc_cfg.module_bool("oem_updates", "allow_macos_network_scan") {
+    if let Some(b) = get_bool("allow_macos_network_scan") {
         cfg.allow_macos_network_scan = b;
     }
     cfg.clamp();
+}
+
+/// Returns the advisor kinds detected as applicable to `hw` on the current host.
+pub fn applicable_kinds(hw: &HardwareSummary) -> Vec<AdvisorKind> {
+    let platform = detect_platform_info(hw);
+    AdvisorKind::all()
+        .iter()
+        .copied()
+        .filter(|k| k.is_applicable(&platform))
+        .collect()
+}
+
+/// Registers every applicable (or explicitly enabled) single-purpose update advisor module.
+pub fn register_applicable_advisors(
+    hrpc_cfg: &HrpcConfig,
+    hw: &HardwareSummary,
+    modules: &Arc<ModuleManager>,
+    hooks: OemInterlockHooks,
+) -> Vec<Arc<OemUpdatesModule>> {
+    let platform = detect_platform_info(hw);
+    let mut registered = Vec::new();
+    for kind in AdvisorKind::all().iter().copied() {
+        let explicit = hrpc_cfg.module_enabled(kind.id());
+        if !kind.is_applicable(&platform) && explicit != Some(true) {
+            continue;
+        }
+        let enabled = explicit
+            .or_else(|| hrpc_cfg.module_enabled("oem_updates"))
+            .unwrap_or(true);
+        let m = OemUpdatesModule::new_for_kind(
+            kind,
+            hrpc_cfg,
+            hw,
+            Arc::clone(modules),
+            hooks.clone_hooks(),
+        );
+        modules.register(m.clone(), enabled);
+        registered.push(m);
+    }
+    registered
 }
 
 /// Builds a concise single-packet Fleet Wire digest for newly discovered updates.
@@ -113,7 +172,10 @@ pub fn build_wire_digest(
     Some((code, body))
 }
 
+pub type OemAdvisorModule = OemUpdatesModule;
+
 pub struct OemUpdatesModule {
+    kind: AdvisorKind,
     platform: OemPlatformInfo,
     modules: Arc<ModuleManager>,
     hooks: OemInterlockHooks,
@@ -128,16 +190,25 @@ pub struct OemUpdatesModule {
 }
 
 impl OemUpdatesModule {
-    pub fn new(
+    pub fn new_for_kind(
+        kind: AdvisorKind,
         hrpc_cfg: &HrpcConfig,
         hw: &HardwareSummary,
         modules: Arc<ModuleManager>,
         hooks: OemInterlockHooks,
     ) -> Arc<Self> {
-        Self::new_with_cache_path(hrpc_cfg, hw, modules, hooks, Some(default_cache_path()))
+        Self::new_with_cache_path_for_kind(
+            kind,
+            hrpc_cfg,
+            hw,
+            modules,
+            hooks,
+            Some(default_cache_path(kind)),
+        )
     }
 
-    pub fn new_with_cache_path(
+    pub fn new_with_cache_path_for_kind(
+        kind: AdvisorKind,
         hrpc_cfg: &HrpcConfig,
         hw: &HardwareSummary,
         modules: Arc<ModuleManager>,
@@ -149,9 +220,10 @@ impl OemUpdatesModule {
             .as_deref()
             .map(load_cache)
             .unwrap_or_default();
-        apply_config_overrides(&mut cache.config, hrpc_cfg);
+        apply_config_overrides(&mut cache.config, hrpc_cfg, kind);
 
         let arc = Arc::new(Self {
+            kind,
             platform,
             modules,
             hooks,
@@ -166,6 +238,10 @@ impl OemUpdatesModule {
         });
         *arc.self_weak.lock() = Arc::downgrade(&arc);
         arc
+    }
+
+    pub fn kind(&self) -> AdvisorKind {
+        self.kind
     }
 
     pub fn start_scheduler(self: &Arc<Self>) {
@@ -191,8 +267,9 @@ impl OemUpdatesModule {
         }
         let me = Arc::clone(self);
         let stop = Arc::clone(&self.stop_flag);
+        let tname = format!("hrpc-{}", self.kind.id().replace('_', "-"));
         let handle = std::thread::Builder::new()
-            .name("hrpc-oem-sched".into())
+            .name(tname)
             .spawn(move || {
                 let startup_delay = Duration::from_secs(me.cache.lock().config.startup_delay_secs);
                 if wait_interruptible(&stop, startup_delay) {
@@ -228,6 +305,9 @@ impl OemUpdatesModule {
         if cfg.skip_off_grid && (self.hooks.is_off_grid)() {
             return Some("skipped_off_grid");
         }
+        if cfg.skip_when_busy && (self.hooks.is_busy)() {
+            return Some("skipped_busy_workload");
+        }
         None
     }
 
@@ -260,8 +340,9 @@ impl OemUpdatesModule {
             return false;
         }
         let me = Arc::clone(self);
+        let tname = format!("hrpc-chk-{}", self.kind.id().replace('_', "-"));
         let spawned = std::thread::Builder::new()
-            .name("hrpc-oem-check".into())
+            .name(tname)
             .spawn(move || {
                 me.run_check_inner(force);
                 me.loading.store(false, Ordering::SeqCst);
@@ -302,7 +383,7 @@ impl OemUpdatesModule {
             last_lvfs_refresh_epoch_s: &mut last_lvfs,
             force,
         };
-        let (items, providers, support_links) = run_all_providers(&mut pctx);
+        let (items, providers, support_links) = run_provider_for_kind(self.kind, &mut pctx);
 
         let now = epoch_now();
         let digest = {
@@ -411,6 +492,8 @@ impl OemUpdatesModule {
 
         json!({
             "ok": true,
+            "module_id": self.kind.id(),
+            "advisor_name": self.kind.name(),
             "loading": self.loading.load(Ordering::Relaxed),
             "platform": self.platform,
             "pending_count": pending_count,
@@ -441,21 +524,17 @@ fn wait_interruptible(flag: &(StdMutex<bool>, Condvar), dur: Duration) -> bool {
 impl HrpcModule for OemUpdatesModule {
     fn descriptor(&self) -> ModuleDescriptor {
         ModuleDescriptor {
-            id: "oem_updates".into(),
-            name: "OEM & Driver Advisor".into(),
-            category: "Operations".into(),
-            version: "0.1.0".into(),
-            description: "Ultra-lightweight read-only advisor for ASUS ROG BIOS/drivers, Dell Precision LVFS firmware, NVIDIA GPU drivers, Linux OEM frameworks, and macOS updates.".into(),
+            id: self.kind.id().into(),
+            name: self.kind.name().into(),
+            category: self.kind.category().into(),
+            version: "0.2.0".into(),
+            description: self.kind.description().into(),
             exclusive_hardware: false,
         }
     }
 
     fn capabilities(&self) -> Vec<String> {
-        vec![
-            "oem_updates".into(),
-            "driver_updates".into(),
-            "firmware_advisory".into(),
-        ]
+        self.kind.capabilities()
     }
 
     fn state(&self) -> ModuleState {
@@ -507,9 +586,13 @@ impl HrpcModule for OemUpdatesModule {
     }
 
     fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
-        match method {
-            "oem_updates.status" => Ok(self.status_json()),
-            "oem_updates.check" => {
+        let prefix = self.kind.id();
+        let Some(action) = method.strip_prefix(prefix).and_then(|s| s.strip_prefix('.')) else {
+            return Err(format!("unknown method '{method}'"));
+        };
+        match action {
+            "status" => Ok(self.status_json()),
+            "check" => {
                 let force = params.get("force").and_then(|v| v.as_bool()).unwrap_or(true);
                 let started = if let Some(me) = self.self_weak.lock().upgrade() {
                     me.spawn_async_check(force)
@@ -518,11 +601,12 @@ impl HrpcModule for OemUpdatesModule {
                 };
                 Ok(json!({
                     "ok": true,
+                    "module_id": prefix,
                     "started": started,
                     "loading": self.loading.load(Ordering::Relaxed),
                 }))
             }
-            "oem_updates.configure" => {
+            "configure" => {
                 let mut c = self.cache.lock();
                 if let Some(h) = params.get("poll_interval_hours").and_then(|v| v.as_u64()) {
                     c.config.poll_interval_hours = h;
@@ -544,9 +628,9 @@ impl HrpcModule for OemUpdatesModule {
                 }
                 c.config.clamp();
                 self.persist_locked(&c);
-                Ok(json!({ "ok": true, "config": c.config }))
+                Ok(json!({ "ok": true, "module_id": prefix, "config": c.config }))
             }
-            "oem_updates.dismiss" => {
+            "dismiss" => {
                 let mut c = self.cache.lock();
                 if params.get("clear").and_then(|v| v.as_bool()).unwrap_or(false) {
                     c.dismissed_ids.clear();
@@ -558,7 +642,7 @@ impl HrpcModule for OemUpdatesModule {
                     return Err("provide 'id' string or 'clear': true".into());
                 }
                 self.persist_locked(&c);
-                Ok(json!({ "ok": true, "dismissed_count": c.dismissed_ids.len() }))
+                Ok(json!({ "ok": true, "module_id": prefix, "dismissed_count": c.dismissed_ids.len() }))
             }
             _ => Err(format!("unknown method '{method}'")),
         }
@@ -738,14 +822,17 @@ mod tests {
         let hooks = OemInterlockHooks {
             is_on_battery: Arc::new(|| true),
             is_off_grid: Arc::new(|| false),
+            is_busy: Arc::new(|| false),
         };
-        let m = OemUpdatesModule::new_with_cache_path(
+        let m = OemUpdatesModule::new_with_cache_path_for_kind(
+            AdvisorKind::Asus,
             &HrpcConfig::default(),
             &hw,
             mgr,
             hooks,
             Some(cache_file.clone()),
         );
+        assert_eq!(m.descriptor().id, "asus_updates");
         assert_eq!(m.background_skip_reason(&m.cache.lock().config), Some("skipped_on_battery"));
 
         let item = OemUpdateItem {
@@ -766,17 +853,59 @@ mod tests {
         assert_eq!(code, "BIOS_UPD");
         assert!(body.contains("4017"));
 
-        let _ = m.handle_rpc("oem_updates.configure", json!({ "poll_interval_hours": 12 })).unwrap();
-        let _ = m.handle_rpc("oem_updates.dismiss", json!({ "id": "asus_bios:b650ei-bios" })).unwrap();
-        let st = m.handle_rpc("oem_updates.status", json!({})).unwrap();
+        assert!(m.handle_rpc("nvidia_updates.status", json!({})).is_err());
+        let _ = m.handle_rpc("asus_updates.configure", json!({ "poll_interval_hours": 12 })).unwrap();
+        let _ = m.handle_rpc("asus_updates.dismiss", json!({ "id": "asus_bios:b650ei-bios" })).unwrap();
+        let st = m.handle_rpc("asus_updates.status", json!({})).unwrap();
+        assert_eq!(st["module_id"], "asus_updates");
         assert_eq!(st["pending_count"], 0);
         assert_eq!(st["dismissed_count"], 1);
         assert_eq!(st["config"]["poll_interval_hours"], 12);
         assert!(cache_file.exists());
 
-        let _ = m.handle_rpc("oem_updates.dismiss", json!({ "clear": true })).unwrap();
-        let st2 = m.handle_rpc("oem_updates.status", json!({})).unwrap();
+        let _ = m.handle_rpc("asus_updates.dismiss", json!({ "clear": true })).unwrap();
+        let st2 = m.handle_rpc("asus_updates.status", json!({})).unwrap();
         assert_eq!(st2["pending_count"], 1);
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn advisor_kind_roundtrip_and_applicability() {
+        for kind in AdvisorKind::all() {
+            assert_eq!(AdvisorKind::from_id(kind.id()), Some(*kind));
+            assert!(kind.capabilities().contains(&kind.id().to_string()));
+            assert!(kind.capabilities().contains(&"update_advisor".to_string()));
+        }
+        let asus_win = OemPlatformInfo {
+            vendor: "ASUS".into(),
+            model: "ROG Strix".into(),
+            bios_version: "100".into(),
+            bios_date: None,
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            gpus: vec!["NVIDIA GeForce RTX 5070 Ti".into()],
+            distro: None,
+            is_immutable_linux: false,
+        };
+        assert!(AdvisorKind::Asus.is_applicable(&asus_win));
+        assert!(AdvisorKind::Nvidia.is_applicable(&asus_win));
+        assert!(!AdvisorKind::Lvfs.is_applicable(&asus_win));
+        assert!(!AdvisorKind::Bazzite.is_applicable(&asus_win));
+        assert!(!AdvisorKind::Macos.is_applicable(&asus_win));
+
+        let mac = OemPlatformInfo {
+            vendor: "Apple".into(),
+            model: "Mac16,10".into(),
+            bios_version: "27.0".into(),
+            bios_date: None,
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            gpus: vec!["Apple M4".into()],
+            distro: None,
+            is_immutable_linux: false,
+        };
+        assert!(!AdvisorKind::Asus.is_applicable(&mac));
+        assert!(!AdvisorKind::Nvidia.is_applicable(&mac));
+        assert!(AdvisorKind::Macos.is_applicable(&mac));
     }
 }

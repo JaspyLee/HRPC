@@ -453,10 +453,10 @@ impl HrpcModule for LoraMeshModule {
     fn descriptor(&self) -> ModuleDescriptor {
         ModuleDescriptor {
             id: "lora_mesh".into(),
-            name: "LoRa Mesh (Station G3 / Meshtastic)".into(),
+            name: "Meshtastic LoRa Radio".into(),
             category: "Off-Grid / RF Mesh".into(),
-            version: "0.1.0".into(),
-            description: "Pure-Rust Meshtastic/Station G3 radio bridge (USB Serial / TCP :4403 / Mock), live RF/SNR/GPS telemetry, text chat, OLED mirror, and keyed-BLAKE3 <200B micro-RPC.".into(),
+            version: "0.2.0".into(),
+            description: "Pure-Rust Meshtastic radio bridge (USB Serial / TCP :4403 / BLE / Mock), live RF/SNR/GPS telemetry, text chat, OLED mirror, and keyed-BLAKE3 <200B micro-RPC.".into(),
             exclusive_hardware: !self.cfg.transport.eq_ignore_ascii_case("mock"),
         }
     }

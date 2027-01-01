@@ -1309,37 +1309,98 @@ impl ControlPanel {
     }
 
     fn render_oem_updates_tile(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
-        let data = ctx.snap.rpc("oem_updates.status");
-        let loading = data
-            .and_then(|v| v.get("loading").and_then(|x| x.as_bool()))
-            .unwrap_or(false);
-        let pending = data
-            .and_then(|v| v.get("pending_count").and_then(|x| x.as_u64()))
-            .unwrap_or(0);
-        let bios_pending = data
-            .and_then(|v| v.get("bios_pending").and_then(|x| x.as_bool()))
-            .unwrap_or(false);
-        let up_to_date_cnt = data
-            .and_then(|v| v.get("up_to_date_count").and_then(|x| x.as_u64()))
-            .unwrap_or(0);
-        let dismissed_cnt = data
-            .and_then(|v| v.get("dismissed_count").and_then(|x| x.as_u64()))
-            .unwrap_or(0);
-        let poll_h = data
-            .and_then(|v| v.pointer("/config/poll_interval_hours").and_then(|x| x.as_u64()))
-            .unwrap_or(24);
-        let last_ts = data
-            .and_then(|v| v.get("last_checked_epoch_s").and_then(|x| x.as_u64()))
-            .unwrap_or(0);
-        let plat_vendor = data
-            .and_then(|v| v.pointer("/platform/vendor").and_then(|x| x.as_str()))
-            .unwrap_or("—");
-        let plat_model = data
-            .and_then(|v| v.pointer("/platform/model").and_then(|x| x.as_str()))
-            .unwrap_or("—");
-        let plat_bios = data
-            .and_then(|v| v.pointer("/platform/bios_version").and_then(|x| x.as_str()))
-            .unwrap_or("—");
+        const ADVISOR_IDS: &[&str] = &[
+            "asus_updates",
+            "nvidia_updates",
+            "lvfs_updates",
+            "bazzite_updates",
+            "macos_updates",
+            "oem_updates",
+        ];
+        let active_ids: Vec<&'static str> = ADVISOR_IDS
+            .iter()
+            .copied()
+            .filter(|id| ctx.snap.module_enabled(id))
+            .collect();
+        let mut loading = false;
+        let mut pending = 0u64;
+        let mut bios_pending = false;
+        let mut up_to_date_cnt = 0u64;
+        let mut dismissed_cnt = 0u64;
+        let mut poll_h = 24u64;
+        let mut last_ts = 0u64;
+        let mut plat_vendor = "—".to_string();
+        let mut plat_model = "—".to_string();
+        let mut plat_bios = "—".to_string();
+        let mut last_err: Option<String> = None;
+        let mut combined_provs: Vec<(String, String)> = Vec::new();
+        let mut combined_items: Vec<(&'static str, serde_json::Value)> = Vec::new();
+
+        for aid in &active_ids {
+            let method = format!("{aid}.status");
+            let Some(data) = ctx.snap.rpc(&method) else {
+                continue;
+            };
+            loading |= data.get("loading").and_then(|x| x.as_bool()).unwrap_or(false);
+            pending += data.get("pending_count").and_then(|x| x.as_u64()).unwrap_or(0);
+            bios_pending |= data
+                .get("bios_pending")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            up_to_date_cnt += data
+                .get("up_to_date_count")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            dismissed_cnt += data
+                .get("dismissed_count")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            if let Some(h) = data
+                .pointer("/config/poll_interval_hours")
+                .and_then(|x| x.as_u64())
+            {
+                poll_h = h;
+            }
+            let ts = data
+                .get("last_checked_epoch_s")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(0);
+            if ts > last_ts {
+                last_ts = ts;
+            }
+            if plat_vendor == "—"
+                && let Some(v) = data.pointer("/platform/vendor").and_then(|x| x.as_str())
+            {
+                plat_vendor = v.to_string();
+            }
+            if plat_model == "—"
+                && let Some(v) = data.pointer("/platform/model").and_then(|x| x.as_str())
+            {
+                plat_model = v.to_string();
+            }
+            if plat_bios == "—"
+                && let Some(v) = data.pointer("/platform/bios_version").and_then(|x| x.as_str())
+            {
+                plat_bios = v.to_string();
+            }
+            if last_err.is_none()
+                && let Some(e) = data.get("last_error").and_then(|x| x.as_str())
+            {
+                last_err = Some(e.to_string());
+            }
+            if let Some(provs) = data.get("providers").and_then(|x| x.as_array()) {
+                for p in provs {
+                    let lbl = p.get("label").and_then(|x| x.as_str()).unwrap_or(aid);
+                    let st = p.get("status").and_then(|x| x.as_str()).unwrap_or("ok");
+                    combined_provs.push((lbl.to_string(), st.to_string()));
+                }
+            }
+            if let Some(items) = data.get("items").and_then(|x| x.as_array()) {
+                for item in items {
+                    combined_items.push((*aid, item.clone()));
+                }
+            }
+        }
 
         let checked_age = if last_ts == 0 {
             "not checked yet".to_string()
@@ -1359,7 +1420,7 @@ impl ControlPanel {
         };
 
         ui.horizontal_wrap(|ui| {
-            ui.heading("OEM Firmware & Drivers");
+            ui.heading("Firmware & Driver Advisors");
             ui.space(8.0);
             if loading {
                 badge_pill(ui, "Checking…", Color::hex(0x38BDF8));
@@ -1380,15 +1441,10 @@ impl ControlPanel {
             "{plat_vendor} {plat_model}  •  BIOS {plat_bios}  •  {checked_age}  •  every {poll_h}h"
         ));
 
-        if let Some(provs) = data
-            .and_then(|v| v.get("providers").and_then(|x| x.as_array()))
-            && !provs.is_empty()
-        {
+        if !combined_provs.is_empty() {
             ui.horizontal_wrap(|ui| {
-                for p in provs {
-                    let lbl = p.get("label").and_then(|x| x.as_str()).unwrap_or("?");
-                    let st = p.get("status").and_then(|x| x.as_str()).unwrap_or("ok");
-                    let col = match st {
+                for (lbl, st) in &combined_provs {
+                    let col = match st.as_str() {
                         "ok" => Color::hex(0x34D399),
                         "error" => Color::hex(0xFB7185),
                         _ => Color::gray(0.6),
@@ -1397,71 +1453,76 @@ impl ControlPanel {
                     ui.space(4.0);
                 }
             });
+        } else if !active_ids.is_empty() {
+            ui.horizontal_wrap(|ui| {
+                for aid in &active_ids {
+                    badge_pill(ui, aid, Color::gray(0.6));
+                    ui.space(4.0);
+                }
+            });
         }
 
-        if let Some(items) = data.and_then(|v| v.get("items").and_then(|x| x.as_array())) {
-            for item in items {
-                let st = item.get("status").and_then(|x| x.as_str()).unwrap_or("");
-                if st == "up_to_date" && !self.show_oem_uptodate {
-                    continue;
-                }
-                let id = item.get("id").and_then(|x| x.as_str()).unwrap_or("");
-                let cat = item
-                    .get("category")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("driver")
-                    .to_ascii_uppercase();
-                let title = item.get("title").and_then(|x| x.as_str()).unwrap_or("Item");
-                let inst = item
-                    .get("installed_version")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("—");
-                let avail = item
-                    .get("available_version")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("—");
-                let date = item.get("release_date").and_then(|x| x.as_str()).unwrap_or("");
-                let dl = item
-                    .get("download_url")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("");
-                let hint = item.get("action_hint").and_then(|x| x.as_str()).unwrap_or("");
-                let cat_col = match cat.as_str() {
-                    "BIOS" => Color::hex(0xFB7185),
-                    "FIRMWARE" => Color::hex(0xFBBF24),
-                    "FRAMEWORK" => Color::hex(0xA78BFA),
-                    "OS" => Color::hex(0x38BDF8),
-                    _ => Color::hex(0x34D399),
-                };
-                ui.horizontal_wrap(|ui| {
-                    badge_pill(ui, &cat, cat_col);
+        for (owner_id, item) in &combined_items {
+            let st = item.get("status").and_then(|x| x.as_str()).unwrap_or("");
+            if st == "up_to_date" && !self.show_oem_uptodate {
+                continue;
+            }
+            let id = item.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let cat = item
+                .get("category")
+                .and_then(|x| x.as_str())
+                .unwrap_or("driver")
+                .to_ascii_uppercase();
+            let title = item.get("title").and_then(|x| x.as_str()).unwrap_or("Item");
+            let inst = item
+                .get("installed_version")
+                .and_then(|x| x.as_str())
+                .unwrap_or("—");
+            let avail = item
+                .get("available_version")
+                .and_then(|x| x.as_str())
+                .unwrap_or("—");
+            let date = item.get("release_date").and_then(|x| x.as_str()).unwrap_or("");
+            let dl = item
+                .get("download_url")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let hint = item.get("action_hint").and_then(|x| x.as_str()).unwrap_or("");
+            let cat_col = match cat.as_str() {
+                "BIOS" => Color::hex(0xFB7185),
+                "FIRMWARE" => Color::hex(0xFBBF24),
+                "FRAMEWORK" => Color::hex(0xA78BFA),
+                "OS" => Color::hex(0x38BDF8),
+                _ => Color::hex(0x34D399),
+            };
+            ui.horizontal_wrap(|ui| {
+                badge_pill(ui, &cat, cat_col);
+                ui.space(4.0);
+                ui.strong(title);
+                ui.space(6.0);
+                ui.caption(&format!("{inst} -> {avail}"));
+                if !date.is_empty() {
                     ui.space(4.0);
-                    ui.strong(title);
-                    ui.space(6.0);
-                    ui.caption(&format!("{inst} -> {avail}"));
-                    if !date.is_empty() {
-                        ui.space(4.0);
-                        ui.caption(date);
-                    }
-                    if !dl.is_empty() && ui.button("Download").clicked() {
-                        let _ = hrpc_hal::open_url_in_browser(dl);
-                    }
-                    if st == "update_available" && !id.is_empty() && ui.button("Dismiss").clicked() {
-                        ctx.client.call_rpc(
-                            "oem_updates.dismiss",
-                            json!({ "id": id }),
-                            Some("Dismissed advisory".into()),
-                            true,
-                        );
-                    }
-                });
-                if !hint.is_empty() && st == "update_available" {
-                    ui.caption(&format!("  {hint}"));
+                    ui.caption(date);
                 }
+                if !dl.is_empty() && ui.button("Download").clicked() {
+                    let _ = hrpc_hal::open_url_in_browser(dl);
+                }
+                if st == "update_available" && !id.is_empty() && ui.button("Dismiss").clicked() {
+                    ctx.client.call_rpc(
+                        &format!("{owner_id}.dismiss"),
+                        json!({ "id": id }),
+                        Some("Dismissed advisory".into()),
+                        true,
+                    );
+                }
+            });
+            if !hint.is_empty() && st == "update_available" {
+                ui.caption(&format!("  {hint}"));
             }
         }
 
-        if let Some(err) = data.and_then(|v| v.get("last_error").and_then(|x| x.as_str())) {
+        if let Some(ref err) = last_err {
             ui.caption(&format!("Last error: {err}"));
         }
 
@@ -1469,12 +1530,14 @@ impl ControlPanel {
         ui.horizontal_wrap(|ui| {
             let chk_lbl = if loading { "Checking…" } else { "Check Now" };
             if ui.prominent_button(chk_lbl).clicked() && !loading {
-                ctx.client.call_rpc(
-                    "oem_updates.check",
-                    json!({ "force": true }),
-                    Some("OEM update check started".into()),
-                    true,
-                );
+                for aid in &active_ids {
+                    ctx.client.call_rpc(
+                        &format!("{aid}.check"),
+                        json!({ "force": true }),
+                        Some(format!("Update check ({aid}) started")),
+                        true,
+                    );
+                }
             }
             if up_to_date_cnt > 0 {
                 let lbl = if self.show_oem_uptodate {
@@ -1487,12 +1550,14 @@ impl ControlPanel {
                 }
             }
             if dismissed_cnt > 0 && ui.button(&format!("Restore Dismissed ({dismissed_cnt})")).clicked() {
-                ctx.client.call_rpc(
-                    "oem_updates.dismiss",
-                    json!({ "clear": true }),
-                    Some("Restored dismissed advisories".into()),
-                    true,
-                );
+                for aid in &active_ids {
+                    ctx.client.call_rpc(
+                        &format!("{aid}.dismiss"),
+                        json!({ "clear": true }),
+                        Some("Restored dismissed advisories".into()),
+                        true,
+                    );
+                }
             }
             ui.space(6.0);
             ui.caption("Cadence:");
@@ -1505,12 +1570,14 @@ impl ControlPanel {
                     ui.button(&lbl)
                 };
                 if btn.clicked() && !active {
-                    ctx.client.call_rpc(
-                        "oem_updates.configure",
-                        json!({ "poll_interval_hours": hrs }),
-                        Some(format!("OEM poll cadence -> {lbl}")),
-                        true,
-                    );
+                    for aid in &active_ids {
+                        ctx.client.call_rpc(
+                            &format!("{aid}.configure"),
+                            json!({ "poll_interval_hours": hrs }),
+                            Some(format!("{aid} poll cadence -> {lbl}")),
+                            true,
+                        );
+                    }
                 }
             }
         });
@@ -1541,8 +1608,17 @@ impl GlassPanel for ControlPanel {
             v.push("ops.services");
             v.push("ops.updates");
         }
-        if snap.module_enabled("oem_updates") {
-            v.push("oem_updates.status");
+        for (id, method) in [
+            ("asus_updates", "asus_updates.status"),
+            ("nvidia_updates", "nvidia_updates.status"),
+            ("lvfs_updates", "lvfs_updates.status"),
+            ("bazzite_updates", "bazzite_updates.status"),
+            ("macos_updates", "macos_updates.status"),
+            ("oem_updates", "oem_updates.status"),
+        ] {
+            if snap.module_enabled(id) {
+                v.push(method);
+            }
         }
         v
     }
@@ -1771,7 +1847,10 @@ impl GlassPanel for ControlPanel {
                 min_width_pt: 280.0,
             });
         }
-        if ctx.snap.module_enabled("oem_updates") {
+        if ["asus_updates", "nvidia_updates", "lvfs_updates", "bazzite_updates", "macos_updates", "oem_updates"]
+            .iter()
+            .any(|id| ctx.snap.module_enabled(id))
+        {
             specs.push(TileSpec {
                 id: "oem_updates",
                 default_width_frac: 1.0,

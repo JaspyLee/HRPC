@@ -30,7 +30,7 @@ const MODULE_ITEMS: &[(&str, &str)] = &[
     ("telemetry", "Hardware Telemetry"),
     ("compute", "Compute Arbiter"),
     ("tuning", "Performance & Tuning"),
-    ("surfaces", "Lighting & Surfaces"),
+    ("surfaces", "ASUS Surfaces"),
     ("peripherals", "Controllers & Haptics"),
     ("ds_bt_mic", "DualSense BT Mic Bridge"),
     ("av", "Display & AV"),
@@ -73,6 +73,7 @@ pub(crate) struct TraySnapshot {
     pub(crate) can_suspend: bool,
     pub(crate) pending_update: Option<String>,
     pub(crate) wol_ready: bool,
+    pub(crate) workload_quiesced: bool,
     pub(crate) module_enabled: HashMap<String, bool>,
 }
 
@@ -133,9 +134,18 @@ pub(crate) fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot
             can_suspend: false,
             pending_update: None,
             wol_ready: false,
+            workload_quiesced: false,
             module_enabled: HashMap::new(),
         };
     };
+
+    let workload_quiesced = client
+        .get(format!("{BASE_URL}/hrpc/v1/manifest"))
+        .send()
+        .ok()
+        .and_then(|r| r.json::<hrpc_proto::NodeManifest>().ok())
+        .map(|m| m.workload_quiesced)
+        .unwrap_or(false);
 
     let active_slot = edge.active_slot.as_str().to_uppercase();
     let rss_mb = edge.total_rss_bytes as f64 / 1_048_576.0;
@@ -433,6 +443,7 @@ pub(crate) fn fetch_snapshot(client: &reqwest::blocking::Client) -> TraySnapshot
         can_suspend,
         pending_update,
         wol_ready,
+        workload_quiesced,
         module_enabled,
     }
 }
@@ -685,6 +696,7 @@ fn main() {
     if !acquire_single_instance() {
         return;
     }
+    hrpc_hal::lower_background_priority();
 
     #[cfg(target_os = "linux")]
     {
@@ -836,8 +848,9 @@ fn run_desktop_muda_tray() {
             };
             while !stop_bg.load(Ordering::Relaxed) {
                 let snap = fetch_snapshot(&client);
+                let slices = if snap.workload_quiesced { 150 } else { 25 };
                 *shared_bg.lock() = snap;
-                for _ in 0..25 {
+                for _ in 0..slices {
                     if stop_bg.load(Ordering::Relaxed) {
                         break;
                     }

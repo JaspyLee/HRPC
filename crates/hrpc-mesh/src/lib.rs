@@ -437,6 +437,24 @@ pub fn spawn_discovery_loop_with_notify(
     on_peer_change: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     refresh_notify: Arc<tokio::sync::Notify>,
 ) {
+    spawn_discovery_loop_adaptive(
+        peers,
+        enable_tailscale,
+        static_peers,
+        on_peer_change,
+        refresh_notify,
+        None,
+    );
+}
+
+pub fn spawn_discovery_loop_adaptive(
+    peers: PeerTable,
+    enable_tailscale: bool,
+    static_peers: Vec<StaticPeerConfig>,
+    on_peer_change: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    refresh_notify: Arc<tokio::sync::Notify>,
+    is_busy: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+) {
     tokio::spawn(async move {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(1200))
@@ -545,8 +563,13 @@ pub fn spawn_discovery_loop_with_notify(
 
             prev_online_ids = cur_online_ids;
             prev_fingerprints = cur_fingerprints;
+            let sleep_secs = if is_busy.as_ref().is_some_and(|f| f()) {
+                180
+            } else {
+                30
+            };
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                _ = tokio::time::sleep(Duration::from_secs(sleep_secs)) => {}
                 _ = refresh_notify.notified() => {}
             }
         }
@@ -617,6 +640,12 @@ pub async fn forward_rpc(peers: &PeerTable, target: &str, method: &str, params: 
         || method.starts_with("ai.")
         || method.starts_with("lmrunner.")
         || method.starts_with("oem_updates.")
+        || method.starts_with("asus_updates.")
+        || method.starts_with("nvidia_updates.")
+        || method.starts_with("lvfs_updates.")
+        || method.starts_with("bazzite_updates.")
+        || method.starts_with("macos_updates.")
+        || method.starts_with("mac_gaming.")
     {
         Duration::from_secs(120)
     } else {

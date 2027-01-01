@@ -1233,7 +1233,7 @@ impl GlassPanel for SurfacesPanel {
     }
 
     fn title(&self) -> &'static str {
-        "Surfaces"
+        "ASUS Surfaces"
     }
 
     fn icon(&self) -> Icon {

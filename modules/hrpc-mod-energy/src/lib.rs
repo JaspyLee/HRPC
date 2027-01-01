@@ -212,10 +212,10 @@ impl HrpcModule for EnergyModule {
     fn descriptor(&self) -> ModuleDescriptor {
         ModuleDescriptor {
             id: "energy".into(),
-            name: "Energy Storage & Off-Grid".into(),
+            name: "Power Station Monitor".into(),
             category: "Energy / Off-Grid".into(),
-            version: "0.1.0".into(),
-            description: "Pure-Rust Bluetti Elite 300 telemetry reader (Modbus TCP V2/V1 + optional BLE bridge), 4-tier off-grid policy engine, and 12V DC fiber WAN watchdog.".into(),
+            version: "0.2.0".into(),
+            description: "Pure-Rust portable power station telemetry reader (Modbus TCP V2/V1 + optional BLE bridge), 4-tier off-grid policy engine, and backup WAN watchdog.".into(),
             exclusive_hardware: !self.cfg.ble_address.trim().is_empty(),
         }
     }

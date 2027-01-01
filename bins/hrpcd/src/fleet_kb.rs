@@ -490,6 +490,41 @@ fn parse_node_record(
     rec
 }
 
+const UPDATE_ADVISOR_IDS: &[&str] = &[
+    "asus_updates",
+    "nvidia_updates",
+    "lvfs_updates",
+    "bazzite_updates",
+    "macos_updates",
+    "oem_updates",
+];
+
+fn merge_advisor_statuses(responses: Vec<Value>) -> Option<Value> {
+    if responses.is_empty() {
+        return None;
+    }
+    let mut pending_total = 0u64;
+    let mut top_bios: Option<String> = None;
+    let mut top_other: Option<String> = None;
+    for v in &responses {
+        let pend = u64_at(v, "/pending_count").unwrap_or(0);
+        pending_total += pend;
+        if pend > 0
+            && let Some(top) = str_at(v, "/top_pending")
+        {
+            if bool_at(v, "/bios_pending").unwrap_or(false) && top_bios.is_none() {
+                top_bios = Some(top);
+            } else if top_other.is_none() {
+                top_other = Some(top);
+            }
+        }
+    }
+    Some(json!({
+        "pending_count": pending_total,
+        "top_pending": top_bios.or(top_other),
+    }))
+}
+
 async fn poll_single_node(
     st: &DaemonState,
     name: String,
@@ -525,11 +560,16 @@ async fn poll_single_node(
             }
         },
         async {
-            if has("oem_updates") {
-                call_node_rpc(st, is_local, &name, "oem_updates.status", json!({})).await
-            } else {
-                None
+            let mut res = Vec::new();
+            for aid in UPDATE_ADVISOR_IDS {
+                if has(aid)
+                    && let Some(v) =
+                        call_node_rpc(st, is_local, &name, &format!("{aid}.status"), json!({})).await
+                {
+                    res.push(v);
+                }
             }
+            merge_advisor_statuses(res)
         },
         async {
             if has("update") {

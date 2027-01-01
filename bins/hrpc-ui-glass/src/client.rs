@@ -413,7 +413,13 @@ impl ClientHandle {
                     if let Some(w) = waker_poll.lock().as_ref() {
                         w.wake();
                     }
-                    let ms = interval_ref.load(Ordering::Relaxed).clamp(500, 10000);
+                    let base_ms = interval_ref.load(Ordering::Relaxed).clamp(500, 10000);
+                    let quiesced = snap_poll
+                        .lock()
+                        .manifest
+                        .as_ref()
+                        .is_some_and(|m| m.workload_quiesced);
+                    let ms = if quiesced { base_ms.max(8000) } else { base_ms };
                     let _ = wake_poll_rx.recv_timeout(Duration::from_millis(ms));
                 }
             })
@@ -440,9 +446,13 @@ impl ClientHandle {
                         std::thread::sleep(Duration::from_millis(250));
                         continue;
                     };
-                    let (online, target) = {
+                    let (online, target, quiesced) = {
                         let s = snap_fast.lock();
-                        (s.online, s.target.clone())
+                        (
+                            s.online,
+                            s.target.clone(),
+                            s.manifest.as_ref().is_some_and(|m| m.workload_quiesced),
+                        )
                     };
                     if online
                         && let Ok(val) = call_rpc(&client, &base_fast, &target, &method, json!({}))
@@ -452,7 +462,7 @@ impl ClientHandle {
                             w.wake();
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(95));
+                    std::thread::sleep(Duration::from_millis(if quiesced { 750 } else { 95 }));
                 }
             })
             .ok();
@@ -1030,6 +1040,8 @@ mod tests {
                 fleet_address: Some("100.89.33.22".into()),
                 fleet_dns_name: Some("jaspers-pc.tail56c836.ts.net".into()),
                 serve_routes: Default::default(),
+                workload_quiesced: false,
+                workload_reason: None,
             }),
             peers: vec![rog],
             ..Default::default()

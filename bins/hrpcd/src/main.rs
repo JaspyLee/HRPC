@@ -40,7 +40,9 @@ use hrpc_mod_lmrunner::LmRunnerModule;
 #[cfg(feature = "update")]
 use hrpc_mod_update::{BuildIdentity, InterlockHooks, UpdateModule};
 #[cfg(feature = "oem-updates")]
-use hrpc_mod_oem_updates::{OemInterlockHooks, OemUpdatesModule};
+use hrpc_mod_oem_updates::{
+    register_applicable_advisors, AdvisorKind, OemInterlockHooks, OemUpdatesModule,
+};
 use hrpc_mod_power::{PlatformPreset, PowerModule, PowerModuleConfig};
 use hrpc_proto::{
     HardwareSummary, ModuleToggleRequest, NodeManifest, PeerInfo, RpcRequest, RpcResponse, SlotId,
@@ -71,6 +73,8 @@ pub(crate) struct DaemonState {
     pub(crate) role_tags: Vec<String>,
     pub(crate) hardware: HardwareSummary,
     pub(crate) modules: Arc<ModuleManager>,
+    pub(crate) compute_mod: Arc<ComputeModule>,
+    pub(crate) ai_busy: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "ai")]
     pub(crate) ai_mod: Arc<AiModule>,
     #[cfg(feature = "lmrunner")]
@@ -138,7 +142,18 @@ fn sync_dedicated_drop_listener(state: &Arc<DaemonState>) {
 }
 
 impl DaemonState {
+    pub(crate) fn workload_state(&self) -> (bool, Option<String>) {
+        if let Some(reason) = self.compute_mod.arbiter().is_workload_busy() {
+            return (true, Some(reason));
+        }
+        if self.ai_busy.load(std::sync::atomic::Ordering::Relaxed) {
+            return (true, Some("ai_generation".to_string()));
+        }
+        (false, None)
+    }
+
     pub(crate) fn manifest(&self) -> NodeManifest {
+        let (workload_quiesced, workload_reason) = self.workload_state();
         NodeManifest {
             protocol_version: PROTOCOL_VERSION,
             node_id: self.node_id.clone(),
@@ -165,6 +180,8 @@ impl DaemonState {
             fleet_address: hrpc_mesh::cached_self_address(),
             fleet_dns_name: hrpc_mesh::cached_self_dns_name(),
             serve_routes: hrpc_mesh::cached_self_serve_routes(),
+            workload_quiesced,
+            workload_reason,
         }
     }
 }
@@ -1150,6 +1167,7 @@ async fn internal_shutdown(State(st): State<Arc<DaemonState>>) -> Json<Value> {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
+    hrpc_hal::lower_background_priority();
     let args = Args::parse();
     let slot = SlotId::parse(&args.slot).unwrap_or(SlotId::A);
     let role = SlotRole::parse(&args.role).unwrap_or(SlotRole::Active);
@@ -1157,6 +1175,7 @@ async fn main() {
     let cfg = HrpcConfig::load();
     let node_id = load_or_create_node_id();
     let modules = Arc::new(ModuleManager::new(role));
+    let ai_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     // Peer table created before modules so mesh-aware modules (e.g. lmrunner) can dispatch RPCs.
     let peers = hrpc_mesh::new_peer_table();
@@ -1214,6 +1233,7 @@ async fn main() {
         };
         let power_for_hook = power_mod.clone();
         let compute_for_hook = compute_mod.clone();
+        let ai_busy_for_upd = Arc::clone(&ai_busy);
         #[cfg(feature = "energy")]
         let energy_for_hook = energy_mod_opt.clone();
         let hooks = InterlockHooks {
@@ -1229,7 +1249,10 @@ async fn main() {
                 }
                 false
             }),
-            has_heavy_compute: Arc::new(move || compute_for_hook.arbiter().has_heavy_lease()),
+            has_heavy_compute: Arc::new(move || {
+                compute_for_hook.arbiter().is_workload_busy().is_some()
+                    || ai_busy_for_upd.load(std::sync::atomic::Ordering::Relaxed)
+            }),
         };
         let m = UpdateModule::new(&cfg, identity, node_id.clone(), Arc::clone(&peers), hooks);
         modules.register(m.clone(), cfg.module_enabled("update").unwrap_or(true));
@@ -1326,10 +1349,12 @@ async fn main() {
         m
     };
 
-    // Register cross-OS OEM firmware, component driver & framework advisor (excluded from rpi-minimal).
+    // Register single-purpose firmware, component driver & OS update advisors (excluded from rpi-minimal).
     #[cfg(feature = "oem-updates")]
-    let oem_mod = {
+    let (oem_mods, oem_hooks_for_svc) = {
         let power_for_oem = power_mod.clone();
+        let compute_for_oem = compute_mod.clone();
+        let ai_busy_for_oem = Arc::clone(&ai_busy);
         #[cfg(feature = "energy")]
         let energy_for_oem = energy_mod_opt.clone();
         let hooks = OemInterlockHooks {
@@ -1345,10 +1370,13 @@ async fn main() {
                 }
                 false
             }),
+            is_busy: Arc::new(move || {
+                compute_for_oem.arbiter().is_workload_busy().is_some()
+                    || ai_busy_for_oem.load(std::sync::atomic::Ordering::Relaxed)
+            }),
         };
-        let m = OemUpdatesModule::new(&cfg, &hardware, Arc::clone(&modules), hooks);
-        modules.register(m.clone(), cfg.module_enabled("oem_updates").unwrap_or(true));
-        m
+        let registered = register_applicable_advisors(&cfg, &hardware, &modules, hooks.clone());
+        (registered, hooks)
     };
 
     if cfg.tailscale_discovery {
@@ -1366,7 +1394,40 @@ async fn main() {
     for rem_id in &mod_profile.removed {
         let _ = modules.remove_before_start(rem_id);
     }
-    let module_svc = module_service::ModuleService::new(cfg.clone(), boot_handles, mod_profile);
+    let advisor_factory: module_service::AdvisorFactory = {
+        #[cfg(feature = "oem-updates")]
+        {
+            let f_cfg = cfg.clone();
+            let f_hw = hardware.clone();
+            let f_mgr = Arc::clone(&modules);
+            let f_hooks = oem_hooks_for_svc.clone();
+            Some(Arc::new(move |id: &str| {
+                let kind = AdvisorKind::from_id(id)?;
+                if !kind.is_os_compatible(hrpc_hal::os_name()) {
+                    return None;
+                }
+                Some(
+                    OemUpdatesModule::new_for_kind(
+                        kind,
+                        &f_cfg,
+                        &f_hw,
+                        Arc::clone(&f_mgr),
+                        f_hooks.clone(),
+                    ) as Arc<dyn hrpc_core::HrpcModule>,
+                )
+            }))
+        }
+        #[cfg(not(feature = "oem-updates"))]
+        {
+            None
+        }
+    };
+    let module_svc = module_service::ModuleService::new(
+        cfg.clone(),
+        boot_handles,
+        mod_profile,
+        advisor_factory,
+    );
 
     if args.check {
         let m = NodeManifest {
@@ -1395,6 +1456,8 @@ async fn main() {
             fleet_address: hrpc_mesh::cached_self_address(),
             fleet_dns_name: hrpc_mesh::cached_self_dns_name(),
             serve_routes: hrpc_mesh::cached_self_serve_routes(),
+            workload_quiesced: false,
+            workload_reason: None,
         };
         println!("{}", serde_json::to_string_pretty(&m).unwrap());
         return;
@@ -1407,7 +1470,11 @@ async fn main() {
     wire_mod.start_watchdog();
 
     #[cfg(feature = "oem-updates")]
-    oem_mod.start_scheduler();
+    for oem_m in &oem_mods {
+        if modules.is_registered(oem_m.kind().id()) {
+            oem_m.start_scheduler();
+        }
+    }
 
     #[cfg(feature = "update")]
     hrpc_mod_update::start_background_monitor(&update_mod);
@@ -1435,12 +1502,18 @@ async fn main() {
     };
 
     let peer_refresh_notify = Arc::new(tokio::sync::Notify::new());
-    hrpc_mesh::spawn_discovery_loop_with_notify(
+    let compute_for_disc = compute_mod.clone();
+    let ai_busy_for_disc = Arc::clone(&ai_busy);
+    hrpc_mesh::spawn_discovery_loop_adaptive(
         Arc::clone(&peers),
         cfg.tailscale_discovery,
         cfg.static_peers.clone(),
         peer_hook,
         Arc::clone(&peer_refresh_notify),
+        Some(Arc::new(move || {
+            compute_for_disc.arbiter().is_workload_busy().is_some()
+                || ai_busy_for_disc.load(std::sync::atomic::Ordering::Relaxed)
+        })),
     );
 
     let state = Arc::new(DaemonState {
@@ -1450,6 +1523,8 @@ async fn main() {
         role_tags: cfg.tags,
         hardware,
         modules,
+        compute_mod,
+        ai_busy,
         #[cfg(feature = "ai")]
         ai_mod,
         #[cfg(feature = "lmrunner")]
@@ -1471,7 +1546,48 @@ async fn main() {
         drop_listener: std::sync::Mutex::new(None),
     });
 
-    // Live in-RAM Fleet Knowledge Base refresh loop (Active slot only, 30s cadence, zero SSD writes).
+    // Lightweight async AI queue detector (sets `ai_busy` without blocking /manifest).
+    #[cfg(feature = "ai")]
+    {
+        let st_ai_busy = Arc::clone(&state);
+        tokio::spawn(async move {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_millis(450))
+                .build()
+                .ok();
+            loop {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+                if !st_ai_busy.is_active.load(std::sync::atomic::Ordering::SeqCst)
+                    || !st_ai_busy.modules.is_registered("ai")
+                {
+                    st_ai_busy
+                        .ai_busy
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
+                let busy = if let Some(ref c) = client {
+                    let port = st_ai_busy.ai_mod.comfy_port();
+                    let url = format!("http://127.0.0.1:{port}/queue");
+                    match c.get(&url).send().await {
+                        Ok(resp) if resp.status().is_success() => resp
+                            .json::<Value>()
+                            .await
+                            .ok()
+                            .and_then(|v| v.get("queue_running").and_then(|q| q.as_array()).map(|a| !a.is_empty()))
+                            .unwrap_or(false),
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
+                st_ai_busy
+                    .ai_busy
+                    .store(busy, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+    }
+
+    // Live in-RAM Fleet Knowledge Base refresh loop (Active slot only: 30s idle, 180s when busy).
     {
         let st_kb = Arc::clone(&state);
         tokio::spawn(async move {
@@ -1480,7 +1596,8 @@ async fn main() {
                 if st_kb.is_active.load(std::sync::atomic::Ordering::SeqCst) {
                     fleet_kb::FleetKbHandle::refresh(&st_kb).await;
                 }
-                tokio::time::sleep(Duration::from_secs(30)).await;
+                let sleep_s = if st_kb.workload_state().0 { 180 } else { 30 };
+                tokio::time::sleep(Duration::from_secs(sleep_s)).await;
             }
         });
     }

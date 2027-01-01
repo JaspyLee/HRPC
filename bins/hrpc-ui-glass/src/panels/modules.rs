@@ -121,9 +121,9 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             surface_hint: "Query `compute.status` or release heavy leases via `compute.release` in the Advanced RPC Inspector.",
         },
         "surfaces" => ModuleOverview {
-            summary: "Drives device lighting and visual surfaces—such as pixel matrices, addressable RGB controllers, keyboard backlights, thumbstick rings, and rear chassis zones—including calibrated previews, color balance, and overlay hooks.",
+            summary: "Unified ASUS lighting protocol controller for USB HID pixel matrices, Aura Sync RGB zones, detachable keyboard backlights, rear chassis lighting, and thumbstick RGB rings.",
             lifecycle: lifecycle_excl,
-            surface_hint: "Exposes the Surfaces tab whenever a compatible lighting or matrix device is present and enabled.",
+            surface_hint: "Exposes the ASUS Surfaces tab whenever compatible ASUS lighting hardware is present and enabled.",
         },
         "peripherals" => ModuleOverview {
             summary: "Maintains the live controller roster across Bluetooth and USB transports with battery/status reporting, haptics testing, and disconnect actions.",
@@ -166,7 +166,7 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             surface_hint: "Role-gated per node config (`host` vs `client`); inspect live sync state via `library.status`.",
         },
         "energy" => ModuleOverview {
-            summary: "Monitors off-grid power stations (e.g. Bluetti Elite 300 over Modbus TCP/BLE), coordinates fleet power tiers with hysteresis and dwell timers, and tracks backup WAN/fiber rail health.",
+            summary: "Monitors portable LiFePO4 power stations (Modbus TCP / BLE), coordinates fleet power tiers with hysteresis and dwell timers, and tracks backup WAN rail health.",
             lifecycle: "Defaults to read-only monitoring (`allow_output_switching = false`) with anti-brick interlocks protecting active network and self-powered rails.",
             surface_hint: "Broadcasts fleet energy tiers consumed by heavy GPU, portable, and hub nodes.",
         },
@@ -175,13 +175,38 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             lifecycle: "Defaults to safe `notify` mode. In `canary` or `quorum_auto` mode, only hot-swaps `hrpcd` after clean-tree, AC-power, grid, and compute-lease interlocks pass, and automatically quarantines any SHA that fails health stabilization.",
             surface_hint: "View alignment, switch mode, or trigger checks/updates inside the Fleet tab's Version & Update Consensus card.",
         },
+        "asus_updates" => ModuleOverview {
+            summary: "Lightweight read-only advisor polling official ASUS BIOS and component driver endpoints for ASUS motherboards, laptops, and handhelds.",
+            lifecycle: "Persists results and HTTP ETag cache to disk with zero idle HTTP memory, skips background polls on battery or off-grid power, and never flashes BIOS or installs drivers automatically.",
+            surface_hint: "View advisories in Control -> Firmware & Driver Advisors or across peers in Fleet.",
+        },
+        "nvidia_updates" => ModuleOverview {
+            summary: "Lightweight read-only advisor comparing the installed NVIDIA GPU driver version against official WHQL (Windows) or Linux releases.",
+            lifecycle: "Uses conditional HTTP headers with disk caching, skips background polls on battery or off-grid power, and never installs drivers automatically.",
+            surface_hint: "View advisories in Control -> Firmware & Driver Advisors or across peers in Fleet.",
+        },
+        "lvfs_updates" => ModuleOverview {
+            summary: "Lightweight read-only Linux Vendor Firmware Service advisor querying `fwupdmgr` for pending UEFI/BIOS, storage, and dock firmware.",
+            lifecycle: "Refreshes LVFS metadata at most once per 24 hours with a 12-hour to 7-day check cadence and never applies firmware automatically.",
+            surface_hint: "View advisories in Control -> Firmware & Driver Advisors or across peers in Fleet.",
+        },
+        "bazzite_updates" => ModuleOverview {
+            summary: "Lightweight read-only advisor checking `rpm-ostree` immutable Linux OS images and handheld/vendor frameworks (`hhd`, `asusctl`, `supergfxctl`).",
+            lifecycle: "Caches GitHub/GitLab ETags on disk with zero idle HTTP client memory and skips background checks while on battery or off-grid power.",
+            surface_hint: "View advisories in Control -> Firmware & Driver Advisors or across peers in Fleet.",
+        },
+        "macos_updates" => ModuleOverview {
+            summary: "Zero-network macOS `SoftwareUpdate.plist` monitor with optional active scan and read-only Homebrew outdated index check.",
+            lifecycle: "Reads cached system update state in milliseconds without invoking background network scans unless explicitly triggered or opted in.",
+            surface_hint: "View advisories in Control -> Firmware & Driver Advisors or across peers in Fleet.",
+        },
         "oem_updates" => ModuleOverview {
-            summary: "Ultra-lightweight read-only advisor that polls known-good official endpoints on a 12h–7d cadence for ASUS ROG BIOS/drivers, Dell Precision LVFS firmware, NVIDIA GPU drivers, Linux OEM frameworks (hhd/asusctl/supergfxctl/rpm-ostree), and macOS Software Update + Homebrew.",
-            lifecycle: "Persists results and HTTP ETag/Last-Modified cache to disk with zero idle HTTP client memory, skips background polls on battery or off-grid power, and never flashes BIOS or installs drivers automatically.",
-            surface_hint: "View pending advisories in Control -> OEM Firmware & Drivers or across all peers in Fleet -> OEM Firmware & Drivers. Emits deduped BIOS_UPD / OEM_UPD notices to Home's Fleet Wire ticker.",
+            summary: "Legacy combined firmware/driver advisor retained for compatibility with older peers upgrading to the split single-purpose advisor modules.",
+            lifecycle: "Superseded by `asus_updates`, `nvidia_updates`, `lvfs_updates`, `bazzite_updates`, and `macos_updates`.",
+            surface_hint: "Enable only the specific hardware/OS advisor modules matching each node.",
         },
         "lora_mesh" => ModuleOverview {
-            summary: "Bridges modular LoRa mesh radios (e.g. B&Q Station G3 via Meshtastic serial/TCP/BLE) for ultra-low-power telemetry beacons, emergency micro-RPCs, and OLED status mirroring.",
+            summary: "Bridges Meshtastic-compatible LoRa mesh radios over USB serial, TCP, or BLE for low-power telemetry beacons, emergency relays, and micro-RPCs.",
             lifecycle: if exclusive_hw { lifecycle_excl } else { lifecycle_std },
             surface_hint: "Keeps transmit gated until antenna confirmation is explicitly set in node configuration.",
         },
@@ -201,12 +226,12 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             surface_hint: "Query `net_sentinel.status`, `net_sentinel.probe`, or `net_sentinel.history` remotely.",
         },
         "ble_beacon" => ModuleOverview {
-            summary: "Bluetooth LE radar and presence watchlist that scans nearby Bluetti power stations, Station G3 radios, and field beacons without keeping desktop radios awake.",
+            summary: "Bluetooth LE radar and presence watchlist scanning nearby power stations, LoRa radios, and field beacons without keeping desktop radios awake.",
             lifecycle: lifecycle_excl,
             surface_hint: "Invoke `ble_beacon.scan` or `ble_beacon.presence` from any fleet peer.",
         },
         "gpio_bridge" => ModuleOverview {
-            summary: "Raspberry Pi hardware bus bridge providing I2C/SPI/GPIO inventory, I2C chip ID scanning, onboard ACT LED signaling, and undervoltage/brownout diagnostics.",
+            summary: "Linux SBC hardware bus bridge providing I2C/SPI/GPIO inventory, I2C address scanning, onboard LED signaling, and undervoltage diagnostics.",
             lifecycle: lifecycle_excl,
             surface_hint: "Query `gpio_bridge.status`, `gpio_bridge.i2c_scan`, or `gpio_bridge.led_signal`.",
         },
@@ -219,6 +244,11 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             summary: "Native Apple Silicon inference bridge coordinating local MLX 4-bit LLMs (with KV-cache budget-forced thinking) and built-in Apple Foundation Models for zero-RAM micro-tasks.",
             lifecycle: "Reads cached model inventories from the loopback MLX server `/health` endpoint instead of scanning external volumes inside headless launchd, dynamically advertising `openai_compat` when healthy.",
             surface_hint: "Provides compact Fleet Knowledge Base briefs (`macos_ai.summarize_kb`) and eco fallback LLM routing to peers across the tailnet.",
+        },
+        "mac_gaming" => ModuleOverview {
+            summary: "Bridges the HRPC game library with Apple Silicon gaming runtimes (CrossOver, Sikarugir, D3DMetal/DXMT, ARM64 emulators, Moonlight streaming), save-path translation, and unified-memory session handoff.",
+            lifecycle: "Probes installed runtimes via unprivileged path checks only—zero TCC prompts or external-volume scans inside headless launchd.",
+            surface_hint: "Invoke `mac_gaming.status`, `mac_gaming.assess_catalog`, `mac_gaming.map_save_path`, or `mac_gaming.prepare_session` from any peer.",
         },
         "workloads" => ModuleOverview {
             summary: "Supervises arbitrary local background services with health URL checks and dynamic capability advertisement (such as MLX, Ollama, or custom APIs) across the HRPC mesh.",
@@ -866,6 +896,8 @@ mod tests {
                 fleet_address: None,
                 fleet_dns_name: None,
                 serve_routes: Default::default(),
+                workload_quiesced: false,
+                workload_reason: None,
             }),
             modules: vec![mod_item("telemetry"), mod_item("power")],
             peers: vec![

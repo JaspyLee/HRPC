@@ -1297,10 +1297,10 @@ pub fn register_z13_modules(
         fn descriptor(&self) -> ModuleDescriptor {
             ModuleDescriptor {
                 id: "surfaces".into(),
-                name: "Keyboard, Rear Lighting & Hotkeys".into(),
+                name: "ASUS Surfaces".into(),
                 category: "Lighting / Displays".into(),
                 version: "0.2.0".into(),
-                description: "ASUS vendor HID control for detachable keyboard backlight/RGB, rear chassis window RGB, hardware side button / Fn hotkeys, Fn-lock, and status LED.".into(),
+                description: "ASUS lighting protocol controller for detachable keyboard RGB, rear chassis illumination, hardware Fn/side hotkeys, and status LED.".into(),
                 exclusive_hardware: true,
             }
         }

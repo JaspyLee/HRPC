@@ -196,6 +196,10 @@ pub struct NodeManifest {
     pub fleet_dns_name: Option<String>,
     #[serde(default)]
     pub serve_routes: BTreeMap<u16, String>,
+    #[serde(default)]
+    pub workload_quiesced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

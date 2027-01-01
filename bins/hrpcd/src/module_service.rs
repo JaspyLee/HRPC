@@ -155,11 +155,15 @@ struct CachedCatalog {
     doc: ModuleCatalogDoc,
 }
 
+pub type AdvisorFactory =
+    Option<Arc<dyn Fn(&str) -> Option<Arc<dyn HrpcModule>> + Send + Sync>>;
+
 pub struct ModuleService {
     cfg: HrpcConfig,
     boot_handles: Mutex<BTreeMap<String, Arc<dyn HrpcModule>>>,
     profile: Mutex<InstalledModulesProfile>,
     catalog_cache: Mutex<Option<CachedCatalog>>,
+    advisor_factory: AdvisorFactory,
 }
 
 fn epoch_now() -> u64 {
@@ -184,9 +188,10 @@ pub fn is_compiled_in(id: &str) -> bool {
         "lora_mesh" => cfg!(feature = "lora-mesh"),
         "wire" => cfg!(feature = "wire"),
         "update" => cfg!(feature = "update"),
-        "oem_updates" => cfg!(feature = "oem-updates"),
+        "oem_updates" | "asus_updates" | "nvidia_updates" | "lvfs_updates" | "bazzite_updates"
+        | "macos_updates" => cfg!(feature = "oem-updates"),
         "telemetry" | "tuning" | "surfaces" | "peripherals" | "av" | "ops" | "ds_bt_mic"
-        | "macos_ai" => cfg!(feature = "desktop-hw"),
+        | "macos_ai" | "mac_gaming" => cfg!(feature = "desktop-hw"),
         "wake_broker" | "net_sentinel" | "ble_beacon" | "gpio_bridge" | "fleet_beacon" => {
             cfg!(feature = "rpi-ext")
         }
@@ -240,12 +245,25 @@ pub fn score_host_compatibility(
     let is_desktop_x3d = os_low == "windows"
         && (cpu_low.contains("x3d") || cpu_low.contains("9800") || cpu_low.contains("7800"));
 
+    let is_nvidia = hardware
+        .gpus
+        .iter()
+        .any(|g| g.to_ascii_uppercase().contains("NVIDIA"))
+        || std::path::Path::new("/proc/driver/nvidia/version").exists();
+    let is_bazzite = is_handheld
+        || has_tag("bazzite")
+        || std::path::Path::new("/run/ostree-booted").exists();
+    let is_lvfs = os_low == "linux";
+
     let specific_match = entry.hardware_targets.iter().any(|t| match t.as_str() {
         "asus_rog" => is_asus_rog,
         "handheld" => is_handheld,
         "apple_silicon" => is_apple_silicon,
         "raspberry_pi" => is_rpi,
         "desktop_x3d" => is_desktop_x3d,
+        "nvidia_gpu" => is_nvidia,
+        "bazzite" => is_bazzite,
+        "lvfs" => is_lvfs,
         _ => false,
     });
 
@@ -266,12 +284,14 @@ impl ModuleService {
         cfg: HrpcConfig,
         boot_handles: BTreeMap<String, Arc<dyn HrpcModule>>,
         profile: InstalledModulesProfile,
+        advisor_factory: AdvisorFactory,
     ) -> Arc<Self> {
         Arc::new(Self {
             cfg,
             boot_handles: Mutex::new(boot_handles),
             profile: Mutex::new(profile),
             catalog_cache: Mutex::new(None),
+            advisor_factory,
         })
     }
 
@@ -284,9 +304,30 @@ impl ModuleService {
         {
             return true;
         }
-        matches!(id, "assets")
+        if matches!(id, "assets")
             || (cfg!(feature = "energy") && id == "energy")
             || (cfg!(feature = "lora-mesh") && id == "lora_mesh")
+        {
+            return true;
+        }
+        if cfg!(feature = "oem-updates")
+            && matches!(
+                id,
+                "asus_updates" | "nvidia_updates" | "lvfs_updates" | "bazzite_updates" | "macos_updates"
+            )
+            && self.advisor_factory.is_some()
+        {
+            let os = hrpc_hal::os_name();
+            return match id {
+                "asus_updates" | "nvidia_updates" => {
+                    os.eq_ignore_ascii_case("windows") || os.eq_ignore_ascii_case("linux")
+                }
+                "lvfs_updates" | "bazzite_updates" => os.eq_ignore_ascii_case("linux"),
+                "macos_updates" => os.eq_ignore_ascii_case("macos"),
+                _ => false,
+            };
+        }
+        false
     }
 
     fn get_or_create(&self, id: &str) -> Option<Arc<dyn HrpcModule>> {
@@ -304,7 +345,7 @@ impl ModuleService {
             "energy" => Some(hrpc_mod_energy::EnergyModule::from_config(&self.cfg)),
             #[cfg(feature = "lora-mesh")]
             "lora_mesh" => Some(hrpc_mod_lora_mesh::LoraMeshModule::from_config(&self.cfg)),
-            _ => None,
+            _ => self.advisor_factory.as_ref().and_then(|f| f(id)),
         };
         if let Some(ref m) = created {
             self.boot_handles
@@ -588,9 +629,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_catalog_parses_all_24_modules_with_valid_classes() {
+    fn embedded_catalog_parses_all_29_modules_with_valid_classes() {
         let doc = parse_embedded_catalog().expect("parse embedded catalog");
-        assert_eq!(doc.modules.len(), 24);
+        assert_eq!(doc.modules.len(), 29);
         let mut hw = 0;
         let mut os_c = 0;
         let mut gen_c = 0;
@@ -610,8 +651,8 @@ mod tests {
                 other => panic!("unexpected class '{other}' for {}", m.id),
             }
         }
-        assert_eq!(hw, 9);
-        assert_eq!(os_c, 6);
+        assert_eq!(hw, 11);
+        assert_eq!(os_c, 9);
         assert_eq!(gen_c, 9);
     }
 

@@ -152,6 +152,8 @@ fn mock_ally_x_snapshot() -> UiSnapshot {
         fleet_address: None,
         fleet_dns_name: None,
         serve_routes: Default::default(),
+        workload_quiesced: false,
+        workload_reason: None,
     };
 
     let edge = EdgeStatus {

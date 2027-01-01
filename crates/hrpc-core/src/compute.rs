@@ -137,6 +137,7 @@ fn now_epoch_s() -> i64 {
 pub struct ComputeArbiter {
     cfg: ComputeConfig,
     leases: Mutex<BTreeMap<String, ComputeLease>>,
+    quiet_until: Mutex<Option<(i64, String)>>,
 }
 
 impl ComputeArbiter {
@@ -157,6 +158,7 @@ impl ComputeArbiter {
         let arbiter = Self {
             cfg,
             leases: Mutex::new(loaded),
+            quiet_until: Mutex::new(None),
         };
         arbiter.persist_locked(&arbiter.leases.lock());
         arbiter
@@ -423,6 +425,43 @@ impl ComputeArbiter {
         }
     }
 
+    pub fn set_quiet_mode(&self, active: bool, reason: &str, ttl_secs: u64) {
+        let mut guard = self.quiet_until.lock();
+        if !active {
+            *guard = None;
+            return;
+        }
+        let clamped_ttl = ttl_secs.clamp(60, 14_400) as i64;
+        let clean = if reason.trim().is_empty() {
+            "manual".to_string()
+        } else {
+            reason.trim().to_string()
+        };
+        *guard = Some((now_epoch_s().saturating_add(clamped_ttl), clean));
+    }
+
+    pub fn explicit_quiet_reason(&self) -> Option<String> {
+        let now = now_epoch_s();
+        let mut guard = self.quiet_until.lock();
+        if let Some((until, ref reason)) = *guard {
+            if now < until {
+                return Some(reason.clone());
+            }
+            *guard = None;
+        }
+        None
+    }
+
+    pub fn is_workload_busy(&self) -> Option<String> {
+        if let Some(r) = self.explicit_quiet_reason() {
+            return Some(r);
+        }
+        if self.has_heavy_lease() {
+            return Some("heavy_compute".to_string());
+        }
+        hrpc_hal::detect_fullscreen_game().map(|s| s.to_string())
+    }
+
     pub fn status_json(&self) -> Value {
         let now = now_epoch_s();
         let mut map = self.leases.lock();
@@ -441,7 +480,8 @@ impl ComputeArbiter {
             .iter()
             .find(|l| l.tier == ComputeTier::ExclusiveHeavy)
             .map(|l| l.id.clone());
-
+        drop(map);
+        let busy_reason = self.is_workload_busy();
         json!({
             "max_compute_ram_mb": self.cfg.max_compute_ram_mb,
             "tiny_pool_mb": self.cfg.tiny_pool_mb,
@@ -450,6 +490,8 @@ impl ComputeArbiter {
             "tiny_reserved_mb": tiny_reserved_mb,
             "headroom_mb": self.cfg.max_compute_ram_mb.saturating_sub(reserved_mb),
             "heavy_holder": heavy_holder,
+            "workload_quiesced": busy_reason.is_some(),
+            "workload_reason": busy_reason,
             "leases": leases,
             "storage": self.storage_status_json(),
         })
@@ -533,6 +575,36 @@ impl HrpcModule for ComputeModule {
     fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
         match method {
             "compute.status" => Ok(self.arbiter.status_json()),
+            "compute.quiesce_status" => {
+                let reason = self.arbiter.is_workload_busy();
+                Ok(json!({
+                    "ok": true,
+                    "quiesced": reason.is_some(),
+                    "reason": reason,
+                    "has_heavy_lease": self.arbiter.has_heavy_lease(),
+                }))
+            }
+            "compute.set_quiet_mode" => {
+                let active = params
+                    .get("active")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let reason = params
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("manual");
+                let ttl_secs = params
+                    .get("ttl_secs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(3600);
+                self.arbiter.set_quiet_mode(active, reason, ttl_secs);
+                let cur = self.arbiter.is_workload_busy();
+                Ok(json!({
+                    "ok": true,
+                    "quiesced": cur.is_some(),
+                    "reason": cur,
+                }))
+            }
             "compute.acquire" => {
                 let req: ComputeLeaseRequest = serde_json::from_value(params)
                     .map_err(|e| format!("invalid compute.acquire params: {e}"))?;
@@ -814,5 +886,31 @@ mod tests {
             .unwrap();
         assert_eq!(rel["released_count"], 1);
         assert_eq!(m.handle_rpc("compute.status", json!({})).unwrap()["reserved_mb"], 0);
+    }
+
+    #[test]
+    fn quiet_mode_sets_clears_and_reports_quiesce_status() {
+        let m = ComputeModule::new(test_cfg(None));
+        m.start(SlotRole::Active).unwrap();
+
+        let on = m
+            .handle_rpc(
+                "compute.set_quiet_mode",
+                json!({ "active": true, "reason": "gaming", "ttl_secs": 300 }),
+            )
+            .unwrap();
+        assert_eq!(on["quiesced"], true);
+        assert_eq!(on["reason"], "gaming");
+        assert_eq!(m.arbiter().explicit_quiet_reason().as_deref(), Some("gaming"));
+
+        let st = m.handle_rpc("compute.quiesce_status", json!({})).unwrap();
+        assert_eq!(st["quiesced"], true);
+        assert_eq!(st["reason"], "gaming");
+
+        let off = m
+            .handle_rpc("compute.set_quiet_mode", json!({ "active": false }))
+            .unwrap();
+        assert!(m.arbiter().explicit_quiet_reason().is_none());
+        assert_eq!(off["ok"], true);
     }
 }

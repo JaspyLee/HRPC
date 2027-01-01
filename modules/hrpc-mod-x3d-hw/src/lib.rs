@@ -970,10 +970,10 @@ pub fn register_platform_modules(
         fn descriptor(&self) -> ModuleDescriptor {
             ModuleDescriptor {
                 id: "surfaces".into(),
-                name: "RYUO III Matrix & Aura RGB".into(),
+                name: "ASUS Surfaces".into(),
                 category: "Lighting / Displays".into(),
-                version: "0.1.0".into(),
-                description: "Headless low-overhead USB HID/WinUSB animator for ROG RYUO III 22x16 matrix, Aura RGB (RyuoSync), and generic HUD UDP bridge.".into(),
+                version: "0.2.0".into(),
+                description: "ASUS lighting protocol controller for USB HID pixel matrices, Aura Sync RGB zones, and generic HUD UDP bridge.".into(),
                 exclusive_hardware: true,
             }
         }

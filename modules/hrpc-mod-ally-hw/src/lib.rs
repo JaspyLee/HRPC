@@ -1152,10 +1152,10 @@ pub fn register_linux_handheld_modules(
         fn descriptor(&self) -> ModuleDescriptor {
             ModuleDescriptor {
                 id: "surfaces".into(),
-                name: "Thumbstick Aura RGB".into(),
+                name: "ASUS Surfaces".into(),
                 category: "Lighting / Displays".into(),
                 version: "0.2.0".into(),
-                description: "Linux LED controller for handheld thumbstick RGB rings (Static, Breathe, ColorCycle, Rainbow, Strobe, Off) with exclusive slot lease handoff.".into(),
+                description: "ASUS Aura lighting protocol controller for handheld thumbstick RGB rings (Static, Breathe, ColorCycle, Rainbow, Strobe, Off) with exclusive slot lease handoff.".into(),
                 exclusive_hardware: true,
             }
         }

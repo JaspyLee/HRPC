@@ -1429,6 +1429,62 @@ pub fn is_on_battery() -> bool {
     }
 }
 
+/// Lowers the calling background daemon/tray process priority so foreground games and
+/// AI renders never compete with HRPC housekeeping for CPU scheduling slices.
+pub fn lower_background_priority() {
+    #[cfg(target_os = "windows")]
+    {
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn SetPriorityClass(h_process: *mut core::ffi::c_void, dw_priority_class: u32) -> i32;
+        }
+        unsafe {
+            let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+        }
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn nice(inc: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        unsafe {
+            let _ = nice(8);
+        }
+    }
+}
+
+/// Lightweight, non-blocking check for active fullscreen games or Gamescope sessions.
+/// Never scans full process tables on Windows (uses a single `SHQueryUserNotificationState` syscall).
+pub fn detect_fullscreen_game() -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHQueryUserNotificationState(pquns: *mut i32) -> i32;
+        }
+        let mut state: i32 = 0;
+        // S_OK == 0; QUNS_BUSY == 2, QUNS_RUNNING_D3D_FULL_SCREEN == 3.
+        if unsafe { SHQueryUserNotificationState(&mut state) } == 0
+            && matches!(state, 2 | 3)
+        {
+            return Some("fullscreen_game");
+        }
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if bazzite::detect_env().in_gamescope {
+            return Some("gamescope_session");
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
