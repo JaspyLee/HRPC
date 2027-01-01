@@ -123,7 +123,7 @@ pub fn default_watch_roots(game_dir: Option<&Path>, extra_roots: &[String]) -> V
         roots.push(gd.to_path_buf());
     }
     roots.push(redirect::local_appdata_dir());
-    roots.push(redirect::local_appdata_dir().join("Low"));
+    roots.push(redirect::user_home_dir().join("AppData").join("LocalLow"));
     roots.push(redirect::appdata_dir());
     roots.push(redirect::documents_dir());
     roots.push(redirect::saved_games_dir());
@@ -172,10 +172,49 @@ pub fn collect_snapshot(roots: &[PathBuf], max_depth: usize) -> BTreeMap<PathBuf
     snap
 }
 
+pub fn candidate_portable_template(
+    dir: &Path,
+    game_dir: Option<&Path>,
+    sandbox_dir: Option<&Path>,
+) -> String {
+    if let Some(sb) = sandbox_dir
+        && dir.starts_with(sb)
+    {
+        let mappings: [(&str, PathBuf); 5] = [
+            ("{LOCALAPPDATA}", sb.join("AppData").join("Local")),
+            ("{APPDATA}", sb.join("AppData").join("Roaming")),
+            ("{USERPROFILE}/AppData/LocalLow", sb.join("AppData").join("LocalLow")),
+            ("{DOCUMENTS}", sb.join("Documents")),
+            ("{SAVED_GAMES}", sb.join("Saved Games")),
+        ];
+        for (tok, base) in mappings {
+            if let Ok(rel) = dir.strip_prefix(&base) {
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                let rel_clean = rel_s.trim_matches('/');
+                return if rel_clean.is_empty() {
+                    tok.to_string()
+                } else {
+                    format!("{tok}/{rel_clean}")
+                };
+            }
+        }
+    }
+    redirect::to_portable_template(dir, game_dir)
+}
+
 pub fn diff_snapshots(
     before: &BTreeMap<PathBuf, (u64, u64)>,
     after: &BTreeMap<PathBuf, (u64, u64)>,
     game_dir: Option<&Path>,
+) -> Vec<PrimingCandidate> {
+    diff_snapshots_with_sandbox(before, after, game_dir, None)
+}
+
+pub fn diff_snapshots_with_sandbox(
+    before: &BTreeMap<PathBuf, (u64, u64)>,
+    after: &BTreeMap<PathBuf, (u64, u64)>,
+    game_dir: Option<&Path>,
+    sandbox_dir: Option<&Path>,
 ) -> Vec<PrimingCandidate> {
     let mut by_dir: BTreeMap<PathBuf, Vec<(PathBuf, u64)>> = BTreeMap::new();
     for (path, &(size, mtime)) in after {
@@ -220,8 +259,8 @@ pub fn diff_snapshots(
             .filter_map(|(p, _)| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
             .collect();
         out.push(PrimingCandidate {
-            path: dir.to_string_lossy().to_string(),
-            portable_template: redirect::to_portable_template(&dir, game_dir),
+            path: dir.to_string_lossy().replace('\\', "/"),
+            portable_template: candidate_portable_template(&dir, game_dir, sandbox_dir),
             kind,
             file_count: files.len(),
             total_bytes,
@@ -334,7 +373,12 @@ pub fn session_live_preview(sess: &mut PrimingSession) -> Value {
         }
     }
     let after = collect_snapshot(&sess.watch_roots, 5);
-    let candidates = diff_snapshots(&sess.before, &after, sess.game_dir.as_deref());
+    let candidates = diff_snapshots_with_sandbox(
+        &sess.before,
+        &after,
+        sess.game_dir.as_deref(),
+        sess.sandbox_dir.as_deref(),
+    );
     json!({
         "ok": true,
         "game_id": sess.game_id,
@@ -350,7 +394,7 @@ pub fn session_live_preview(sess: &mut PrimingSession) -> Value {
 
 pub fn finish_priming_session(
     vault: &Path,
-    mut sess: PrimingSession,
+    sess: &mut PrimingSession,
     game: &mut GameEntry,
     selected_save_path: Option<&str>,
     config_excludes: Vec<String>,
@@ -368,7 +412,12 @@ pub fn finish_priming_session(
     }
 
     let after = collect_snapshot(&sess.watch_roots, 5);
-    let candidates = diff_snapshots(&sess.before, &after, sess.game_dir.as_deref());
+    let candidates = diff_snapshots_with_sandbox(
+        &sess.before,
+        &after,
+        sess.game_dir.as_deref(),
+        sess.sandbox_dir.as_deref(),
+    );
 
     let chosen_dir: PathBuf = if let Some(sel) = selected_save_path.map(str::trim).filter(|s| !s.is_empty()) {
         PathBuf::from(sel)
@@ -413,24 +462,8 @@ pub fn finish_priming_session(
     let summary = bundle::pack_directory(&chosen_dir, &game.id, "baseline", &excludes, &bkp_path)?;
     let header = bundle::verify_bundle(&bkp_path, Some(&summary.archive_blake3))?;
 
-    let save_template = if let Some(ref sb) = sess.sandbox_dir
-        && chosen_dir.starts_with(sb)
-    {
-        // Map sandbox relative path back to canonical portable token!
-        if let Ok(rel) = chosen_dir.strip_prefix(sb.join("AppData").join("Local")) {
-            format!("{{LOCALAPPDATA}}/{}", rel.to_string_lossy().replace('\\', "/"))
-        } else if let Ok(rel) = chosen_dir.strip_prefix(sb.join("AppData").join("Roaming")) {
-            format!("{{APPDATA}}/{}", rel.to_string_lossy().replace('\\', "/"))
-        } else if let Ok(rel) = chosen_dir.strip_prefix(sb.join("Documents")) {
-            format!("{{DOCUMENTS}}/{}", rel.to_string_lossy().replace('\\', "/"))
-        } else if let Ok(rel) = chosen_dir.strip_prefix(sb.join("Saved Games")) {
-            format!("{{SAVED_GAMES}}/{}", rel.to_string_lossy().replace('\\', "/"))
-        } else {
-            redirect::to_portable_template(&chosen_dir, sess.game_dir.as_deref())
-        }
-    } else {
-        redirect::to_portable_template(&chosen_dir, sess.game_dir.as_deref())
-    };
+    let save_template =
+        candidate_portable_template(&chosen_dir, sess.game_dir.as_deref(), sess.sandbox_dir.as_deref());
 
     let config_templates: Vec<String> = candidates
         .iter()

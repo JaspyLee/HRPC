@@ -368,6 +368,7 @@ let PROFILES = [];
 let CONFIG = {};
 let HEARTBEAT = {};
 let PRIME_POLL = null;
+let LAST_PRIME_CANDIDATES = {};
 let CAT_INSTALL = ''; // '' | 'installed' | 'not_installed'
 let CAT_STORE = '';   // '' | 'non_steam' | 'steam_cloud'
 let LAST_ISSUED_CRED = null;
@@ -952,6 +953,11 @@ async function openGame(id) {
     </div>
   `;
   document.getElementById('mdl-game').classList.add('open');
+  if (g.readiness === 'priming') {
+    if (PRIME_POLL) clearInterval(PRIME_POLL);
+    PRIME_POLL = setInterval(() => pollPrime(g.id), 2500);
+    pollPrime(g.id);
+  }
 }
 
 async function fetchMissingArt() {
@@ -1038,13 +1044,20 @@ async function pollPrime(id) {
   if (!box) return;
   try {
     const r = await rpc('library.prime_status', { game_id: id });
-    const cands = (r.candidates || []).map(c => `
+    const list = r.candidates || [];
+    LAST_PRIME_CANDIDATES[id] = list;
+    const cands = list.map((c, idx) => `
       <div class="cand">
-        <div><b>[${esc(c.kind)}]</b> <span class="mono">${esc(c.portable_template)}</span> (${c.file_count} files, ${c.total_bytes} B)</div>
-        <button class="btn primary" onclick="finishPrime('${esc(id)}', '${esc(c.path)}')">Select &amp; Capture</button>
+        <div><b>[${esc(c.kind)}]</b> <span class="mono">${esc(c.portable_template)}</span> (${c.file_count} files, ${c.total_bytes} B${(c.sample_files||[]).length ? ` · ${esc(c.sample_files.join(', '))}` : ''})</div>
+        <button class="btn primary" onclick="finishPrimeCandidate('${esc(id)}', ${idx})">Select &amp; Capture</button>
       </div>`).join('');
-    box.innerHTML = `Process ${r.running ? 'RUNNING' : 'EXITED'} (PID ${r.pid || '?'}) · Candidates detected: ${(r.candidates || []).length}${cands}`;
+    box.innerHTML = `Process ${r.running ? 'RUNNING' : 'EXITED'} (PID ${r.pid || '?'}) · Candidates detected: ${list.length}${cands}`;
   } catch (_) {}
+}
+
+function finishPrimeCandidate(id, idx) {
+  const cand = (LAST_PRIME_CANDIDATES[id] || [])[idx];
+  return finishPrime(id, cand ? cand.path : null);
 }
 
 async function finishPrime(id, selectedPath) {

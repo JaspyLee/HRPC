@@ -730,7 +730,7 @@ impl LibraryModule {
             })
             .unwrap_or_default();
 
-        let sess = self
+        let mut sess = self
             .priming_sessions
             .lock()
             .remove(game_id)
@@ -739,21 +739,26 @@ impl LibraryModule {
         let vault = self.cfg.read().vault_path();
         let res = {
             let mut cat = self.catalog.write();
-            let game = cat
-                .games
-                .get_mut(game_id)
-                .ok_or_else(|| format!("game '{game_id}' not found"))?;
-            match primer::finish_priming_session(
-                &vault,
-                sess,
-                game,
-                selected_save_path,
-                config_excludes,
-                force_capture,
-                relearn,
-            ) {
-                Ok(v) => v,
-                Err(e) => return Err(e),
+            match cat.games.get_mut(game_id) {
+                Some(game) => primer::finish_priming_session(
+                    &vault,
+                    &mut sess,
+                    game,
+                    selected_save_path,
+                    config_excludes,
+                    force_capture,
+                    relearn,
+                ),
+                None => Err(format!("game '{game_id}' not found")),
+            }
+        };
+        let res = match res {
+            Ok(v) => v,
+            Err(e) => {
+                self.priming_sessions
+                    .lock()
+                    .insert(game_id.to_string(), sess);
+                return Err(e);
             }
         };
         self.save_catalog_if_persistent()?;
@@ -5004,6 +5009,78 @@ sync_savestates = false
         );
         assert!(profiles::read_manifest(&vault, "friend_b", "ps3-blus30443").is_none());
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn primer_normalizes_slashes_maps_sandbox_and_preserves_session_on_error() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_primer_fix_{nanos}"));
+        let vault = root.join("vault");
+        let sb = vault.join("sandbox/demo-game_1");
+        let save_dir = sb.join("AppData/Local/DemoGame/Saves");
+        fs::create_dir_all(&save_dir).unwrap();
+        let before = BTreeMap::new();
+        fs::write(save_dir.join("slot1.sav"), b"demo-save-payload").unwrap();
+        let mut after = BTreeMap::new();
+        after.insert(save_dir.join("slot1.sav"), (17, 2));
+
+        let cands = primer::diff_snapshots_with_sandbox(&before, &after, None, Some(&sb));
+        assert_eq!(cands.len(), 1);
+        let cand = &cands[0];
+        assert!(cand.path.contains('/') && !cand.path.contains('\\'));
+        assert_eq!(cand.portable_template, "{LOCALAPPDATA}/DemoGame/Saves");
+
+        let m = make_host_module(&vault);
+        m.catalog.write().games.insert(
+            "demo-game".into(),
+            GameEntry {
+                id: "demo-game".into(),
+                title: "Demo Game".into(),
+                platform: "Windows".into(),
+                runtime_kind: RuntimeKind::WindowsNativeProton,
+                ..Default::default()
+            },
+        );
+        m.priming_sessions.lock().insert(
+            "demo-game".into(),
+            PrimingSession {
+                game_id: "demo-game".into(),
+                mode: PrimingMode::EnvSandbox,
+                sandbox_dir: Some(sb.clone()),
+                game_dir: None,
+                watch_roots: vec![sb.clone()],
+                before,
+                child: None,
+                pid: None,
+                started_at_utc: "2027-01-01T00:00:00Z".into(),
+            },
+        );
+
+        let bad = m.handle_rpc(
+            "library.prime_finish",
+            json!({ "game_id": "demo-game", "selected_save_path": "C:BadPathNoSlashes", "force_capture": true }),
+        );
+        assert!(bad.is_err());
+        assert!(m.priming_sessions.lock().contains_key("demo-game"));
+
+        let ok = m
+            .handle_rpc(
+                "library.prime_finish",
+                json!({ "game_id": "demo-game", "selected_save_path": cand.path, "force_capture": true }),
+            )
+            .unwrap();
+        assert_eq!(ok["ok"], true);
+        let cat = m.catalog.read();
+        let g = &cat.games["demo-game"];
+        assert!(g.checklist.primed);
+        assert_eq!(
+            g.save_spec.as_ref().unwrap().canonical_template,
+            "{LOCALAPPDATA}/DemoGame/Saves"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

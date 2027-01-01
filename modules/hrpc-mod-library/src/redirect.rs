@@ -226,6 +226,7 @@ pub fn is_protected_shared_root(path: &Path) -> bool {
     let protected_roots = [
         local_appdata_dir(),
         local_appdata_dir().join("Low"),
+        user_home_dir().join("AppData").join("LocalLow"),
         appdata_dir(),
         user_home_dir(),
         documents_dir(),
