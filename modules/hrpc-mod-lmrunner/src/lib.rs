@@ -553,14 +553,26 @@ impl LmRunnerModule {
         let fleet_addr = hrpc_mesh::cached_self_address();
         let fleet_dns = hrpc_mesh::cached_self_dns_name();
         let fleet_host = hrpc_mesh::cached_self_host();
-        let fleet_bridge_url = hrpc_mesh::cached_self_serve_url(cfg.bridge_port).or_else(|| {
-            fleet_host
-                .as_deref()
-                .map(|host| format!("http://{host}:7472/proxy/lmchat/"))
-        });
-        let fleet_openai_url = match (active_openai.is_some(), fleet_host.as_deref()) {
-            (true, Some(host)) => Some(format!("http://{host}:7472/proxy/openai/v1")),
-            _ => None,
+        let fleet_bridge_url = hrpc_mesh::cached_self_serve_url(cfg.bridge_port)
+            .or_else(|| {
+                hrpc_mesh::cached_self_serve_url(hrpc_proto::DEFAULT_EDGE_PORT)
+                    .map(|base| format!("{}/proxy/lmchat/", base.trim_end_matches('/')))
+            })
+            .or_else(|| {
+                fleet_host
+                    .as_deref()
+                    .map(|host| format!("http://{host}:7472/proxy/lmchat/"))
+            });
+        let fleet_openai_url = if active_openai.is_some() {
+            hrpc_mesh::cached_self_serve_url(hrpc_proto::DEFAULT_EDGE_PORT)
+                .map(|base| format!("{}/proxy/openai/v1", base.trim_end_matches('/')))
+                .or_else(|| {
+                    fleet_host
+                        .as_deref()
+                        .map(|host| format!("http://{host}:7472/proxy/openai/v1"))
+                })
+        } else {
+            None
         };
         let models_count = catalog::scan_gguf_models(&cfg.model_dirs, &cfg.sidecar_dirs).len();
         let datasets_count = catalog::scan_datasets(&cfg.datasets_dir).len();
@@ -735,8 +747,15 @@ impl HrpcModule for LmRunnerModule {
                     std::thread::sleep(Duration::from_millis(300));
                 }
                 let spawned = runtime::ensure_bridge(&cfg)?;
-                let fleet_bridge_url = hrpc_mesh::cached_self_address()
-                    .map(|ip| format!("http://{ip}:7472/proxy/lmchat/"));
+                let fleet_bridge_url = hrpc_mesh::cached_self_serve_url(cfg.bridge_port)
+                    .or_else(|| {
+                        hrpc_mesh::cached_self_serve_url(hrpc_proto::DEFAULT_EDGE_PORT)
+                            .map(|base| format!("{}/proxy/lmchat/", base.trim_end_matches('/')))
+                    })
+                    .or_else(|| {
+                        hrpc_mesh::cached_self_host()
+                            .map(|host| format!("http://{host}:7472/proxy/lmchat/"))
+                    });
                 Ok(json!({
                     "ok": true,
                     "spawned": spawned,

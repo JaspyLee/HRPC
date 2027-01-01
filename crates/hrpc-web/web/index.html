@@ -674,7 +674,12 @@ async function refreshHeader(){
     setHtmlIfChanged('peers-list', (p||[]).length ? p.map(x=>{
       const sha = x.update?.git_sha ? ` • ${esc(x.update.git_sha)}` : '';
       const rtt = x.rtt_ms!=null ? ` ${esc(x.rtt_ms)}ms` : '';
-      return `<div class="kv"><span>${esc(x.name)} (${esc(x.os)})</span><span>${x.online?'● Online':'○ Offline'}${rtt}${sha}</span></div>`;
+      const httpsUrl = x.serve_routes && (x.serve_routes['7472'] || x.serve_routes[7472]);
+      const peerHost = x.dns_name || x.address;
+      const href = httpsUrl || (x.online && peerHost ? `http://${peerHost}:${x.port||7472}/` : '');
+      const badge = httpsUrl ? ' <span class="badge active" style="font-size:10px;padding:1px 6px">HTTPS</span>' : '';
+      const nameHtml = href && x.online ? `<a href="${esc(href)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline;text-decoration-color:rgba(56,189,248,.45)">${esc(x.name)}</a>` : esc(x.name);
+      return `<div class="kv"><span>${nameHtml} (${esc(x.os)})${badge}</span><span>${x.online?'● Online':'○ Offline'}${rtt}${sha}</span></div>`;
     }).join('') : 'No peers discovered yet.');
     refreshFleetExtra();
   }catch{}

@@ -480,6 +480,55 @@ async fn post_call(
     let method = req.method;
     if matches!(
         method.as_str(),
+        "core.tailscale_serve_status" | "core.tailscale_serve_enable"
+    ) {
+        let st_bg = Arc::clone(&st);
+        let params = req.params;
+        let hostname = st.hostname.clone();
+        let mut resp = tokio::task::spawn_blocking(move || match method.as_str() {
+            "core.tailscale_serve_status" => {
+                let _ = hrpc_mesh::refresh_self_address_now();
+                RpcResponse::ok(json!({
+                    "ok": true,
+                    "fleet_dns_name": hrpc_mesh::cached_self_dns_name(),
+                    "fleet_address": hrpc_mesh::cached_self_address(),
+                    "serve_routes": hrpc_mesh::cached_self_serve_routes(),
+                }))
+            }
+            "core.tailscale_serve_enable" => {
+                let local_port = params
+                    .get("local_port")
+                    .and_then(|v| v.as_u64())
+                    .map(|p| p as u16)
+                    .unwrap_or(hrpc_proto::DEFAULT_EDGE_PORT);
+                let https_port = params
+                    .get("https_port")
+                    .and_then(|v| v.as_u64())
+                    .map(|p| p as u16);
+                match hrpc_mesh::ensure_https_serve_for_port(local_port, https_port) {
+                    Ok((chosen_port, url, routes)) => {
+                        module_service::announce_module_change(&st_bg);
+                        RpcResponse::ok(json!({
+                            "ok": true,
+                            "local_port": local_port,
+                            "https_port": chosen_port,
+                            "url": url,
+                            "fleet_dns_name": hrpc_mesh::cached_self_dns_name(),
+                            "serve_routes": routes,
+                        }))
+                    }
+                    Err(e) => RpcResponse::err(e),
+                }
+            }
+            _ => RpcResponse::err("unknown tailscale serve rpc"),
+        })
+        .await
+        .unwrap_or_else(|e| RpcResponse::err(format!("worker join error: {e}")));
+        resp.handled_by = Some(hostname);
+        return Json(resp);
+    }
+    if matches!(
+        method.as_str(),
         "core.modules_catalog" | "core.module_install" | "core.module_uninstall"
     ) {
         let st_bg = Arc::clone(&st);

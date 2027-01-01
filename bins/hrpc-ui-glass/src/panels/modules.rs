@@ -685,13 +685,18 @@ impl GlassPanel for ModulesPanel {
         let avail_w = ui.available_width();
         let bottom_inset = if ctx.display.is_touch() { 104.0 } else { 86.0 };
 
-        let open_modules_url = {
-            let base = ctx
-                .snap
+        let open_modules_url = if let Some(serve_base) = ctx
+            .snap
+            .resolve_serve_url(None, hrpc_proto::DEFAULT_EDGE_PORT)
+        {
+            format!("{}/modules", serve_base.trim_end_matches('/'))
+        } else {
+            ctx.snap
                 .resolve_fleet_host(None)
                 .map(|(h, port)| format!("http://{h}:{port}/modules"))
-                .unwrap_or_else(|| format!("http://127.0.0.1:{}/modules", hrpc_proto::DEFAULT_EDGE_PORT));
-            base
+                .unwrap_or_else(|| {
+                    format!("http://127.0.0.1:{}/modules", hrpc_proto::DEFAULT_EDGE_PORT)
+                })
         };
 
         if avail_w >= 640.0 && ctx.form.kind != FormFactor::Handheld {

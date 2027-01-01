@@ -197,18 +197,134 @@ pub fn parse_tailscale_peers(raw_json: &str) -> Vec<PeerInfo> {
     out
 }
 
-fn discover_tailscale_candidates() -> Vec<PeerInfo> {
+fn tailscale_cli_candidates() -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
-    let bins = [
-        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-        "/usr/local/bin/tailscale",
-        "/opt/homebrew/bin/tailscale",
-        "tailscale",
-    ];
+    {
+        &[
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+            "tailscale",
+        ]
+    }
     #[cfg(not(target_os = "macos"))]
-    let bins = ["tailscale"];
+    {
+        &["tailscale"]
+    }
+}
 
-    for bin in bins {
+fn used_serve_https_ports(raw_json: &str) -> Vec<u16> {
+    let mut ports = Vec::new();
+    let Ok(val) = serde_json::from_str::<Value>(raw_json) else {
+        return ports;
+    };
+    if let Some(web) = val.get("Web").and_then(|v| v.as_object()) {
+        for host_port in web.keys() {
+            if let Some((_, p)) = host_port.rsplit_once(':')
+                && let Ok(port) = p.trim().parse::<u16>()
+                && !ports.contains(&port)
+            {
+                ports.push(port);
+            }
+        }
+    }
+    if let Some(tcp) = val.get("TCP").and_then(|v| v.as_object()) {
+        for k in tcp.keys() {
+            if let Ok(port) = k.trim().parse::<u16>()
+                && !ports.contains(&port)
+            {
+                ports.push(port);
+            }
+        }
+    }
+    ports
+}
+
+pub fn pick_available_https_serve_port(raw_json: &str, preferred: Option<u16>) -> Result<u16, String> {
+    let used = used_serve_https_ports(raw_json);
+    if let Some(p) = preferred {
+        if !used.contains(&p) {
+            return Ok(p);
+        }
+        return Err(format!("requested HTTPS serve port {p} is already in use"));
+    }
+    for candidate in [443u16, 8443u16, 10000u16] {
+        if !used.contains(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err("all standard Tailscale Serve HTTPS ports (443, 8443, 10000) are already occupied".into())
+}
+
+/// Ensures tailnet-only HTTPS (`tailscale serve`, never `funnel`) is enabled for `local_port`
+/// without overwriting any existing HTTPS routes on this machine.
+pub fn ensure_https_serve_for_port(
+    local_port: u16,
+    preferred_https_port: Option<u16>,
+) -> Result<(u16, String, BTreeMap<u16, String>), String> {
+    let _ = refresh_self_address_now();
+    let existing_routes = cached_self_serve_routes();
+    if let Some(existing_url) = existing_routes.get(&local_port) {
+        let port = existing_url
+            .trim_start_matches("https://")
+            .split('/')
+            .next()
+            .and_then(|hp| hp.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()))
+            .unwrap_or(443);
+        return Ok((port, existing_url.clone(), existing_routes));
+    }
+
+    let mut last_err = "tailscale CLI not found".to_string();
+    for bin in tailscale_cli_candidates() {
+        let mut status_cmd = Command::new(bin);
+        status_cmd.args(["serve", "status", "--json"]);
+        hrpc_hal::hide_console_command(&mut status_cmd);
+        let Ok(s_out) = status_cmd.output() else {
+            continue;
+        };
+        let s_raw = if s_out.status.success() {
+            String::from_utf8_lossy(&s_out.stdout).into_owned()
+        } else {
+            "{}".to_string()
+        };
+        let chosen = pick_available_https_serve_port(&s_raw, preferred_https_port)?;
+        let target = format!("http://127.0.0.1:{local_port}");
+        let https_arg = format!("--https={chosen}");
+        let mut cmd = Command::new(bin);
+        cmd.args(["serve", "--bg", &https_arg, &target]);
+        hrpc_hal::hide_console_command(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|e| format!("failed to run {bin} serve: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            last_err = if !stderr.is_empty() {
+                stderr
+            } else if !stdout.is_empty() {
+                stdout
+            } else {
+                format!("{bin} serve exited with {}", out.status)
+            };
+            continue;
+        }
+        let _ = refresh_self_address_now();
+        let updated = cached_self_serve_routes();
+        let url = updated.get(&local_port).cloned().unwrap_or_else(|| {
+            let host = cached_self_dns_name().unwrap_or_else(hrpc_hal::hostname);
+            if chosen == 443 {
+                format!("https://{host}/")
+            } else {
+                format!("https://{host}:{chosen}/")
+            }
+        });
+        return Ok((chosen, url, updated));
+    }
+    Err(last_err)
+}
+
+fn discover_tailscale_candidates() -> Vec<PeerInfo> {
+    for bin in tailscale_cli_candidates() {
         let mut cmd = Command::new(bin);
         cmd.args(["status", "--json"]);
         hrpc_hal::hide_console_command(&mut cmd);
@@ -713,5 +829,17 @@ mod tests {
             routes.get(&8089).map(String::as_str),
             Some("https://jaspers-pc.tail56c836.ts.net:8443/")
         );
+    }
+
+    #[test]
+    fn pick_available_https_serve_port_avoids_existing_routes() {
+        assert_eq!(pick_available_https_serve_port("{}", None).unwrap(), 443);
+        let p443 = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"a.ts.net:443":{"Handlers":{}}}}"#;
+        assert_eq!(pick_available_https_serve_port(p443, None).unwrap(), 8443);
+        let both = r#"{"TCP":{"443":{"HTTPS":true},"8443":{"HTTPS":true}},"Web":{"a.ts.net:443":{},"a.ts.net:8443":{}}}"#;
+        assert_eq!(pick_available_https_serve_port(both, None).unwrap(), 10000);
+        assert!(pick_available_https_serve_port(both, Some(443)).is_err());
+        let all = r#"{"TCP":{"443":{},"8443":{},"10000":{}}}"#;
+        assert!(pick_available_https_serve_port(all, None).is_err());
     }
 }
