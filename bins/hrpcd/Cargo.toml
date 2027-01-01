@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["desktop-hw", "ai", "lmrunner", "library", "energy", "lora-mesh", "wire", "update", "oem-updates", "web", "rpi-ext"]
+default = ["desktop-hw", "ai", "lmrunner", "library", "energy", "lora-mesh", "wire", "update", "oem-updates", "web", "rpi-ext", "ecosystem"]
 rpi-minimal = ["energy", "lora-mesh", "wire", "update", "rpi-ext"]
 desktop-hw = [
     "dep:hrpc-mod-x3d-hw",
@@ -23,6 +23,7 @@ update = ["dep:hrpc-mod-update"]
 oem-updates = ["dep:hrpc-mod-oem-updates"]
 web = ["dep:hrpc-web"]
 rpi-ext = ["dep:hrpc-mod-rpi-ext"]
+ecosystem = ["dep:hrpc-mod-ecosystem"]
 
 [dependencies]
 hrpc-proto.workspace = true
@@ -44,6 +45,7 @@ hrpc-mod-ai = { workspace = true, optional = true }
 hrpc-mod-lmrunner = { workspace = true, optional = true }
 hrpc-mod-library = { workspace = true, optional = true }
 hrpc-mod-rpi-ext = { workspace = true, optional = true }
+hrpc-mod-ecosystem = { workspace = true, optional = true }
 tokio.workspace = true
 futures-util.workspace = true
 axum.workspace = true

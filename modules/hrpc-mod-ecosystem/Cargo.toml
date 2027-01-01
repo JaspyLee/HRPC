@@ -1,0 +1,19 @@
+[package]
+name = "hrpc-mod-ecosystem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hrpc-proto.workspace = true
+hrpc-hal.workspace = true
+hrpc-core.workspace = true
+hrpc-mesh.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+walkdir.workspace = true
+blake3.workspace = true

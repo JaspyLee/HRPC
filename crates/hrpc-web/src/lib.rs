@@ -41,6 +41,16 @@ pub fn module_hero_webp(id: &str) -> Option<&'static [u8]> {
         "library" => Some(include_bytes!("../web/module_heroes/library.webp")),
         "assets" => Some(include_bytes!("../web/module_heroes/assets.webp")),
         "fleet_beacon" => Some(include_bytes!("../web/module_heroes/fleet_beacon.webp")),
+        "mesh_clipboard" => Some(include_bytes!("../web/module_heroes/mesh_clipboard.webp")),
+        "fleet_scenes" => Some(include_bytes!("../web/module_heroes/fleet_scenes.webp")),
+        "ambient_aura" => Some(include_bytes!("../web/module_heroes/ambient_aura.webp")),
+        "power_orchestrator" => Some(include_bytes!("../web/module_heroes/power_orchestrator.webp")),
+        "ai_router" => Some(include_bytes!("../web/module_heroes/ai_router.webp")),
+        "play_continuum" => Some(include_bytes!("../web/module_heroes/play_continuum.webp")),
+        "capture_studio" => Some(include_bytes!("../web/module_heroes/capture_studio.webp")),
+        "fleet_historian" => Some(include_bytes!("../web/module_heroes/fleet_historian.webp")),
+        "fleet_doctor" => Some(include_bytes!("../web/module_heroes/fleet_doctor.webp")),
+        "voice_desk" => Some(include_bytes!("../web/module_heroes/voice_desk.webp")),
         _ => None,
     }
 }

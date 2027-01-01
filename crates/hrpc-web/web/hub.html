@@ -187,6 +187,28 @@ pre.logs{
   background:rgba(12,18,36,.95);border:1px solid rgba(56,189,248,.48);box-shadow:0 12px 30px rgba(0,0,0,.5);
 }
 .hidden{display:none!important}
+.eco-card{padding:14px 16px;display:flex;flex-direction:column;gap:11px}
+.eco-tabs{display:flex;flex-wrap:wrap;gap:6px}
+.eco-tab{
+  padding:6px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.16);
+  background:rgba(255,255,255,.05);color:var(--muted);font-size:12px;font-weight:650;cursor:pointer;transition:.14s;
+}
+.eco-tab:hover{background:rgba(255,255,255,.12);color:#fff}
+.eco-tab.active{background:linear-gradient(135deg,rgba(56,189,248,.38),rgba(139,92,246,.36));border-color:rgba(125,211,252,.58);color:#fff}
+.eco-body{display:flex;flex-direction:column;gap:10px;padding-top:4px;border-top:1px solid rgba(255,255,255,.09)}
+.eco-row{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.eco-list{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto}
+.eco-item{
+  padding:8px 10px;border-radius:11px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.09);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;
+}
+.cap-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.cap-tile{position:relative;border-radius:11px;overflow:hidden;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.35)}
+.cap-tile img{width:100%;height:90px;object-fit:cover;display:block}
+.cap-tile .cap-meta{padding:5px 7px;font-size:10.5px;display:flex;align-items:center;justify-content:space-between;gap:4px}
+.bar-bg{height:8px;border-radius:999px;background:rgba(255,255,255,.10);overflow:hidden}
+.bar-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,#34d399,#38bdf8)}
+.bar-fill.warn{background:linear-gradient(90deg,#fbbf24,#fb7185)}
 @media(max-width:700px){
   .modal{width:100vw;height:94vh;border-radius:18px}
   input,select{font-size:16px}
@@ -266,6 +288,25 @@ pre.logs{
       </select>
       <button class="btn primary sm" onclick="sendWire()">Send</button>
     </div>
+  </section>
+
+  <!-- Ecosystem Suite (collapsed neatly to pill bar by default) -->
+  <section class="glass eco-card" id="ecosystem">
+    <div class="sec-hdr" style="padding:0">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <h2>Ecosystem Suite</h2>
+        <span class="badge cyan">10 Modules</span>
+      </div>
+      <div class="eco-tabs" id="eco-tabs">
+        <button class="eco-tab" data-tab="scenes" onclick="openEcoTab('scenes')">Scenes &amp; Voice</button>
+        <button class="eco-tab" data-tab="clipboard" onclick="openEcoTab('clipboard')">Clipboard</button>
+        <button class="eco-tab" data-tab="power" onclick="openEcoTab('power')">Power &amp; Wake</button>
+        <button class="eco-tab" data-tab="ai" onclick="openEcoTab('ai')">AI Router &amp; Spool</button>
+        <button class="eco-tab" data-tab="play" onclick="openEcoTab('play')">Play &amp; Captures</button>
+        <button class="eco-tab" data-tab="doctor" onclick="openEcoTab('doctor')">Historian &amp; Doctor</button>
+      </div>
+    </div>
+    <div class="eco-body hidden" id="eco-body"></div>
   </section>
 
   <!-- Fleet Member Summary Cards -->
@@ -931,6 +972,241 @@ async function loadNodeLogs(){
 
 pollOverview();
 setInterval(()=>{ if(!dragging) pollOverview(); }, 6000);
+
+// ================= Ecosystem Suite Controller =================
+let activeEcoTab = null;
+let ecoDryRun = true;
+
+function openEcoTab(tab){
+  if(activeEcoTab === tab){
+    activeEcoTab = null;
+    $('eco-body').classList.add('hidden');
+    document.querySelectorAll('.eco-tab').forEach(b=>b.classList.remove('active'));
+    return;
+  }
+  activeEcoTab = tab;
+  document.querySelectorAll('.eco-tab').forEach(b=>b.classList.toggle('active', b.dataset.tab===tab));
+  $('eco-body').classList.remove('hidden');
+  renderEcoTab();
+}
+
+async function renderEcoTab(){
+  const body = $('eco-body');
+  if(!activeEcoTab || !body) return;
+  body.innerHTML = `<div class="tile-sub">Loading ${esc(activeEcoTab)}…</div>`;
+  try{
+    if(activeEcoTab === 'scenes'){
+      const [sc, au] = await Promise.all([safeRpc('fleet_scenes.status',{},'local'), safeRpc('ambient_aura.status',{},'local')]);
+      const scenes = sc?.scenes || [];
+      body.innerHTML = `
+        <div class="eco-row" style="justify-content:space-between">
+          <span class="tile-sub">One-tap multi-node rituals (resolved dynamically by module capability)</span>
+          <label style="font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" ${ecoDryRun?'checked':''} onchange="ecoDryRun=this.checked" /> Dry-Run Preview
+          </label>
+        </div>
+        <div class="eco-row">
+          ${scenes.map(s=>`<button class="btn primary sm" title="${esc(s.description)}" onclick="runScene('${esc(s.id)}')">${esc(s.name)}</button>`).join('') || '<span class="tile-sub">fleet_scenes unavailable</span>'}
+        </div>
+        <div class="eco-row" style="padding-top:6px;border-top:1px solid rgba(255,255,255,.08)">
+          <span class="tile-sub">Ambient Aura (${esc(au?.presence_state||'—')}):</span>
+          ${['render_done','forge_ready','cinema_dim','off_grid','presence_away','presence_home'].map(p=>`<button class="btn sm" onclick="pulseAura('${p}')">${p.replace(/_/g,' ')}</button>`).join('')}
+        </div>
+        <div class="eco-row" style="padding-top:6px;border-top:1px solid rgba(255,255,255,.08)">
+          <input id="voice-inp" placeholder="Voice Desk command (e.g. 'Start Couch Co-Op', 'How is battery?', 'render obsidian cube')…" style="flex:1;min-width:200px" />
+          <button class="btn sm" onclick="startVoiceMic()" title="Browser speech input">Mic</button>
+          <button class="btn good sm" onclick="runVoiceCmd()">Run</button>
+        </div>
+        <div id="eco-scenes-out" class="tile-sub"></div>`;
+    } else if(activeEcoTab === 'clipboard'){
+      const r = await safeRpc('mesh_clipboard.get',{limit:15},'local');
+      const items = r?.entries || [];
+      body.innerHTML = `
+        <div class="eco-row">
+          <input id="clip-inp" placeholder="Paste URL, prompt, or snippet to broadcast across fleet…" style="flex:1;min-width:200px" />
+          <button class="btn primary sm" onclick="pushClip()">Broadcast</button>
+          <button class="btn sm" onclick="syncOsClip('pull')">Pull OS</button>
+          <button class="btn sm" onclick="clearClips()">Clear</button>
+        </div>
+        <div class="eco-list">
+          ${items.map(e => `<div class="eco-item">
+            <div style="min-width:0;flex:1">
+              <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600">${esc(e.content)}</div>
+              <div class="tile-sub">${esc(e.source_node)} • ${esc(e.content_kind)}${e.pinned?' • pinned':''}</div>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
+              ${(e.intents||[]).map(i=>`<button class="btn sm" onclick="clipIntent('${esc(i.kind)}','${esc(encodeURIComponent(i.value))}')">${esc(i.label)}</button>`).join('')}
+              <button class="btn sm" onclick="navigator.clipboard?.writeText(decodeURIComponent('${esc(encodeURIComponent(e.content))}')).then(()=>toast('Copied'))">Copy</button>
+            </div>
+          </div>`).join('') || '<div class="tile-sub">Clipboard ring is empty.</div>'}
+        </div>`;
+    } else if(activeEcoTab === 'power'){
+      const r = await safeRpc('power_orchestrator.evaluate',{},'local');
+      const pct = Math.min(100, Number(r?.circuit_pct||0));
+      const nodes = r?.nodes || [];
+      body.innerHTML = `
+        <div class="eco-row" style="justify-content:space-between">
+          <div><b>${esc(r?.total_wall_w??0)}W</b> / ${esc(r?.circuit_limit_w??1440)}W (${pct.toFixed(1)}%) • Idle Waste: <b>${esc(r?.idle_waste_w??0)}W</b> (~$${esc(r?.est_monthly_idle_cost_usd??0)}/mo)</div>
+          <button class="btn sm" onclick="renderEcoTab()">Refresh</button>
+        </div>
+        <div class="bar-bg"><div class="bar-fill ${pct>=80?'warn':''}" style="width:${pct}%"></div></div>
+        ${(r?.recommendations||[]).map(x=>`<div class="badge warn" style="text-transform:none">${esc(x)}</div>`).join('')}
+        <div class="eco-list">
+          ${nodes.map(n=>`<div class="eco-item">
+            <div><b>${esc(n.node)}</b> <span class="badge ${n.online?'ok':''}">${n.online?'Online':'Offline'}</span> ${n.online?`${n.wall_w}W`:''}${n.idle_waste?' <span class="badge warn">Idle</span>':''}</div>
+            <div style="display:flex;gap:5px">
+              ${n.online ? `<button class="btn sm warn" onclick="ecoSleepNode('${esc(n.node)}')">Sleep</button>` : `<button class="btn sm primary" onclick="ecoWakeNode('${esc(n.node)}')">Wake</button>`}
+            </div>
+          </div>`).join('')}
+        </div>`;
+    } else if(activeEcoTab === 'ai'){
+      const [st, sp] = await Promise.all([safeRpc('ai_router.status',{},'local'), safeRpc('ai_router.spool_list',{},'local')]);
+      const tiers = st?.tiers || [];
+      const jobs = sp?.jobs || [];
+      body.innerHTML = `
+        <div class="eco-row">
+          <span class="tile-sub">Tiers online: ${tiers.map(t=>`${esc(t.node)} (${esc(t.tier)}/${t.est_wall_w}W)`).join(', ') || 'None'} • Image forges: ${(st?.image_hosts||[]).join(', ')||'None'}</span>
+        </div>
+        <div class="eco-row">
+          <select id="ai-tier"><option value="auto">Auto</option><option value="eco">Eco (12W)</option><option value="heavy">Heavy (128GB)</option></select>
+          <input id="ai-chat-inp" placeholder="Ask the unified fleet AI router…" style="flex:1;min-width:200px" />
+          <button class="btn primary sm" onclick="sendAiChat()">Ask</button>
+        </div>
+        <pre class="logs hidden" id="ai-chat-out"></pre>
+        <div class="eco-row" style="padding-top:6px;border-top:1px solid rgba(255,255,255,.08)">
+          <input id="spool-inp" placeholder="Queue Krea 2 / ComfyUI prompt (safe even if forge is asleep)…" style="flex:1;min-width:200px" />
+          <button class="btn good sm" onclick="addSpoolJob()">Spool Render</button>
+          <button class="btn sm" onclick="flushSpool()">Flush</button>
+        </div>
+        <div class="eco-list">
+          ${jobs.slice(0,10).map(j=>`<div class="eco-item">
+            <div style="min-width:0;flex:1"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600">${esc(j.prompt)}</div><div class="tile-sub">${esc(j.preset)} • ${j.width}×${j.height} • <span class="badge ${j.status==='queued'?'cyan':j.status==='dispatched'?'ok':''}">${esc(j.status)}</span></div></div>
+            ${j.status==='queued'?`<button class="btn sm danger" onclick="cancelSpool('${esc(j.id)}')">Cancel</button>`:''}
+          </div>`).join('') || '<div class="tile-sub">Render spool empty.</div>'}
+        </div>`;
+    } else if(activeEcoTab === 'play'){
+      const [pc, cs] = await Promise.all([safeRpc('play_continuum.status',{},'local'), safeRpc('capture_studio.list',{limit:12},'local')]);
+      const items = cs?.items || [];
+      body.innerHTML = `
+        <div class="eco-row">
+          <input id="pc-title" placeholder="Game title…" style="flex:1;min-width:150px" />
+          <select id="pc-client">
+            <option value="macos|mac-mini">Mac mini (4K/120)</option>
+            <option value="windows|ROG_Flow">Z13 (1600p/180)</option>
+            <option value="linux|ally-x">Ally X (1080p/120)</option>
+            <option value="ipados|ipad">iPad Pro (120Hz)</option>
+            <option value="ios|iphone">iPhone (60Hz)</option>
+          </select>
+          <button class="btn primary sm" onclick="resolvePlayHandoff()">Resolve &amp; Handoff</button>
+        </div>
+        <div id="pc-out" class="tile-sub">Best stream host: <b>${esc(pc?.best_stream_host||'—')}</b> (${pc?.host_online?'Online':'Asleep'})</div>
+        <div class="eco-row" style="justify-content:space-between;padding-top:6px;border-top:1px solid rgba(255,255,255,.08)">
+          <span class="tile-sub">Capture Studio (${cs?.total??0} indexed)</span>
+          <button class="btn sm" onclick="scanCaptures()">Scan Folders</button>
+        </div>
+        <div class="cap-grid">
+          ${items.map(i=>`<div class="cap-tile">
+            ${i.mime.startsWith('image/')?`<img src="${esc(i.url)}" loading="lazy" alt="" />`:`<div style="height:90px;display:grid;place-items:center;font-size:11px;color:var(--dim)">VIDEO</div>`}
+            <div class="cap-meta">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(i.filename)}">${esc(i.source)}</span>
+              <button class="btn sm" style="padding:2px 6px;min-height:22px" onclick="remixCapture('${esc(i.id)}')">Remix</button>
+            </div>
+          </div>`).join('') || '<div class="tile-sub">No captures indexed yet — click Scan Folders.</div>'}
+        </div>`;
+    } else if(activeEcoTab === 'doctor'){
+      const [led, dr, dg, doc] = await Promise.all([
+        safeRpc('fleet_historian.ledger',{hours:24},'local'),
+        safeRpc('fleet_historian.thermal_drift',{},'local'),
+        safeRpc('fleet_historian.digest',{},'local'),
+        safeRpc('fleet_doctor.diagnose',{},'local'),
+      ]);
+      const d = dg?.digest || {};
+      const issues = doc?.issues || [];
+      body.innerHTML = `
+        <div class="eco-row" style="justify-content:space-between">
+          <div>Health Score: <span class="badge ${(doc?.health_score??100)>=90?'ok':'warn'}">${esc(doc?.health_score??'—')}/100</span> • 24h Ledger: <b>${esc(led?.total_kwh??0)} kWh (~$${esc(led?.total_cost_usd??0)})</b> • Drift Alerts: <b>${(dr?.alerts||[]).length}</b></div>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm" onclick="genDigest()">Generate Brief</button>
+            <button class="btn sm" onclick="recordHistory()">Sample Now</button>
+          </div>
+        </div>
+        ${d.brief ? `<div class="eco-item" style="font-size:12px"><div><b>Daily Brief</b> <span class="badge">${esc(d.source||'')}</span><div style="margin-top:4px;color:var(--muted)">${esc(d.brief)}</div></div></div>` : ''}
+        <div class="eco-list">
+          ${issues.map(it=>`<div class="eco-item">
+            <div style="min-width:0;flex:1"><span class="badge ${it.severity==='error'?'err':it.severity==='warn'?'warn':'cyan'}">${esc(it.severity)}</span> <b>${esc(it.title)}</b><div class="tile-sub">${esc(it.detail)}</div></div>
+            ${it.fix_action?`<button class="btn sm good" onclick="doctorHeal('${esc(it.fix_action)}','${esc(encodeURIComponent(JSON.stringify(it.fix_params||{})))}')">Heal</button>`:''}
+          </div>`).join('') || '<div class="tile-sub">All clear — zero drift detected!</div>'}
+        </div>`;
+    }
+  }catch(e){
+    body.innerHTML = `<div class="tile-sub" style="color:var(--rose)">${esc(e)}</div>`;
+  }
+}
+
+async function runScene(id){
+  try{
+    const r = await rpc('fleet_scenes.activate',{id, dry_run:ecoDryRun},'local');
+    toast(`${ecoDryRun?'Dry-run':'Activated'}: ${id} (${r.summary?.ok_steps||0} ok, ${r.summary?.skipped_steps||0} skipped)`);
+    const el = $('eco-scenes-out'); if(el) el.textContent = JSON.stringify(r.steps||[], null, 0).slice(0,280);
+  }catch(e){ toast(e); }
+}
+async function pulseAura(preset){
+  try{ await rpc('ambient_aura.pulse',{preset, broadcast:true},'local'); toast(`Aura: ${preset}`); }catch(e){ toast(e); }
+}
+function startVoiceMic(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR){ toast('Speech API unavailable in this browser — type a command instead.'); return; }
+  const rec = new SR(); rec.lang = 'en-US';
+  rec.onresult = ev => { const t = ev.results?.[0]?.[0]?.transcript || ''; if($('voice-inp')) $('voice-inp').value = t; runVoiceCmd(); };
+  rec.onerror = () => toast('Mic error or permission denied');
+  rec.start(); toast('Listening…');
+}
+async function runVoiceCmd(){
+  const inp = $('voice-inp'); const t = (inp?.value||'').trim(); if(!t) return;
+  try{ const r = await rpc('voice_desk.command',{transcript:t},'local'); toast(r.summary || r.parsed?.intent || 'Done'); const el=$('eco-scenes-out'); if(el) el.textContent = `${r.parsed?.intent}: ${r.summary||''}`; }catch(e){ toast(e); }
+}
+async function pushClip(){
+  const inp = $('clip-inp'); const content = (inp?.value||'').trim(); if(!content) return;
+  try{ await rpc('mesh_clipboard.push',{content, broadcast:true},'local'); inp.value=''; toast('Broadcast to fleet clipboard'); renderEcoTab(); }catch(e){ toast(e); }
+}
+async function syncOsClip(dir){
+  try{ await rpc('mesh_clipboard.sync_os',{direction:dir},'local'); toast(`OS clipboard ${dir} OK`); renderEcoTab(); }catch(e){ toast(e); }
+}
+async function clearClips(){
+  try{ await rpc('mesh_clipboard.clear',{},'local'); renderEcoTab(); }catch(e){ toast(e); }
+}
+async function clipIntent(kind, encVal){
+  const val = decodeURIComponent(encVal);
+  if(kind==='open_url') window.open(val,'_blank');
+  else if(kind==='queue_model_studio') window.open('/models','_blank');
+  else if(kind==='spool_render' || kind==='send_comfy_img2img'){
+    await rpc('ai_router.spool_render',{prompt:val,preset:'krea2'},'local');
+    toast('Spooled to AI Router render queue');
+  } else { toast(kind); }
+}
+async function ecoWakeNode(name){ try{ await rpc('power_orchestrator.ensure_awake',{target:name},'local'); toast(`Wake sent for ${name}`); }catch(e){ toast(e); } }
+async function ecoSleepNode(name){ try{ await rpc('power_orchestrator.sleep_node',{target:name},'local'); toast(`Sleep sent to ${name}`); }catch(e){ toast(e); } }
+async function sendAiChat(){
+  const inp = $('ai-chat-inp'); const p = (inp?.value||'').trim(); if(!p) return;
+  const out = $('ai-chat-out'); out.classList.remove('hidden'); out.textContent = 'Routing…';
+  try{ const r = await rpc('ai_router.route_chat',{tier:$('ai-tier').value, prompt:p, max_tokens:260},'local'); out.textContent = `[${r.host_used} • ${r.tier_used}/${r.est_wall_w}W]\n${r.reply}`; }catch(e){ out.textContent = String(e); }
+}
+async function addSpoolJob(){
+  const inp = $('spool-inp'); const p = (inp?.value||'').trim(); if(!p) return;
+  try{ await rpc('ai_router.spool_render',{prompt:p, preset:'krea2'},'local'); inp.value=''; toast('Spooled render job'); renderEcoTab(); }catch(e){ toast(e); }
+}
+async function flushSpool(){ try{ const r = await rpc('ai_router.spool_flush',{},'local'); toast(`Flushed: ${r.flushed||0} (${r.status})`); renderEcoTab(); }catch(e){ toast(e); } }
+async function cancelSpool(id){ try{ await rpc('ai_router.spool_cancel',{id},'local'); renderEcoTab(); }catch(e){ toast(e); } }
+async function resolvePlayHandoff(){
+  const title = ($('pc-title')?.value||'Game').trim();
+  const [os, node] = ($('pc-client')?.value||'macos|mac-mini').split('|');
+  try{ const r = await rpc('play_continuum.handoff',{title, client_os:os, client_node:node},'local'); const pl = r.plan||{}; $('pc-out').innerHTML = `<b>${esc(pl.mode)}</b> via <b>${esc(pl.host_node)}</b> (${esc(pl.display_profile?.label||'')})${pl.moonlight_uri?` • <a href="${esc(pl.moonlight_uri)}">Launch Moonlight ↗</a>`:''}`; }catch(e){ toast(e); }
+}
+async function scanCaptures(){ try{ const r = await rpc('capture_studio.scan',{force:true},'local'); toast(`Indexed ${r.indexed||0} capture(s)`); renderEcoTab(); }catch(e){ toast(e); } }
+async function remixCapture(id){ try{ await rpc('capture_studio.send_to_comfy',{id},'local'); toast('Queued remix in AI Router spool'); }catch(e){ toast(e); } }
+async function genDigest(){ try{ await rpc('fleet_historian.generate_digest',{},'local'); toast('Brief generated'); renderEcoTab(); }catch(e){ toast(e); } }
+async function recordHistory(){ try{ await rpc('fleet_historian.record_now',{},'local'); toast('Snapshot recorded'); renderEcoTab(); }catch(e){ toast(e); } }
+async function doctorHeal(action, encParams){ try{ const p = JSON.parse(decodeURIComponent(encParams)); await rpc('fleet_doctor.heal',{action,...p},'local'); toast(`Healed: ${action}`); renderEcoTab(); }catch(e){ toast(e); } }
 </script>
 </body>
 </html>

@@ -20,6 +20,7 @@ members = [
     "modules/hrpc-mod-lmrunner",
     "modules/hrpc-mod-library",
     "modules/hrpc-mod-rpi-ext",
+    "modules/hrpc-mod-ecosystem",
     "bins/hrpc-edge",
     "bins/hrpcd",
     "bins/hrpc-tray",
@@ -108,6 +109,7 @@ hrpc-mod-ai = { path = "modules/hrpc-mod-ai" }
 hrpc-mod-lmrunner = { path = "modules/hrpc-mod-lmrunner" }
 hrpc-mod-library = { path = "modules/hrpc-mod-library" }
 hrpc-mod-rpi-ext = { path = "modules/hrpc-mod-rpi-ext" }
+hrpc-mod-ecosystem = { path = "modules/hrpc-mod-ecosystem" }
 rust-glass = { path = "vendor/rust-glass" }
 
 [profile.dev.package.rust-glass]

@@ -1745,6 +1745,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hrpc-mod-ecosystem"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "chrono",
+ "hrpc-core",
+ "hrpc-hal",
+ "hrpc-mesh",
+ "hrpc-proto",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "walkdir",
+]
+
+[[package]]
 name = "hrpc-mod-energy"
 version = "0.1.0"
 dependencies = [
@@ -2002,6 +2020,7 @@ dependencies = [
  "hrpc-mesh",
  "hrpc-mod-ai",
  "hrpc-mod-ally-hw",
+ "hrpc-mod-ecosystem",
  "hrpc-mod-energy",
  "hrpc-mod-library",
  "hrpc-mod-lmrunner",

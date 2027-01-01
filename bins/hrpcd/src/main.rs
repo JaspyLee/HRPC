@@ -84,6 +84,10 @@ pub(crate) struct DaemonState {
     pub(crate) library_mod: Arc<hrpc_mod_library::LibraryModule>,
     #[cfg(feature = "update")]
     pub(crate) update_mod: Arc<UpdateModule>,
+    #[cfg(feature = "ecosystem")]
+    pub(crate) ecosystem_handles: hrpc_mod_ecosystem::EcosystemHandles,
+    #[cfg(feature = "ecosystem")]
+    pub(crate) ecosystem_is_active: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) proxy_client: reqwest::Client,
     pub(crate) peers: PeerTable,
     pub(crate) peer_refresh_notify: Arc<tokio::sync::Notify>,
@@ -1150,6 +1154,64 @@ async fn proxy_runner_path(
     forward_proxy_to_loopback(&st, &service, port, &rest, req).await
 }
 
+async fn get_ai_router_models(State(st): State<Arc<DaemonState>>) -> Response {
+    #[cfg(feature = "ecosystem")]
+    {
+        return Json(st.ecosystem_handles.ai_router.status_json()).into_response();
+    }
+    #[cfg(not(feature = "ecosystem"))]
+    {
+        let _ = st;
+        (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "ecosystem feature disabled" }))).into_response()
+    }
+}
+
+async fn post_ai_router_chat(
+    State(st): State<Arc<DaemonState>>,
+    Json(body): Json<Value>,
+) -> Response {
+    #[cfg(feature = "ecosystem")]
+    {
+        let router = Arc::clone(&st.ecosystem_handles.ai_router);
+        match tokio::task::spawn_blocking(move || router.route_chat_internal(body)).await {
+            Ok(Ok(v)) => Json(v).into_response(),
+            Ok(Err(e)) => (StatusCode::BAD_GATEWAY, Json(json!({ "ok": false, "error": e }))).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+        }
+    }
+    #[cfg(not(feature = "ecosystem"))]
+    {
+        let _ = (st, body);
+        (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "ecosystem feature disabled" }))).into_response()
+    }
+}
+
+async fn get_capture_file(
+    State(st): State<Arc<DaemonState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    #[cfg(feature = "ecosystem")]
+    {
+        let Some((path, mime)) = st.ecosystem_handles.capture_studio.resolve_indexed_path(&id) else {
+            return (StatusCode::NOT_FOUND, "capture not found").into_response();
+        };
+        match tokio::fs::read(&path).await {
+            Ok(bytes) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::CACHE_CONTROL, "public, max-age=3600")
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+            Err(_) => (StatusCode::NOT_FOUND, "file unreadable").into_response(),
+        }
+    }
+    #[cfg(not(feature = "ecosystem"))]
+    {
+        let _ = (st, id);
+        (StatusCode::NOT_FOUND, "ecosystem feature disabled").into_response()
+    }
+}
+
 async fn internal_health(State(st): State<Arc<DaemonState>>) -> Json<Value> {
     Json(json!({
         "ok": true,
@@ -1167,6 +1229,8 @@ async fn internal_assume_active(State(st): State<Arc<DaemonState>>) -> (StatusCo
         .await
         .unwrap_or_else(|e| Err(format!("join error: {e}")));
     st.is_active.store(true, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(feature = "ecosystem")]
+    st.ecosystem_is_active.store(true, std::sync::atomic::Ordering::SeqCst);
     sync_dedicated_drop_listener(&st);
     match res {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true, "role": "active" }))),
@@ -1180,6 +1244,8 @@ async fn internal_assume_active(State(st): State<Arc<DaemonState>>) -> (StatusCo
 async fn internal_yield_exclusive(State(st): State<Arc<DaemonState>>) -> (StatusCode, Json<Value>) {
     // Release dedicated LAN drop listener FIRST so the incoming active slot can bind immediately.
     st.is_active.store(false, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(feature = "ecosystem")]
+    st.ecosystem_is_active.store(false, std::sync::atomic::Ordering::SeqCst);
     sync_dedicated_drop_listener(&st);
     let mgr = Arc::clone(&st.modules);
     let res = tokio::task::spawn_blocking(move || mgr.yield_exclusive())
@@ -1418,6 +1484,30 @@ async fn main() {
         (registered, hooks)
     };
 
+    // Register all 10 cooperative ecosystem modules (excluded from rpi-minimal).
+    #[cfg(feature = "ecosystem")]
+    let ecosystem_is_active = Arc::new(std::sync::atomic::AtomicBool::new(role == SlotRole::Active));
+    #[cfg(feature = "ecosystem")]
+    let ecosystem_handles = {
+        let compute_for_eco = compute_mod.clone();
+        let ai_busy_for_eco = Arc::clone(&ai_busy);
+        let eco_ctx = hrpc_mod_ecosystem::EcosystemContext {
+            node_id: node_id.clone(),
+            hostname: cfg.node_name.clone(),
+            os: hrpc_hal::os_name().to_string(),
+            arch: hrpc_hal::arch_name().to_string(),
+            modules: Arc::clone(&modules),
+            peers: Arc::clone(&peers),
+            rt: tokio::runtime::Handle::current(),
+            is_busy: Arc::new(move || {
+                compute_for_eco.arbiter().is_workload_busy().is_some()
+                    || ai_busy_for_eco.load(std::sync::atomic::Ordering::Relaxed)
+            }),
+            is_active: Arc::clone(&ecosystem_is_active),
+        };
+        hrpc_mod_ecosystem::register_ecosystem_modules(&cfg, eco_ctx, &modules)
+    };
+
     if cfg.tailscale_discovery {
         let _ = hrpc_mesh::refresh_self_address_now();
     }
@@ -1519,6 +1609,9 @@ async fn main() {
     #[cfg(feature = "update")]
     hrpc_mod_update::start_background_monitor(&update_mod);
 
+    #[cfg(feature = "ecosystem")]
+    hrpc_mod_ecosystem::start_ecosystem_background_tasks(&ecosystem_handles);
+
     let peer_hook: Option<Arc<dyn Fn(bool) + Send + Sync>> = {
         #[cfg(feature = "update")]
         let upd_hook = Some(update_mod.reconnect_hook());
@@ -1573,6 +1666,10 @@ async fn main() {
         library_mod,
         #[cfg(feature = "update")]
         update_mod,
+        #[cfg(feature = "ecosystem")]
+        ecosystem_handles,
+        #[cfg(feature = "ecosystem")]
+        ecosystem_is_active,
         proxy_client,
         peers,
         peer_refresh_notify,
@@ -1778,6 +1875,9 @@ async fn main() {
         .route("/proxy/{service}/{*rest}", any(proxy_runner_path))
         .route("/hrpc/v1/ai/preview", get(get_ai_preview))
         .route("/hrpc/v1/ai/image", get(get_ai_image))
+        .route("/hrpc/v1/ai/models", get(get_ai_router_models))
+        .route("/hrpc/v1/ai/chat/completions", post(post_ai_router_chat))
+        .route("/hrpc/v1/captures/file/{id}", get(get_capture_file))
         .route("/hrpc/v1/library/artwork", get(get_library_artwork))
         .route("/hrpc/v1/library/profile-container", get(get_library_profile_container));
     let app = drop_portal::attach_drop_routes(app);

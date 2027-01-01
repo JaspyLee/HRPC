@@ -629,9 +629,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_catalog_parses_all_29_modules_with_valid_classes() {
+    fn embedded_catalog_parses_all_39_modules_with_valid_classes() {
         let doc = parse_embedded_catalog().expect("parse embedded catalog");
-        assert_eq!(doc.modules.len(), 29);
+        assert_eq!(doc.modules.len(), 39);
         let mut hw = 0;
         let mut os_c = 0;
         let mut gen_c = 0;
@@ -653,7 +653,7 @@ mod tests {
         }
         assert_eq!(hw, 11);
         assert_eq!(os_c, 9);
-        assert_eq!(gen_c, 9);
+        assert_eq!(gen_c, 19);
     }
 
     #[test]

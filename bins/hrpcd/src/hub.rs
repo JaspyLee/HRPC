@@ -405,6 +405,7 @@ pub async fn get_hub_overview(State(st): State<Arc<DaemonState>>) -> Response {
     let mut llm_hosts: Vec<Value> = Vec::new();
     let mut games_hosts: Vec<Value> = Vec::new();
     let mut lora_hosts: Vec<Value> = Vec::new();
+    let mut eco_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     for c in &election.chain {
         if c.online {
@@ -412,7 +413,8 @@ pub async fn get_hub_overview(State(st): State<Arc<DaemonState>>) -> Response {
         }
         let kb = kb_nodes
             .values()
-            .find(|r| r.name.eq_ignore_ascii_case(&c.hostname));
+            .find(|r| r.online && r.name.eq_ignore_ascii_case(&c.hostname))
+            .or_else(|| kb_nodes.values().find(|r| r.name.eq_ignore_ascii_case(&c.hostname)));
 
         let (slot, rss_mb, git_sha, update_state, rtt_ms, quiet, quiet_reason, mods_vec, serve_routes, port, addr, dns) =
             if c.is_self {
@@ -435,10 +437,12 @@ pub async fn get_hub_overview(State(st): State<Arc<DaemonState>>) -> Response {
                     c.dns_name.clone(),
                 )
             } else {
-                let p_opt = peers_snapshot.iter().find(|p| {
-                    p.node_id.as_deref() == Some(c.node_id.as_str())
-                        || p.name.eq_ignore_ascii_case(&c.hostname)
-                });
+                let p_opt = peers_snapshot
+                    .iter()
+                    .find(|p| p.online && p.node_id.as_deref() == Some(c.node_id.as_str()))
+                    .or_else(|| peers_snapshot.iter().find(|p| p.node_id.as_deref() == Some(c.node_id.as_str())))
+                    .or_else(|| peers_snapshot.iter().find(|p| p.online && p.name.eq_ignore_ascii_case(&c.hostname)))
+                    .or_else(|| peers_snapshot.iter().find(|p| p.name.eq_ignore_ascii_case(&c.hostname)));
                 let m_list = p_opt.map(|p| p.modules.clone()).unwrap_or_default();
                 let s_routes = p_opt.map(|p| p.serve_routes.clone()).unwrap_or_default();
                 let u_sha = p_opt.and_then(|p| p.update.as_ref().map(|u| u.git_sha.clone()));
@@ -542,6 +546,25 @@ pub async fn get_hub_overview(State(st): State<Arc<DaemonState>>) -> Response {
                     "neighbors": kb.and_then(|r| r.lora_neighbors),
                 }));
             }
+            for eco_id in [
+                "mesh_clipboard",
+                "fleet_scenes",
+                "ambient_aura",
+                "power_orchestrator",
+                "ai_router",
+                "play_continuum",
+                "capture_studio",
+                "fleet_historian",
+                "fleet_doctor",
+                "voice_desk",
+            ] {
+                if enabled_mods.iter().any(|m| m == eco_id) {
+                    eco_map
+                        .entry(eco_id.to_string())
+                        .or_default()
+                        .push(c.hostname.clone());
+                }
+            }
         }
 
         members_json.push(json!({
@@ -614,6 +637,7 @@ pub async fn get_hub_overview(State(st): State<Arc<DaemonState>>) -> Response {
                 "soc_pct": energy_soc_pct,
                 "grid_present": energy_grid,
             },
+            "ecosystem": eco_map,
         },
         "members": members_json,
         "insights": insights,
