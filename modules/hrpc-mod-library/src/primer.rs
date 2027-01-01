@@ -19,14 +19,166 @@ pub enum PrimingMode {
     #[default]
     EnvSandbox,
     LiveObserve,
+    CleanRoom,
+    Sandboxie,
 }
 
 impl PrimingMode {
     pub fn from_str_lossy(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "live" | "live_observe" | "observe" => Self::LiveObserve,
+            "clean_room" | "clean" | "stash" => Self::CleanRoom,
+            "sandboxie" | "sbie" => Self::Sandboxie,
             _ => Self::EnvSandbox,
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StashRecord {
+    pub game_id: String,
+    pub original_path: PathBuf,
+    pub stashed_path: PathBuf,
+    pub created_at_utc: String,
+}
+
+fn prime_stash_journal_path(vault: &Path) -> PathBuf {
+    vault.join("prime_stash_journal.json")
+}
+
+fn load_stash_journal(vault: &Path) -> Vec<StashRecord> {
+    fs::read_to_string(prime_stash_journal_path(vault))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_stash_journal(vault: &Path, recs: &[StashRecord]) -> Result<(), String> {
+    fs::create_dir_all(vault).map_err(|e| format!("mkdir {}: {e}", vault.display()))?;
+    let path = prime_stash_journal_path(vault);
+    let tmp = path.with_extension("json.tmp");
+    let raw = serde_json::to_string_pretty(recs)
+        .map_err(|e| format!("serialize prime_stash_journal.json: {e}"))?;
+    fs::write(&tmp, raw.as_bytes()).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("commit {}: {e}", path.display()))?;
+    Ok(())
+}
+
+pub fn stash_existing_save_dir(
+    vault: &Path,
+    game_id: &str,
+    original_dir: &Path,
+) -> Result<StashRecord, String> {
+    if redirect::is_protected_shared_root(original_dir) {
+        return Err(format!(
+            "refusing to stash protected shared root '{}'",
+            original_dir.display()
+        ));
+    }
+    if !original_dir.is_dir() {
+        return Err(format!(
+            "save directory '{}' does not exist",
+            original_dir.display()
+        ));
+    }
+    let parent = original_dir
+        .parent()
+        .ok_or_else(|| format!("cannot determine parent of '{}'", original_dir.display()))?;
+    let fname = original_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("invalid save folder name '{}'", original_dir.display()))?;
+    let ts = chrono::Utc::now().timestamp();
+    let stashed_path = parent.join(format!("{fname}.__hrpc_prime_stash_{ts}"));
+    if stashed_path.exists() {
+        return Err(format!(
+            "stash path '{}' already exists",
+            stashed_path.display()
+        ));
+    }
+    fs::rename(original_dir, &stashed_path).map_err(|e| {
+        format!(
+            "failed to stash '{}' -> '{}': {e}",
+            original_dir.display(),
+            stashed_path.display()
+        )
+    })?;
+    let rec = StashRecord {
+        game_id: game_id.to_string(),
+        original_path: original_dir.to_path_buf(),
+        stashed_path,
+        created_at_utc: chrono::Utc::now().to_rfc3339(),
+    };
+    let mut journal = load_stash_journal(vault);
+    journal.push(rec.clone());
+    save_stash_journal(vault, &journal)?;
+    Ok(rec)
+}
+
+pub fn restore_stashed_save_dir(vault: &Path, rec: &StashRecord) -> Result<(), String> {
+    if rec.stashed_path.exists() {
+        if rec.original_path.exists() {
+            fs::remove_dir_all(&rec.original_path).map_err(|e| {
+                format!(
+                    "remove temporary clean-boot dir '{}': {e}",
+                    rec.original_path.display()
+                )
+            })?;
+        }
+        fs::rename(&rec.stashed_path, &rec.original_path).map_err(|e| {
+            format!(
+                "restore stashed save '{}' -> '{}': {e}",
+                rec.stashed_path.display(),
+                rec.original_path.display()
+            )
+        })?;
+    }
+    let mut journal = load_stash_journal(vault);
+    journal.retain(|r| r.stashed_path != rec.stashed_path);
+    save_stash_journal(vault, &journal)?;
+    Ok(())
+}
+
+pub fn recover_orphaned_stashes(vault: &Path) -> usize {
+    let journal = load_stash_journal(vault);
+    if journal.is_empty() {
+        return 0;
+    }
+    let mut recovered = 0usize;
+    let mut remaining = Vec::new();
+    for rec in journal {
+        if rec.stashed_path.exists() {
+            if rec.original_path.exists() {
+                let _ = fs::remove_dir_all(&rec.original_path);
+            }
+            if fs::rename(&rec.stashed_path, &rec.original_path).is_ok() {
+                recovered += 1;
+            } else {
+                remaining.push(rec);
+            }
+        }
+    }
+    let _ = save_stash_journal(vault, &remaining);
+    recovered
+}
+
+pub fn detect_sandboxie_start_exe() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        for p in [
+            r"C:\Program Files\Sandboxie-Plus\Start.exe",
+            r"C:\Program Files\Sandboxie\Start.exe",
+        ] {
+            let pb = PathBuf::from(p);
+            if pb.is_file() {
+                return Some(pb);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
     }
 }
 
@@ -71,6 +223,8 @@ pub struct PrimingSession {
     pub child: Option<Child>,
     pub pid: Option<u32>,
     pub started_at_utc: String,
+    pub stashed_save: Option<StashRecord>,
+    pub expected_save_dir: Option<PathBuf>,
 }
 
 pub fn is_noise_path(path: &Path) -> bool {
@@ -82,10 +236,12 @@ pub fn is_noise_path(path: &Path) -> bool {
         "/d3dscache/",
         "/shadercache/",
         "/shader_cache/",
+        "/computecache/",
         "/crashdumps/",
         "/crashreportclient/",
         "/temp/",
         "/microsoft/windows/",
+        "/microsoft/speech/",
         "/microsoft/cryptneturlcache/",
         "/google/chrome/",
         "/nvidia/",
@@ -180,12 +336,14 @@ pub fn candidate_portable_template(
     if let Some(sb) = sandbox_dir
         && dir.starts_with(sb)
     {
-        let mappings: [(&str, PathBuf); 5] = [
+        let mappings: [(&str, PathBuf); 7] = [
             ("{LOCALAPPDATA}", sb.join("AppData").join("Local")),
             ("{APPDATA}", sb.join("AppData").join("Roaming")),
             ("{USERPROFILE}/AppData/LocalLow", sb.join("AppData").join("LocalLow")),
             ("{DOCUMENTS}", sb.join("Documents")),
             ("{SAVED_GAMES}", sb.join("Saved Games")),
+            ("{PUBLIC_DOCUMENTS}", sb.join("Public").join("Documents")),
+            ("{PROGRAMDATA}", sb.join("ProgramData")),
         ];
         for (tok, base) in mappings {
             if let Ok(rel) = dir.strip_prefix(&base) {
@@ -285,6 +443,7 @@ pub fn start_priming_session(
     game: &GameEntry,
     mode: PrimingMode,
     extra_watch_roots: &[String],
+    target_save_override: Option<&str>,
 ) -> Result<PrimingSession, String> {
     let exe = game
         .executable_path
@@ -305,33 +464,70 @@ pub fn start_priming_session(
         .or_else(|| exe.parent().map(Path::to_path_buf));
 
     let mut sandbox_dir = None;
+    let mut stashed_save: Option<StashRecord> = None;
+    let mut expected_save_dir: Option<PathBuf> = None;
     let mut watch_roots = default_watch_roots(game_dir.as_deref(), extra_watch_roots);
 
-    let mut cmd = Command::new(&exe);
+    let mut cmd = if mode == PrimingMode::Sandboxie {
+        let sbie = detect_sandboxie_start_exe().ok_or_else(|| {
+            "Sandboxie-Plus (Start.exe) not found. Use Clean-Boot Prime for zero-dependency save isolation."
+                .to_string()
+        })?;
+        let mut c = Command::new(sbie);
+        c.arg("/box:HRPC_Prime").arg(&exe);
+        if !game.command_line.trim().is_empty() {
+            c.args(game.command_line.split_whitespace());
+        }
+        #[cfg(target_os = "windows")]
+        if let Ok(uname) = std::env::var("USERNAME") {
+            let sbie_drive = PathBuf::from(format!(r"C:\Sandbox\{uname}\HRPC_Prime\drive"));
+            if sbie_drive.is_dir() && !watch_roots.contains(&sbie_drive) {
+                watch_roots.insert(0, sbie_drive);
+            }
+        }
+        c
+    } else {
+        let mut c = Command::new(&exe);
+        if !game.command_line.trim().is_empty() {
+            c.args(game.command_line.split_whitespace());
+        }
+        c
+    };
     if let Some(ref gd) = game_dir
         && gd.is_dir()
     {
         cmd.current_dir(gd);
     }
-    if !game.command_line.trim().is_empty() {
-        cmd.args(game.command_line.split_whitespace());
-    }
 
-    if mode == PrimingMode::EnvSandbox {
+    if mode == PrimingMode::EnvSandbox || mode == PrimingMode::CleanRoom {
         let ts = chrono::Utc::now().timestamp();
         let sb = vault.join("sandbox").join(format!("{}_{}", game.id, ts));
         let sb_local = sb.join("AppData").join("Local");
+        let sb_locallow = sb.join("AppData").join("LocalLow");
         let sb_roaming = sb.join("AppData").join("Roaming");
         let sb_docs = sb.join("Documents");
         let sb_saved = sb.join("Saved Games");
+        let sb_pub_docs = sb.join("Public").join("Documents");
+        let sb_prog_data = sb.join("ProgramData");
         let sb_temp = sb.join("Temp");
-        for d in [&sb_local, &sb_roaming, &sb_docs, &sb_saved, &sb_temp] {
+        for d in [
+            &sb_local,
+            &sb_locallow,
+            &sb_roaming,
+            &sb_docs,
+            &sb_saved,
+            &sb_pub_docs,
+            &sb_prog_data,
+            &sb_temp,
+        ] {
             fs::create_dir_all(d).map_err(|e| format!("create sandbox dir: {e}"))?;
         }
         cmd.env("USERPROFILE", &sb)
             .env("HOME", &sb)
             .env("LOCALAPPDATA", &sb_local)
             .env("APPDATA", &sb_roaming)
+            .env("PUBLIC", sb.join("Public"))
+            .env("ProgramData", &sb_prog_data)
             .env("XDG_DATA_HOME", &sb_local)
             .env("XDG_CONFIG_HOME", &sb_roaming)
             .env("TEMP", &sb_temp)
@@ -340,10 +536,48 @@ pub fn start_priming_session(
         sandbox_dir = Some(sb);
     }
 
+    if mode == PrimingMode::CleanRoom {
+        let tpl_raw = target_save_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                game.save_spec.as_ref().and_then(|s| {
+                    s.windows_override
+                        .as_deref()
+                        .or(Some(s.canonical_template.as_str()))
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_string)
+                })
+            })
+            .ok_or_else(|| {
+                "Clean-Boot Prime needs a known save path first — run Live Observe once (or set Save Path Template), then click Clean-Boot Prime to hide the existing save and capture a fresh baseline."
+                    .to_string()
+            })?;
+        let target_dir = redirect::expand_portable_template(&tpl_raw, game_dir.as_deref(), None)?;
+        if target_dir.is_dir() {
+            stashed_save = Some(stash_existing_save_dir(vault, &game.id, &target_dir)?);
+        }
+        if let Some(parent) = target_dir.parent() {
+            let p = parent.to_path_buf();
+            if p.is_dir() && !watch_roots.contains(&p) {
+                watch_roots.insert(0, p);
+            }
+        }
+        expected_save_dir = Some(target_dir);
+    }
+
     let before = collect_snapshot(&watch_roots, 5);
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("launch '{}' for priming: {e}", exe.display()))?;
+    let child = match cmd.spawn() {
+        Ok(ch) => ch,
+        Err(e) => {
+            if let Some(ref rec) = stashed_save {
+                let _ = restore_stashed_save_dir(vault, rec);
+            }
+            return Err(format!("launch '{}' for priming: {e}", exe.display()));
+        }
+    };
     let pid = Some(child.id());
 
     Ok(PrimingSession {
@@ -356,6 +590,8 @@ pub fn start_priming_session(
         child: Some(child),
         pid,
         started_at_utc: chrono::Utc::now().to_rfc3339(),
+        stashed_save,
+        expected_save_dir,
     })
 }
 
@@ -387,6 +623,8 @@ pub fn session_live_preview(sess: &mut PrimingSession) -> Value {
         "running": running,
         "exit_code": exit_code,
         "sandbox_dir": sess.sandbox_dir,
+        "stashed_save": sess.stashed_save,
+        "expected_save_dir": sess.expected_save_dir,
         "started_at_utc": sess.started_at_utc,
         "candidates": candidates,
     })
@@ -421,6 +659,14 @@ pub fn finish_priming_session(
 
     let chosen_dir: PathBuf = if let Some(sel) = selected_save_path.map(str::trim).filter(|s| !s.is_empty()) {
         PathBuf::from(sel)
+    } else if let Some(ref exp) = sess.expected_save_dir
+        && exp.is_dir()
+        && WalkDir::new(exp)
+            .into_iter()
+            .flatten()
+            .any(|e| e.file_type().is_file())
+    {
+        exp.clone()
     } else if let Some(best) = candidates.iter().find(|c| c.kind == "save").or_else(|| candidates.first()) {
         PathBuf::from(&best.path)
     } else {
@@ -508,6 +754,13 @@ pub fn finish_priming_session(
         let _ = fs::remove_dir_all(sb);
     }
 
+    // Restore any real existing save dir stashed during CleanRoom priming.
+    let mut restored_real_save = false;
+    if let Some(rec) = sess.stashed_save.take() {
+        restore_stashed_save_dir(vault, &rec)?;
+        restored_real_save = true;
+    }
+
     game.save_spec = Some(SavePathSpec {
         canonical_template: save_template,
         windows_override: None,
@@ -533,5 +786,6 @@ pub fn finish_priming_session(
         "baseline": baseline,
         "readiness": game.readiness,
         "candidates": candidates,
+        "restored_real_save": restored_real_save,
     }))
 }

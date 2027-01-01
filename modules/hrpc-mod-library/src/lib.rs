@@ -325,6 +325,10 @@ impl LibraryModule {
             map.insert("save_vault_dir".into(), json!(lc.vault_path()));
             map.insert("launchbox_root".into(), json!(lc.launchbox_root));
             map.insert(
+                "sandboxie_available".into(),
+                json!(primer::detect_sandboxie_start_exe().is_some()),
+            );
+            map.insert(
                 "catalog_summary".into(),
                 json!({
                     "total": total,
@@ -671,10 +675,17 @@ impl LibraryModule {
             .cloned()
             .ok_or_else(|| format!("game '{game_id}' not found"))?;
 
-        let sess =
-            primer::start_priming_session(&lc.vault_path(), &game, mode, &lc.watched_save_roots)?;
+        let target_save_path = params.get("target_save_path").and_then(|v| v.as_str());
+        let sess = primer::start_priming_session(
+            &lc.vault_path(),
+            &game,
+            mode,
+            &lc.watched_save_roots,
+            target_save_path,
+        )?;
         let pid = sess.pid;
         let sandbox_dir = sess.sandbox_dir.clone();
+        let stashed_save = sess.stashed_save.clone();
         self.priming_sessions
             .lock()
             .insert(game_id.to_string(), sess);
@@ -690,6 +701,7 @@ impl LibraryModule {
             "mode": mode,
             "pid": pid,
             "sandbox_dir": sandbox_dir,
+            "stashed_save": stashed_save,
         }))
     }
 
@@ -1849,6 +1861,9 @@ impl HrpcModule for LibraryModule {
     fn start(&self, role: SlotRole) -> Result<(), String> {
         *self.role.lock().unwrap_or_else(|e| e.into_inner()) = role;
         self.running.store(true, Ordering::Relaxed);
+        if role == SlotRole::Active && self.persist_runtime {
+            let _ = primer::recover_orphaned_stashes(&self.cfg.read().vault_path());
+        }
         Ok(())
     }
 
@@ -2952,6 +2967,7 @@ impl HrpcModule for LibraryModule {
                     .get("game_id")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| "missing game_id".to_string())?;
+                let vault = self.cfg.read().vault_path();
                 if let Some(mut s) = self.priming_sessions.lock().remove(id) {
                     if let Some(ref mut ch) = s.child {
                         let _ = ch.kill();
@@ -2959,10 +2975,14 @@ impl HrpcModule for LibraryModule {
                     if let Some(ref sb) = s.sandbox_dir {
                         let _ = fs::remove_dir_all(sb);
                     }
+                    if let Some(rec) = s.stashed_save.take() {
+                        let _ = primer::restore_stashed_save_dir(&vault, &rec);
+                    }
                 }
                 if let Some(g) = self.catalog.write().games.get_mut(id) {
                     g.readiness = g.checklist.compute_stage();
                 }
+                let _ = self.save_catalog_if_persistent();
                 Ok(json!({ "ok": true, "cancelled": id }))
             }
             "library.verify_launch" => self.rpc_verify_launch(params),
@@ -5057,6 +5077,8 @@ sync_savestates = false
                 child: None,
                 pid: None,
                 started_at_utc: "2027-01-01T00:00:00Z".into(),
+                stashed_save: None,
+                expected_save_dir: None,
             },
         );
 
@@ -5081,6 +5103,84 @@ sync_savestates = false
             g.save_spec.as_ref().unwrap().canonical_template,
             "{LOCALAPPDATA}/DemoGame/Saves"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn primer_clean_room_stashes_existing_save_captures_fresh_baseline_and_restores_real_save() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("hrpc_primer_clean_{nanos}"));
+        let vault = root.join("vault");
+        let real_save_dir = root.join("PublicDocs/Steam/RUNE/12345");
+        fs::create_dir_all(&real_save_dir).unwrap();
+        fs::write(real_save_dir.join("real_progress.sav"), b"100-hours-veteran-save").unwrap();
+
+        let rec = primer::stash_existing_save_dir(&vault, "demo-clean", &real_save_dir).unwrap();
+        assert!(!real_save_dir.exists());
+        assert!(rec.stashed_path.is_dir());
+
+        // Simulated game boots clean, sees no old save, creates a fresh start save.
+        fs::create_dir_all(&real_save_dir).unwrap();
+        fs::write(real_save_dir.join("fresh_start.sav"), b"brand-new-game").unwrap();
+
+        let m = make_host_module(&vault);
+        m.catalog.write().games.insert(
+            "demo-clean".into(),
+            GameEntry {
+                id: "demo-clean".into(),
+                title: "Demo Clean".into(),
+                platform: "Windows".into(),
+                runtime_kind: RuntimeKind::WindowsNativeProton,
+                ..Default::default()
+            },
+        );
+        m.priming_sessions.lock().insert(
+            "demo-clean".into(),
+            PrimingSession {
+                game_id: "demo-clean".into(),
+                mode: PrimingMode::CleanRoom,
+                sandbox_dir: None,
+                game_dir: None,
+                watch_roots: vec![root.join("PublicDocs")],
+                before: BTreeMap::new(),
+                child: None,
+                pid: None,
+                started_at_utc: "2027-01-01T00:00:00Z".into(),
+                stashed_save: Some(rec),
+                expected_save_dir: Some(real_save_dir.clone()),
+            },
+        );
+
+        let res = m
+            .handle_rpc(
+                "library.prime_finish",
+                json!({ "game_id": "demo-clean", "force_capture": true, "relearn": true }),
+            )
+            .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["restored_real_save"], true);
+        // Real veteran save is restored and temporary fresh save is replaced.
+        assert_eq!(
+            fs::read(real_save_dir.join("real_progress.sav")).unwrap(),
+            b"100-hours-veteran-save"
+        );
+        assert!(!real_save_dir.join("fresh_start.sav").exists());
+        // Baseline archive contains ONLY the fresh start save.
+        let bkp_path = PathBuf::from(res["baseline"]["bkp_archive_path"].as_str().unwrap());
+        let hdr = bundle::verify_bundle(&bkp_path, None).unwrap();
+        assert_eq!(hdr.files.len(), 1);
+        assert_eq!(hdr.files[0].rel_path, "fresh_start.sav");
+
+        // Crash recovery test: orphan stash restores cleanly.
+        let orphan_rec = primer::stash_existing_save_dir(&vault, "demo-clean", &real_save_dir).unwrap();
+        assert!(!real_save_dir.exists());
+        assert_eq!(primer::recover_orphaned_stashes(&vault), 1);
+        assert!(real_save_dir.join("real_progress.sav").is_file());
+        assert!(!orphan_rec.stashed_path.exists());
+
         let _ = fs::remove_dir_all(&root);
     }
 }

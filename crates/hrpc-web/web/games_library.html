@@ -923,11 +923,13 @@ async function openGame(id) {
 
     <div class="section ${READ_ONLY ? 'hidden' : ''}">
       <h3>Step 1: Sandboxed First-Boot Priming</h3>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px">Windows games using Known Folders / Public Documents ignore env vars. Use <b>Live Observe</b> first if the save path is unknown, then <b>Clean-Boot Prime</b> to temporarily hide your existing save so the game builds a fresh New Game baseline (your real save auto-restores on Capture or Cancel).</div>
       <div class="row">
-        <button class="btn primary" onclick="startPrime('${esc(g.id)}','env_sandbox')">Start Env Sandbox Prime</button>
-        <button class="btn" onclick="startPrime('${esc(g.id)}','live_observe')">Start Live Observe Prime</button>
-        <button class="btn ok" onclick="finishPrime('${esc(g.id)}')">Capture Baseline &amp; Mark Primed</button>
-        <button class="btn danger" onclick="cancelPrime('${esc(g.id)}')">Cancel</button>
+        <button class="btn ${saveTpl ? 'ok' : 'primary'}" onclick="startPrime('${esc(g.id)}','clean_room')">🔒 Clean-Boot Prime (Hide Existing Save)</button>
+        <button class="btn" onclick="startPrime('${esc(g.id)}','live_observe')">Live Observe (Locate Save Dir)</button>
+        <button class="btn" onclick="startPrime('${esc(g.id)}','env_sandbox')">Env Sandbox Prime</button>
+        <button class="btn ok" onclick="finishPrime('${esc(g.id)}', null, true)">Capture Baseline &amp; Restore Real Save</button>
+        <button class="btn danger" onclick="cancelPrime('${esc(g.id)}')">Cancel &amp; Restore</button>
       </div>
       <div id="prime-live" style="margin-top:10px;font-size:12px;color:var(--muted)"></div>
     </div>
@@ -1031,8 +1033,17 @@ async function enrichGame(id) {
 
 async function startPrime(id, mode) {
   try {
-    const r = await rpc('library.prime_start', { game_id: id, mode });
-    toast(`Priming started (PID ${r.pid || '?'}) — play until initial save builds, then exit`);
+    const payload = { game_id: id, mode };
+    if (mode === 'clean_room') {
+      const tpl = document.getElementById('inp-save-tpl')?.value.trim();
+      if (tpl) payload.target_save_path = tpl;
+    }
+    const r = await rpc('library.prime_start', payload);
+    if (r.stashed_save) {
+      toast('Real save safely stashed! Game launched clean — start a New Game, exit, then click Capture Baseline.');
+    } else {
+      toast(`Priming started (PID ${r.pid || '?'}) — play until initial save builds, then exit`);
+    }
     if (PRIME_POLL) clearInterval(PRIME_POLL);
     PRIME_POLL = setInterval(() => pollPrime(id), 2500);
     pollPrime(id);
@@ -1046,29 +1057,33 @@ async function pollPrime(id) {
     const r = await rpc('library.prime_status', { game_id: id });
     const list = r.candidates || [];
     LAST_PRIME_CANDIDATES[id] = list;
+    const stashNote = r.stashed_save ? `<div class="pill ok" style="margin:6px 0">🔒 Real save safely stashed (auto-restores on Capture or Cancel)</div>` : '';
     const cands = list.map((c, idx) => `
       <div class="cand">
         <div><b>[${esc(c.kind)}]</b> <span class="mono">${esc(c.portable_template)}</span> (${c.file_count} files, ${c.total_bytes} B${(c.sample_files||[]).length ? ` · ${esc(c.sample_files.join(', '))}` : ''})</div>
         <button class="btn primary" onclick="finishPrimeCandidate('${esc(id)}', ${idx})">Select &amp; Capture</button>
       </div>`).join('');
-    box.innerHTML = `Process ${r.running ? 'RUNNING' : 'EXITED'} (PID ${r.pid || '?'}) · Candidates detected: ${list.length}${cands}`;
+    box.innerHTML = `${stashNote}Process ${r.running ? 'RUNNING' : 'EXITED'} (PID ${r.pid || '?'}) · Candidates detected: ${list.length}${cands}`;
   } catch (_) {}
 }
 
 function finishPrimeCandidate(id, idx) {
   const cand = (LAST_PRIME_CANDIDATES[id] || [])[idx];
-  return finishPrime(id, cand ? cand.path : null);
+  return finishPrime(id, cand ? cand.path : null, true);
 }
 
-async function finishPrime(id, selectedPath) {
+async function finishPrime(id, selectedPath, relearn) {
   try {
     const res = await rpc('library.prime_finish', {
       game_id: id,
       selected_save_path: selectedPath || null,
-      force_capture: true
+      force_capture: true,
+      relearn: relearn !== false
     });
     if (PRIME_POLL) { clearInterval(PRIME_POLL); PRIME_POLL = null; }
-    toast(`Primed baseline captured! (${res.baseline?.files?.length || 0} files)`);
+    toast(res.restored_real_save
+      ? `Clean baseline captured (${res.baseline?.files?.length || 0} files) & your real save has been restored!`
+      : `Primed baseline captured! (${res.baseline?.files?.length || 0} files)`);
     await refreshAll();
     openGame(id);
   } catch (e) { toast(e.message, true); }
