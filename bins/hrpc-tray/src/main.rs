@@ -42,6 +42,7 @@ const MODULE_ITEMS: &[(&str, &str)] = &[
 ];
 
 #[derive(Default, Clone)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct TraySnapshot {
     pub(crate) online: bool,
     pub(crate) active_slot: String,
@@ -743,7 +744,7 @@ fn run_desktop_muda_tray() {
     let item_comfy_stop = MenuItem::new("Stop ComfyUI", true, None);
     let item_comfy_free = MenuItem::new("Free ComfyUI VRAM", true, None);
     let item_comfy_open = MenuItem::new("Open ComfyUI Web UI", true, None);
-    let item_smart_sorter = MenuItem::new("Open Model Studio (Local / Sorter / CivitAI)", true, None);
+    let item_models_studio = MenuItem::new("Open Model Studio (Local / Sorter / CivitAI)", true, None);
     let item_ai_tab = MenuItem::new("Open AI & CivitAI Tab", true, None);
     let _ = sub_ai.append_items(&[
         &item_comfy_status,
@@ -753,7 +754,7 @@ fn run_desktop_muda_tray() {
         &item_comfy_free,
         &PredefinedMenuItem::separator(),
         &item_comfy_open,
-        &item_smart_sorter,
+        &item_models_studio,
         &item_ai_tab,
     ]);
 
@@ -869,7 +870,7 @@ fn run_desktop_muda_tray() {
     let id_comfy_stop = item_comfy_stop.id().clone();
     let id_comfy_free = item_comfy_free.id().clone();
     let id_comfy_open = item_comfy_open.id().clone();
-    let id_smart_sorter = item_smart_sorter.id().clone();
+    let id_models_studio = item_models_studio.id().clone();
     let id_ai_tab = item_ai_tab.id().clone();
     let id_lm_chat = item_lm_chat.id().clone();
     let id_lm_gufo = item_lm_gufo.id().clone();
@@ -941,7 +942,7 @@ fn run_desktop_muda_tray() {
                 spawn_action("ai.comfy_free", json!({}));
             } else if ev.id == id_comfy_open {
                 let _ = hrpc_hal::open_url_in_browser("http://127.0.0.1:8188");
-            } else if ev.id == id_smart_sorter {
+            } else if ev.id == id_models_studio {
                 let _ = hrpc_hal::open_url_in_browser(&format!("{BASE_URL}/models"));
             } else if ev.id == id_ai_tab {
                 toggle_native_glass_ui(Some("ai"));

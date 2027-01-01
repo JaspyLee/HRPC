@@ -596,59 +596,119 @@ fn main() {
             }
         }
         Cmd::Oem { action } => {
-            let (target, method, params) = match action {
-                OemCmd::Status { target } => (target, "oem_updates.status", json!({})),
-                OemCmd::Check { target } => (target, "oem_updates.check", json!({ "force": true })),
+            const ADVISORS: &[&str] = &[
+                "asus_updates",
+                "nvidia_updates",
+                "lvfs_updates",
+                "bazzite_updates",
+                "macos_updates",
+            ];
+            let (target, suffix, params) = match action {
+                OemCmd::Status { target } => (target, "status", json!({})),
+                OemCmd::Check { target } => (target, "check", json!({ "force": true })),
             };
-            let v: Value = client
-                .post(format!("{base}/hrpc/v1/call"))
-                .json(&json!({ "target": target, "method": method, "params": params }))
-                .send()
-                .expect("oem rpc failed")
-                .json()
-                .expect("bad rpc response");
-            if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
-                println!("{}", serde_json::to_string_pretty(&v).unwrap());
-                std::process::exit(1);
+
+            let mut results: Vec<(&str, Value)> = Vec::new();
+            for id in ADVISORS {
+                let method = format!("{id}.{suffix}");
+                let resp = client
+                    .post(format!("{base}/hrpc/v1/call"))
+                    .json(&json!({ "target": target, "method": method, "params": params }))
+                    .send();
+                if let Ok(r) = resp
+                    && let Ok(v) = r.json::<Value>()
+                    && v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false)
+                    && let Some(data) = v.get("result").cloned()
+                {
+                    results.push((id, data));
+                }
             }
-            if method == "oem_updates.status"
-                && let Some(data) = v.get("result")
-            {
-                let plat = data.get("platform");
+
+            // Pre-v0.1.36 fallback (e.g. ROG Ally X before it reconnects and upgrades).
+            let mut used_legacy = false;
+            if results.is_empty() {
+                let legacy_method = format!("oem_updates.{suffix}");
+                let v: Value = client
+                    .post(format!("{base}/hrpc/v1/call"))
+                    .json(&json!({ "target": target, "method": legacy_method, "params": params }))
+                    .send()
+                    .expect("oem rpc failed")
+                    .json()
+                    .expect("bad rpc response");
+                if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                    std::process::exit(1);
+                }
+                if let Some(data) = v.get("result").cloned() {
+                    results.push(("oem_updates", data));
+                    used_legacy = true;
+                }
+            }
+
+            if suffix == "status" && !results.is_empty() {
+                let first = &results[0].1;
+                let plat = first.get("platform");
                 let vendor = plat.and_then(|p| p.get("vendor")).and_then(|x| x.as_str()).unwrap_or("—");
                 let model = plat.and_then(|p| p.get("model")).and_then(|x| x.as_str()).unwrap_or("—");
                 let bios = plat.and_then(|p| p.get("bios_version")).and_then(|x| x.as_str()).unwrap_or("—");
-                let pending = data.get("pending_count").and_then(|x| x.as_u64()).unwrap_or(0);
-                let loading = data.get("loading").and_then(|x| x.as_bool()).unwrap_or(false);
+                let pending: u64 = results
+                    .iter()
+                    .map(|(_, d)| d.get("pending_count").and_then(|x| x.as_u64()).unwrap_or(0))
+                    .sum();
+                let loading = results
+                    .iter()
+                    .any(|(_, d)| d.get("loading").and_then(|x| x.as_bool()).unwrap_or(false));
                 println!("OEM Advisor: {vendor} {model} (BIOS {bios}) | pending={pending} | loading={loading}");
-                if let Some(provs) = data.get("providers").and_then(|x| x.as_array()) {
-                    for p in provs {
-                        let lbl = p.get("label").and_then(|x| x.as_str()).unwrap_or("?");
-                        let st = p.get("status").and_then(|x| x.as_str()).unwrap_or("?");
-                        let upd = p.get("update_count").and_then(|x| x.as_u64()).unwrap_or(0);
-                        let chk = p.get("checked_count").and_then(|x| x.as_u64()).unwrap_or(0);
-                        let note = p.get("note").and_then(|x| x.as_str()).unwrap_or("");
-                        println!("  [{st}] {lbl}: {upd} update(s) / {chk} checked {}", if note.is_empty() { String::new() } else { format!("({note})") });
-                    }
-                }
-                if let Some(items) = data.get("items").and_then(|x| x.as_array()) {
-                    for it in items {
-                        let st = it.get("status").and_then(|x| x.as_str()).unwrap_or("?");
-                        if st == "update_available" || st == "advisory" {
-                            let cat = it.get("category").and_then(|x| x.as_str()).unwrap_or("?");
-                            let title = it.get("title").and_then(|x| x.as_str()).unwrap_or("?");
-                            let iv = it.get("installed_version").and_then(|x| x.as_str()).unwrap_or("—");
-                            let av = it.get("available_version").and_then(|x| x.as_str()).unwrap_or("—");
-                            let dl = it.get("download_url").and_then(|x| x.as_str()).unwrap_or("");
-                            println!("  * [{cat}] {title}: {iv} -> {av} {dl}");
+                for (id, data) in &results {
+                    if let Some(provs) = data.get("providers").and_then(|x| x.as_array()) {
+                        for p in provs {
+                            let lbl = p.get("label").and_then(|x| x.as_str()).unwrap_or("?");
+                            let st = p.get("status").and_then(|x| x.as_str()).unwrap_or("?");
+                            let upd = p.get("update_count").and_then(|x| x.as_u64()).unwrap_or(0);
+                            let chk = p.get("checked_count").and_then(|x| x.as_u64()).unwrap_or(0);
+                            let note = p.get("note").and_then(|x| x.as_str()).unwrap_or("");
+                            let prefix = if used_legacy {
+                                format!("  [{st}]")
+                            } else {
+                                format!("  [{id}] [{st}]")
+                            };
+                            println!("{prefix} {lbl}: {upd} update(s) / {chk} checked {}", if note.is_empty() { String::new() } else { format!("({note})") });
                         }
                     }
+                    if let Some(items) = data.get("items").and_then(|x| x.as_array()) {
+                        for it in items {
+                            let st = it.get("status").and_then(|x| x.as_str()).unwrap_or("?");
+                            if st == "update_available" || st == "advisory" {
+                                let cat = it.get("category").and_then(|x| x.as_str()).unwrap_or("?");
+                                let title = it.get("title").and_then(|x| x.as_str()).unwrap_or("?");
+                                let iv = it.get("installed_version").and_then(|x| x.as_str()).unwrap_or("—");
+                                let av = it.get("available_version").and_then(|x| x.as_str()).unwrap_or("—");
+                                let dl = it.get("download_url").and_then(|x| x.as_str()).unwrap_or("");
+                                println!("  * [{cat}] {title}: {iv} -> {av} {dl}");
+                            }
+                        }
+                    }
+                    if let Some(err) = data.get("last_error").and_then(|x| x.as_str()) {
+                        println!("  [{id}] last_error: {err}");
+                    }
                 }
-                if let Some(err) = data.get("last_error").and_then(|x| x.as_str()) {
-                    println!("  last_error: {err}");
-                }
+            } else if used_legacy {
+                let (_, data) = results.into_iter().next().unwrap();
+                println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "result": data })).unwrap());
             } else {
-                println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                let mut advisors_map = serde_json::Map::new();
+                for (id, data) in results {
+                    advisors_map.insert(id.to_string(), data);
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "target": target,
+                        "advisors": advisors_map,
+                    }))
+                    .unwrap()
+                );
             }
         }
         Cmd::ReleaseKeygen => {

@@ -1641,24 +1641,6 @@ pub fn run_provider_for_kind(
     (all_items, summaries, links)
 }
 
-/// Runs all matching OEM/driver/framework providers for the local host and drops the HTTP client
-/// immediately upon return.
-pub fn run_all_providers(
-    ctx: &mut ProviderContext<'_>,
-) -> (Vec<OemUpdateItem>, Vec<ProviderRunSummary>, Vec<SupportLink>) {
-    let mut all_items = Vec::new();
-    let mut summaries = Vec::new();
-    let mut links = Vec::new();
-    for kind in AdvisorKind::all() {
-        let (items, sums, lks) = run_provider_for_kind(*kind, ctx);
-        all_items.extend(items);
-        summaries.extend(sums);
-        links.extend(lks);
-    }
-    sort_items(&mut all_items);
-    (all_items, summaries, links)
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

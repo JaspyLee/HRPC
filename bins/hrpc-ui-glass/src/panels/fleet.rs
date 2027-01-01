@@ -16,7 +16,6 @@ pub struct FleetPanel {
 #[derive(Debug, Clone)]
 pub struct NodePowerSample {
     pub name: String,
-    pub os: String,
     pub is_external: bool,
     pub supply: String,
     pub confidence: String,
@@ -54,7 +53,7 @@ pub struct FleetPowerSummary {
 
 pub(crate) fn parse_node_power_sample(
     name: String,
-    os: String,
+    _os: String,
     is_external: bool,
     val: &Value,
 ) -> Option<NodePowerSample> {
@@ -102,7 +101,6 @@ pub(crate) fn parse_node_power_sample(
 
     Some(NodePowerSample {
         name,
-        os,
         is_external,
         supply,
         confidence,

@@ -124,6 +124,7 @@ impl DisplayMetrics {
         self.touch_target >= 44.0
     }
 
+    #[cfg(test)]
     pub fn columns(&self, form: FormFactor, avail_w: f32, min_col_w: f32, max_cols: usize) -> usize {
         if form == FormFactor::Handheld || self.density == EffectiveDensity::Spacious {
             return 1;

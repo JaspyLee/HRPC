@@ -637,6 +637,7 @@ struct BleDevice {
     last_seen: String,
 }
 
+#[cfg(target_os = "linux")]
 fn classify_ble_name(name: &str) -> Option<String> {
     let lower = name.to_ascii_lowercase();
     if lower.contains("bluetti") || lower.contains("el300") || lower.contains("elite") {

@@ -339,11 +339,20 @@ impl GtaHudClient {
 }
 
 #[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn gta_hud_patch_clamps_and_preserves_untouched_fields() {
+        let _guard = test_lock();
         set_state(GtaHudState {
             health: 95,
             armor: 80,
@@ -371,6 +380,7 @@ mod tests {
 
     #[test]
     fn gta_hud_client_udp_roundtrip_updates_state() {
+        let _guard = test_lock();
         let stop = Arc::new(AtomicBool::new(false));
         let (port, handle) = spawn_udp_listener(0, Arc::clone(&stop)).expect("bind loopback UDP");
         let before_pkts = packet_count();

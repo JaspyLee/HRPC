@@ -235,7 +235,7 @@ async fn serve_index(State(st): State<Arc<DaemonState>>) -> Response {
     }
 }
 
-async fn serve_smart_sorter(State(st): State<Arc<DaemonState>>) -> Response {
+async fn serve_models_studio(State(st): State<Arc<DaemonState>>) -> Response {
     #[cfg(feature = "web")]
     {
         if !st.web_enabled {
@@ -1733,7 +1733,7 @@ async fn main() {
         .route("/hrpc/v1/hub/overview", get(hub::get_hub_overview))
         .route("/setup", get(setup::serve_setup))
         .route("/mesh", get(serve_mesh))
-        .route("/lora", get(serve_mesh))
+        .route("/lora", get(|| async { axum::response::Redirect::permanent("/mesh") }))
         .route("/m", get(mesh_lite::serve_lite_html))
         .route("/m/ai", get(mesh_lite::serve_lite_ai_html))
         .route("/m/ai/ask", post(mesh_lite::post_lite_ai_ask))
@@ -1743,8 +1743,8 @@ async fn main() {
         .route("/m/nodes.txt", get(mesh_lite::serve_nodes_txt))
         .route("/m/send", post(mesh_lite::post_lite_send))
         .route("/m/energy", post(mesh_lite::post_lite_energy_toggle))
-        .route("/models", get(serve_smart_sorter))
-        .route("/smart-sorter", get(serve_smart_sorter))
+        .route("/models", get(serve_models_studio))
+        .route("/smart-sorter", get(|| async { axum::response::Redirect::permanent("/models") }))
         .route("/games", get(serve_games_library))
         .route("/modules", get(serve_modules_studio))
         .route("/hrpc/v1/module-hero/{id}", get(get_module_hero))

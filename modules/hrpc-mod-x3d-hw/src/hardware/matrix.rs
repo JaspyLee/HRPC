@@ -3356,6 +3356,7 @@ mod tests {
 
     #[test]
     fn new_pinpoint_effects_and_gta_hud_render_correctly() {
+        let _guard = crate::gta_hud::test_lock();
         let mut renderer = MatrixRenderer::new();
         for mode in [
             MatrixMode::Fireflies,

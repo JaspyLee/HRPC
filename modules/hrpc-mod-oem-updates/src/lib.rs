@@ -108,6 +108,20 @@ pub fn applicable_kinds(hw: &HardwareSummary) -> Vec<AdvisorKind> {
         .collect()
 }
 
+/// Removes the deprecated pre-split `oem_updates_cache.json` (and temp file) if present.
+/// Runs automatically on startup so every node (including offline nodes like Ally X once
+/// they reconnect and OTA-update) self-cleans its legacy cache without manual intervention.
+pub fn cleanup_legacy_oem_cache_in(state_dir: &Path) -> bool {
+    let mut removed = false;
+    for name in ["oem_updates_cache.json", "oem_updates_cache.json.tmp"] {
+        let p = state_dir.join(name);
+        if p.exists() && fs::remove_file(&p).is_ok() {
+            removed = true;
+        }
+    }
+    removed
+}
+
 /// Registers every applicable (or explicitly enabled) single-purpose update advisor module.
 pub fn register_applicable_advisors(
     hrpc_cfg: &HrpcConfig,
@@ -115,6 +129,8 @@ pub fn register_applicable_advisors(
     modules: &Arc<ModuleManager>,
     hooks: OemInterlockHooks,
 ) -> Vec<Arc<OemUpdatesModule>> {
+    let state_dir = hrpc_hal::data_dir().join("state");
+    let _ = cleanup_legacy_oem_cache_in(&state_dir);
     let platform = detect_platform_info(hw);
     let mut registered = Vec::new();
     for kind in AdvisorKind::all().iter().copied() {
@@ -907,5 +923,32 @@ mod tests {
         assert!(!AdvisorKind::Asus.is_applicable(&mac));
         assert!(!AdvisorKind::Nvidia.is_applicable(&mac));
         assert!(AdvisorKind::Macos.is_applicable(&mac));
+    }
+
+    #[test]
+    fn cleanup_legacy_oem_cache_removes_only_legacy_files() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "hrpc-oem-legacy-clean-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let legacy = tmp_dir.join("oem_updates_cache.json");
+        let legacy_tmp = tmp_dir.join("oem_updates_cache.json.tmp");
+        let keep = tmp_dir.join("asus_updates_cache.json");
+        fs::write(&legacy, "{}").unwrap();
+        fs::write(&legacy_tmp, "{}").unwrap();
+        fs::write(&keep, "{}").unwrap();
+
+        assert!(cleanup_legacy_oem_cache_in(&tmp_dir));
+        assert!(!legacy.exists());
+        assert!(!legacy_tmp.exists());
+        assert!(keep.exists());
+        // Calling a second time is idempotent.
+        assert!(!cleanup_legacy_oem_cache_in(&tmp_dir));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

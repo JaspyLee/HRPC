@@ -994,60 +994,6 @@ mod tests {
         }
     }
 
-    fn sample_card(ver_id: u64, base: &str, file_name: &str, fp: Option<&str>) -> CivitaiCard {
-        CivitaiCard {
-            id: 100,
-            name: "Style".into(),
-            model_type: "LORA".into(),
-            creator: "dev".into(),
-            nsfw: false,
-            downloads: 500,
-            rating: 4.9,
-            thumbs_up: 0,
-            tags: vec!["style".into()],
-            description: String::new(),
-            installed: true,
-            thumb_url: None,
-            versions: vec![CivitaiVersion {
-                id: ver_id,
-                name: "v2.0".into(),
-                base_model: base.into(),
-                published_at: "2026-12-01".into(),
-                description: String::new(),
-                trained_words: vec![],
-                files: vec![CivitaiFile {
-                    id: 1,
-                    name: file_name.into(),
-                    size_kb: 1024.0,
-                    download_url: "https://example.invalid/dl".into(),
-                    fp: fp.map(|s| s.into()),
-                    format: Some("SafeTensor".into()),
-                    primary: true,
-                }],
-                preview_url: None,
-                preview_urls: vec![],
-                preview_images: vec![],
-                installed: ver_id == 10,
-                availability: "Public".into(),
-                paid_access: false,
-                paid_permanent: false,
-                paid_ends_at: None,
-                buzz_price: None,
-                access_reason: None,
-                downloadable: true,
-            }],
-            paid_access: false,
-            paid_permanent: false,
-            paid_ends_at: None,
-            has_free_version: true,
-            model_mode: None,
-            card_presentation: "single_type".into(),
-            available_base_models: vec![base.into()],
-            installed_base_models: vec![base.into()],
-            installed_type_compat: None,
-        }
-    }
-
     fn make_ver(ver_id: u64, name: &str, base: &str, file_name: &str, fp: Option<&str>) -> CivitaiVersion {
         CivitaiVersion {
             id: ver_id,
