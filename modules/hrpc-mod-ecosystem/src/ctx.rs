@@ -82,6 +82,19 @@ pub fn http_client(timeout_ms: u64) -> Result<reqwest::blocking::Client, String>
         .map_err(|e| format!("build http client: {e}"))
 }
 
+fn peer_matches_name(p: &PeerInfo, needle: &str) -> bool {
+    p.node_id.as_deref() == Some(needle)
+        || p.name.eq_ignore_ascii_case(needle)
+        || p.address.eq_ignore_ascii_case(needle)
+        || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(needle))
+        || p.dns_name.as_deref().is_some_and(|d| {
+            d.eq_ignore_ascii_case(needle)
+                || d.split('.')
+                    .next()
+                    .is_some_and(|short| short.eq_ignore_ascii_case(needle))
+        })
+}
+
 /// Shared handle passed to every ecosystem `HrpcModule`.
 #[derive(Clone)]
 pub struct EcosystemContext {
@@ -149,7 +162,11 @@ impl EcosystemContext {
             {
                 continue;
             }
-            if p.name.eq_ignore_ascii_case(&self.hostname) {
+            if p.name.eq_ignore_ascii_case(&self.hostname)
+                || p.aliases
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&self.hostname))
+            {
                 continue;
             }
             let key = p
@@ -173,24 +190,12 @@ impl EcosystemContext {
         {
             return Some(p.clone());
         }
-        // 2. Case-insensitive hostname/alias match preferring online.
-        if let Some(p) = all.iter().find(|p| {
-            p.online
-                && (p.name.eq_ignore_ascii_case(needle)
-                    || p.address.eq_ignore_ascii_case(needle)
-                    || p.dns_name
-                        .as_deref()
-                        .map(|d| d.eq_ignore_ascii_case(needle))
-                        .unwrap_or(false))
-        }) {
+        // 2. Case-insensitive hostname/alias/dns match preferring online.
+        if let Some(p) = all.iter().find(|p| p.online && peer_matches_name(p, needle)) {
             return Some(p.clone());
         }
         // 3. Offline fallback match (useful for wake_broker / doctor).
-        all.iter()
-            .find(|p| {
-                p.node_id.as_deref() == Some(needle) || p.name.eq_ignore_ascii_case(needle)
-            })
-            .cloned()
+        all.iter().find(|p| peer_matches_name(p, needle)).cloned()
     }
 
     pub fn peer_has_module(p: &PeerInfo, module_id: &str) -> bool {
@@ -322,5 +327,86 @@ pub fn basic_descriptor(id: &str, name: &str, description: &str) -> hrpc_proto::
         version: env!("CARGO_PKG_VERSION").to_string(),
         description: description.to_string(),
         exclusive_hardware: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn make_ctx(peers: Vec<PeerInfo>) -> EcosystemContext {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        EcosystemContext {
+            node_id: "self_node".into(),
+            hostname: "host-a".into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            modules: Arc::new(ModuleManager::new(hrpc_proto::SlotRole::Active)),
+            peers: Arc::new(parking_lot::RwLock::new(peers)),
+            rt: rt.handle().clone(),
+            is_busy: Arc::new(|| false),
+            is_active: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    fn make_mac_peer(online: bool) -> PeerInfo {
+        PeerInfo {
+            name: "Example Mac mini".into(),
+            address: "192.0.2.10".into(),
+            os: "macos".into(),
+            online,
+            source: "tailscale".into(),
+            aliases: vec![
+                "mac-mini-m4".into(),
+                "example-mac-mini.example.ts.net".into(),
+                "example-mac-mini".into(),
+            ],
+            node_id: Some("hrpc_test_mac_node".into()),
+            port: 1,
+            rtt_ms: online.then_some(33),
+            capabilities: Vec::new(),
+            modules: Vec::new(),
+            update: None,
+            last_seen_epoch_s: None,
+            dns_name: Some("example-mac-mini.example.ts.net".into()),
+            serve_routes: BTreeMap::new(),
+            tags: Vec::new(),
+            hub_priority: None,
+        }
+    }
+
+    #[test]
+    fn resolve_peer_matches_online_and_offline_by_aliases_dns_name_and_id() {
+        for online in [true, false] {
+            let ctx = make_ctx(vec![make_mac_peer(online)]);
+            for query in [
+                "mac-mini-m4",
+                "MAC-MINI-M4",
+                "Example Mac mini",
+                "example-mac-mini.example.ts.net",
+                "example-mac-mini",
+                "hrpc_test_mac_node",
+            ] {
+                let resolved = ctx.resolve_peer(query);
+                assert!(
+                    resolved.is_some(),
+                    "expected query '{query}' (online={online}) to resolve peer"
+                );
+                assert_eq!(resolved.unwrap().node_id.as_deref(), Some("hrpc_test_mac_node"));
+            }
+            assert!(ctx.resolve_peer("nonexistent-peer").is_none());
+        }
+    }
+
+    #[test]
+    fn online_peers_skips_self_matched_via_alias() {
+        let mut self_peer = make_mac_peer(true);
+        self_peer.node_id = Some("other_id".into());
+        self_peer.aliases.push("host-a".into());
+        let ctx = make_ctx(vec![self_peer]);
+        assert!(ctx.online_peers().is_empty());
     }
 }

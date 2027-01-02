@@ -71,11 +71,23 @@ fn has_active_heavy_workload(compute_status: &Value) -> bool {
         })
 }
 
+fn resolve_wol_target_name(
+    target: &str,
+    aliases: &[String],
+    wol_targets: &[String],
+) -> Option<String> {
+    wol_targets
+        .iter()
+        .find(|entry| {
+            entry.eq_ignore_ascii_case(target)
+                || aliases.iter().any(|alias| entry.eq_ignore_ascii_case(alias))
+        })
+        .cloned()
+}
+
+#[cfg(test)]
 fn is_wol_registered(target: &str, aliases: &[String], wol_targets: &[String]) -> bool {
-    wol_targets.iter().any(|entry| {
-        entry.eq_ignore_ascii_case(target)
-            || aliases.iter().any(|alias| entry.eq_ignore_ascii_case(alias))
-    })
+    resolve_wol_target_name(target, aliases, wol_targets).is_some()
 }
 
 impl PowerOrchestratorModule {
@@ -94,6 +106,57 @@ impl PowerOrchestratorModule {
         if let Some(ref p) = self.path {
             let _ = save_json(p, st);
         }
+    }
+
+    fn fetch_wol_targets(&self, broker: &str) -> Vec<String> {
+        self.ctx
+            .call_target(broker, "wake_broker.status", json!({}), 2500)
+            .ok()
+            .and_then(|v| {
+                v.get("targets")
+                    .and_then(|t| t.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                item.get("name")
+                                    .and_then(|n| n.as_str())
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+            })
+            .unwrap_or_default()
+    }
+
+    fn collect_target_aliases(&self, target: &str) -> Vec<String> {
+        let mut aliases = Vec::new();
+        let is_local = target.eq_ignore_ascii_case("local")
+            || target.eq_ignore_ascii_case(&self.ctx.hostname)
+            || target == self.ctx.node_id;
+        if is_local {
+            aliases.push(self.ctx.hostname.clone());
+            aliases.push(self.ctx.node_id.clone());
+            if let Some(dns) = hrpc_mesh::cached_self_dns_name() {
+                if let Some(short) = dns.split('.').next() {
+                    aliases.push(short.to_string());
+                }
+                aliases.push(dns);
+            }
+        }
+        if let Some(p) = self.ctx.resolve_peer(target) {
+            aliases.push(p.name);
+            aliases.extend(p.aliases);
+            if let Some(nid) = p.node_id {
+                aliases.push(nid);
+            }
+            if let Some(d) = p.dns_name {
+                if let Some(short) = d.split('.').next() {
+                    aliases.push(short.to_string());
+                }
+                aliases.push(d);
+            }
+        }
+        aliases
     }
 
     pub fn evaluate(&self) -> Value {
@@ -315,14 +378,21 @@ impl HrpcModule for PowerOrchestratorModule {
                     }));
                 };
                 let wake_name = target.or(cap).unwrap_or("unknown");
-                let res = self
-                    .ctx
-                    .call_target(&broker, "wake_broker.wake", json!({ "name": wake_name }), 4000);
+                let wol_targets = self.fetch_wol_targets(&broker);
+                let aliases = self.collect_target_aliases(wake_name);
+                let resolved_name = resolve_wol_target_name(wake_name, &aliases, &wol_targets)
+                    .unwrap_or_else(|| wake_name.to_string());
+                let res = self.ctx.call_target(
+                    &broker,
+                    "wake_broker.wake",
+                    json!({ "name": resolved_name }),
+                    4000,
+                );
                 Ok(json!({
                     "ok": res.is_ok(),
                     "status": if res.is_ok() { "waking" } else { "wake_failed" },
                     "broker": if broker == "local" { self.ctx.hostname.clone() } else { broker },
-                    "target": wake_name,
+                    "target": resolved_name,
                     "eta_secs": 15,
                     "detail": res.err(),
                 }))
@@ -333,6 +403,9 @@ impl HrpcModule for PowerOrchestratorModule {
                     .and_then(|v| v.as_str())
                     .ok_or("missing 'target'")?;
                 let force = params.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+                let dry_run = params.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+                let mut broker_display: Option<String> = None;
+                let mut matched_wol_target: Option<String> = None;
                 if !force {
                     let heavy_busy = self
                         .ctx
@@ -355,51 +428,42 @@ impl HrpcModule for PowerOrchestratorModule {
                             "refusing to sleep '{target}': no online wake_broker to wake it later (pass force=true to override)"
                         ));
                     };
-                    let broker_display = if broker == "local" {
+                    let display = if broker == "local" {
                         self.ctx.hostname.clone()
                     } else {
                         broker.clone()
                     };
-                    let wol_targets: Vec<String> = self
-                        .ctx
-                        .call_target(&broker, "wake_broker.status", json!({}), 2500)
-                        .ok()
-                        .and_then(|v| {
-                            v.get("targets")
-                                .and_then(|t| t.as_array())
-                                .map(|arr| {
-                                    arr.iter()
-                                        .filter_map(|item| {
-                                            item.get("name")
-                                                .and_then(|n| n.as_str())
-                                                .map(str::to_string)
-                                        })
-                                        .collect()
-                                })
-                        })
-                        .unwrap_or_default();
-
-                    let mut aliases = Vec::new();
-                    if target.eq_ignore_ascii_case("local") {
-                        aliases.push(self.ctx.hostname.clone());
-                    }
-                    if let Some(p) = self.ctx.resolve_peer(target) {
-                        aliases.push(p.name);
-                        if let Some(d) = p.dns_name {
-                            aliases.push(d);
-                        }
-                    }
-                    if !is_wol_registered(target, &aliases, &wol_targets) {
+                    let wol_targets = self.fetch_wol_targets(&broker);
+                    let aliases = self.collect_target_aliases(target);
+                    let Some(wol_name) = resolve_wol_target_name(target, &aliases, &wol_targets)
+                    else {
                         return Err(format!(
-                            "refusing to sleep '{target}': not registered in wake_broker '{broker_display}' (cannot be woken via WoL; pass force=true to override)"
+                            "refusing to sleep '{target}': not registered in wake_broker '{display}' (cannot be woken via WoL; pass force=true to override)"
                         ));
-                    }
+                    };
+                    broker_display = Some(display);
+                    matched_wol_target = Some(wol_name);
+                }
+                if dry_run {
+                    return Ok(json!({
+                        "ok": true,
+                        "dry_run": true,
+                        "would_suspend": true,
+                        "target": target,
+                        "broker": broker_display,
+                        "wol_target": matched_wol_target,
+                    }));
                 }
                 let r = self
                     .ctx
                     .call_target(target, "ops.suspend", json!({}), 3000)
                     .or_else(|_| self.ctx.call_target(target, "ops.sleep", json!({}), 3000))?;
-                Ok(json!({ "ok": true, "target": target, "result": r }))
+                Ok(json!({
+                    "ok": true,
+                    "target": target,
+                    "wol_target": matched_wol_target,
+                    "result": r,
+                }))
             }
             "power_orchestrator.configure" => {
                 let mut st = self.state.lock();
@@ -645,5 +709,128 @@ mod tests {
             .unwrap();
         assert_eq!(ok["ok"], json!(true));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    fn make_tailscale_mac_peer(online: bool) -> hrpc_proto::PeerInfo {
+        hrpc_proto::PeerInfo {
+            name: "Example Mac mini".into(),
+            address: "127.0.0.1".into(),
+            os: "macos".into(),
+            online,
+            source: "tailscale".into(),
+            aliases: vec![
+                "mac-mini-m4".into(),
+                "example-mac-mini.example.ts.net".into(),
+                "example-mac-mini".into(),
+            ],
+            node_id: Some("hrpc_test_mac_node".into()),
+            port: 1,
+            rtt_ms: online.then_some(33),
+            capabilities: Vec::new(),
+            modules: Vec::new(),
+            update: None,
+            last_seen_epoch_s: None,
+            dns_name: Some("example-mac-mini.example.ts.net".into()),
+            serve_routes: std::collections::BTreeMap::new(),
+            tags: Vec::new(),
+            hub_priority: None,
+        }
+    }
+
+    #[test]
+    fn sleep_node_resolves_tailscale_name_via_peer_aliases_and_supports_dry_run() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let orch = make_orch(
+            "TEST_DESKTOP",
+            json!({ "heavy_holder": null, "leases": [] }),
+            Some(vec!["TEST_DESKTOP", "mac-mini-m4", "player-2"]),
+            Arc::clone(&calls),
+        );
+        // Online peer uses loopback port 1 so compute.status fails fast without hitting the network.
+        orch.ctx.peers.write().push(make_tailscale_mac_peer(true));
+
+        for query in ["Example Mac mini", "example-mac-mini", "mac-mini-m4"] {
+            let res = orch
+                .handle_rpc(
+                    "power_orchestrator.sleep_node",
+                    json!({ "target": query, "dry_run": true }),
+                )
+                .expect("expected sleep_node dry_run to pass WoL interlock");
+            assert_eq!(res["ok"], json!(true));
+            assert_eq!(res["dry_run"], json!(true));
+            assert_eq!(res["would_suspend"], json!(true));
+            assert_eq!(res["wol_target"], json!("mac-mini-m4"));
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        }
+
+        let err = orch
+            .handle_rpc(
+                "power_orchestrator.sleep_node",
+                json!({ "target": "unregistered-laptop", "dry_run": true }),
+            )
+            .unwrap_err();
+        assert!(err.contains("not registered in wake_broker"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn ensure_awake_resolves_offline_tailscale_name_to_wake_broker_alias() {
+        let woke_names = Arc::new(Mutex::new(Vec::<String>::new()));
+        let woke_names_cb = Arc::clone(&woke_names);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mgr = Arc::new(ModuleManager::new(SlotRole::Active));
+        mgr.register(
+            Arc::new(MockModule {
+                id: "wake_broker",
+                handler: Arc::new(move |m, p| match m {
+                    "wake_broker.status" => Ok(json!({
+                        "ok": true,
+                        "count": 3,
+                        "targets": [
+                            { "name": "TEST_DESKTOP" },
+                            { "name": "mac-mini-m4" },
+                            { "name": "player-2" }
+                        ]
+                    })),
+                    "wake_broker.wake" => {
+                        let name = p.get("name").and_then(|v| v.as_str()).unwrap().to_string();
+                        woke_names_cb.lock().push(name.clone());
+                        Ok(json!({ "ok": true, "target": name }))
+                    }
+                    _ => Err(format!("unexpected wake_broker rpc {m}")),
+                }),
+            }),
+            true,
+        );
+        let ctx = EcosystemContext {
+            node_id: "n_pc".into(),
+            hostname: "TEST_DESKTOP".into(),
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            modules: mgr,
+            peers: Arc::new(parking_lot::RwLock::new(vec![make_tailscale_mac_peer(false)])),
+            rt: rt.handle().clone(),
+            is_busy: Arc::new(|| false),
+            is_active: Arc::new(AtomicBool::new(true)),
+        };
+        let orch = Arc::new(PowerOrchestratorModule {
+            ctx,
+            path: None,
+            state: Mutex::new(PowerOrchState::default()),
+            running: AtomicBool::new(true),
+        });
+
+        let res = orch
+            .handle_rpc(
+                "power_orchestrator.ensure_awake",
+                json!({ "target": "Example Mac mini" }),
+            )
+            .unwrap();
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["status"], json!("waking"));
+        assert_eq!(res["target"], json!("mac-mini-m4"));
+        assert_eq!(woke_names.lock().as_slice(), &["mac-mini-m4".to_string()]);
     }
 }
