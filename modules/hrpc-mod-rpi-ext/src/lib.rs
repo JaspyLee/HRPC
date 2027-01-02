@@ -150,18 +150,196 @@ pub fn build_magic_packet(mac: [u8; 6]) -> [u8; 102] {
     pkt
 }
 
-fn send_wol_packet(mac_str: &str, broadcast: &str, port: u16) -> Result<String, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LanBindIface {
+    iface: String,
+    ip: String,
+    broadcast: Option<String>,
+}
+
+struct WolDispatchReport {
+    mac: String,
+    emit_interfaces: Vec<String>,
+    packets_sent: usize,
+    bursts: usize,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_excluded_wol_iface(iface: &str) -> bool {
+    let lower = iface.to_ascii_lowercase();
+    lower == "lo"
+        || lower.starts_with("tailscale")
+        || lower.starts_with("wg")
+        || lower.starts_with("tun")
+        || lower.starts_with("tap")
+        || lower.starts_with("docker")
+        || lower.starts_with("podman")
+        || lower.starts_with("virbr")
+        || lower.starts_with("veth")
+        || lower.starts_with("cni")
+        || lower.starts_with("flannel")
+        || lower.starts_with("br-")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_lan_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    if ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+    {
+        return false;
+    }
+    let octets = ip.octets();
+    // Exclude Tailscale CGNAT 100.64.0.0/10.
+    !(octets[0] == 100 && (octets[1] & 0xC0) == 64)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_ip_v4_lan_bind_addrs(stdout: &str) -> Vec<LanBindIface> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for line in stdout.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 4 {
+            continue;
+        }
+        let raw_iface = tokens[1].split('@').next().unwrap_or(tokens[1]);
+        if raw_iface.is_empty() || is_excluded_wol_iface(raw_iface) {
+            continue;
+        }
+        let Some(inet_pos) = tokens.iter().position(|&t| t == "inet") else {
+            continue;
+        };
+        let Some(cidr) = tokens.get(inet_pos + 1) else {
+            continue;
+        };
+        let ip_str = cidr.split('/').next().unwrap_or(cidr);
+        let Ok(ip) = ip_str.parse::<std::net::Ipv4Addr>() else {
+            continue;
+        };
+        if !is_lan_ipv4(ip) {
+            continue;
+        }
+        let broadcast = tokens
+            .iter()
+            .position(|&t| t == "brd")
+            .and_then(|pos| tokens.get(pos + 1))
+            .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok())
+            .map(|b| b.to_string());
+        let key = (raw_iface.to_string(), ip.to_string());
+        if seen.insert(key) {
+            out.push(LanBindIface {
+                iface: raw_iface.to_string(),
+                ip: ip.to_string(),
+                broadcast,
+            });
+        }
+    }
+    out
+}
+
+fn discover_lan_ipv4_ifaces() -> Vec<LanBindIface> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = Command::new("ip")
+            .args(["-4", "-o", "addr", "show", "up", "scope", "global"])
+            .output()
+            && out.status.success()
+        {
+            return parse_ip_v4_lan_bind_addrs(&String::from_utf8_lossy(&out.stdout));
+        }
+        Vec::new()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
+fn send_wol_packet(mac_str: &str, broadcast: &str, port: u16) -> Result<WolDispatchReport, String> {
     let mac = parse_mac(mac_str)?;
     let pkt = build_magic_packet(mac);
-    let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("UDP bind failed: {e}"))?;
-    sock.set_broadcast(true)
-        .map_err(|e| format!("SO_BROADCAST failed: {e}"))?;
-    let dest = format!("{broadcast}:{port}");
-    for _ in 0..3 {
-        sock.send_to(&pkt, &dest)
-            .map_err(|e| format!("send WoL packet to {dest} failed: {e}"))?;
+    let discovered = discover_lan_ipv4_ifaces();
+    let bind_entries = if discovered.is_empty() {
+        vec![LanBindIface {
+            iface: "default".into(),
+            ip: "0.0.0.0".into(),
+            broadcast: None,
+        }]
+    } else {
+        discovered
+    };
+
+    const BURSTS: usize = 3;
+    let mut emit_interfaces = Vec::new();
+    let mut packets_sent = 0usize;
+    let mut last_err: Option<String> = None;
+
+    for entry in &bind_entries {
+        let bind_addr = format!("{}:0", entry.ip);
+        let sock = match UdpSocket::bind(&bind_addr) {
+            Ok(s) => s,
+            Err(e) => {
+                last_err = Some(format!("UDP bind {bind_addr} failed: {e}"));
+                continue;
+            }
+        };
+        if let Err(e) = sock.set_broadcast(true) {
+            last_err = Some(format!("SO_BROADCAST on {bind_addr} failed: {e}"));
+            continue;
+        }
+
+        let mut dests = vec![format!("{broadcast}:{port}")];
+        if let Some(ref brd) = entry.broadcast
+            && brd != broadcast
+        {
+            let d = format!("{brd}:{port}");
+            if !dests.contains(&d) {
+                dests.push(d);
+            }
+        }
+        if entry.ip != "0.0.0.0" && broadcast != "255.255.255.255" {
+            let limited = format!("255.255.255.255:{port}");
+            if !dests.contains(&limited) {
+                dests.push(limited);
+            }
+        }
+
+        let mut iface_sent = 0usize;
+        for burst in 0..BURSTS {
+            for dest in &dests {
+                match sock.send_to(&pkt, dest) {
+                    Ok(_) => {
+                        packets_sent += 1;
+                        iface_sent += 1;
+                    }
+                    Err(e) => {
+                        last_err = Some(format!("send WoL packet from {bind_addr} to {dest} failed: {e}"));
+                    }
+                }
+            }
+            if burst + 1 < BURSTS {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+        if iface_sent > 0 {
+            emit_interfaces.push(format!("{} ({})", entry.ip, entry.iface));
+        }
     }
-    Ok(format_mac(&mac))
+
+    if packets_sent == 0 {
+        return Err(last_err
+            .unwrap_or_else(|| format!("send WoL packet to {broadcast}:{port} failed")));
+    }
+
+    Ok(WolDispatchReport {
+        mac: format_mac(&mac),
+        emit_interfaces,
+        packets_sent,
+        bursts: BURSTS,
+    })
 }
 
 fn read_arp_table() -> Vec<Value> {
@@ -343,14 +521,16 @@ impl HrpcModule for WakeBrokerModule {
                     } else {
                         return Err("provide 'name' or 'mac'".into());
                     };
-                let sent_mac = send_wol_packet(&mac, &broadcast, port)?;
+                let report = send_wol_packet(&mac, &broadcast, port)?;
                 Ok(json!({
                     "ok": true,
                     "target": label,
-                    "mac": sent_mac,
+                    "mac": report.mac,
                     "broadcast": broadcast,
                     "port": port,
-                    "bursts": 3,
+                    "bursts": report.bursts,
+                    "emit_interfaces": report.emit_interfaces,
+                    "packets_sent": report.packets_sent,
                 }))
             }
             "scan_arp" => {
@@ -1328,6 +1508,35 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("hrpc_rpi_ext_test_{}_{}", std::process::id(), name))
+    }
+
+    #[test]
+    fn parses_multi_homed_lan_ifaces_and_filters_vpn_virtual() {
+        let sample = "\
+1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever
+2: eth0    inet 192.168.0.121/24 brd 192.168.0.255 scope global dynamic noprefixroute eth0\\       valid_lft 86000sec preferred_lft 86000sec
+3: wlan0    inet 192.168.0.118/24 brd 192.168.0.255 scope global dynamic noprefixroute wlan0\\       valid_lft 86000sec preferred_lft 86000sec
+4: tailscale0    inet 100.113.20.102/32 scope global tailscale0\\       valid_lft forever preferred_lft forever
+5: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\\       valid_lft forever preferred_lft forever
+6: veth1234@if2    inet 172.18.0.2/16 scope global veth1234\\       valid_lft forever preferred_lft forever
+7: eth1    inet 169.254.1.2/16 scope link eth1\\       valid_lft forever preferred_lft forever
+";
+        let ifaces = parse_ip_v4_lan_bind_addrs(sample);
+        assert_eq!(
+            ifaces,
+            vec![
+                LanBindIface {
+                    iface: "eth0".into(),
+                    ip: "192.168.0.121".into(),
+                    broadcast: Some("192.168.0.255".into()),
+                },
+                LanBindIface {
+                    iface: "wlan0".into(),
+                    ip: "192.168.0.118".into(),
+                    broadcast: Some("192.168.0.255".into()),
+                },
+            ]
+        );
     }
 
     #[test]
