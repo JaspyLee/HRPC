@@ -1921,10 +1921,15 @@ pub fn register_platform_modules(
                             }
                         })
                         .map_err(|e| format!("spawn suspend thread: {e}"))?;
+                    let method = if hrpc_hal::is_windows_modern_standby() {
+                        "win32_modern_standby_monitor_off"
+                    } else {
+                        "win32_set_suspend_state"
+                    };
                     Ok(json!({
                         "ok": true,
                         "suspending": true,
-                        "method": "win32_set_suspend_state",
+                        "method": method,
                     }))
                 }
                 _ => Err(format!("unknown method '{method}'")),

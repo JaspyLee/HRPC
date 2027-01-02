@@ -1485,12 +1485,79 @@ pub fn detect_fullscreen_game() -> Option<&'static str> {
     }
 }
 
+/// Returns true when running on a Windows Modern Standby (S0ix / AoAc) system without S3.
+pub fn is_windows_modern_standby() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
+        let mut caps = SYSTEM_POWER_CAPABILITIES::default();
+        if unsafe { GetPwrCapabilities(&mut caps) } {
+            return caps.AoAc && !caps.SystemS3;
+        }
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 /// Requests OS sleep/suspend while preserving wake events (e.g., Wake-on-LAN).
 pub fn trigger_system_suspend() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        use windows::Win32::System::Power::SetSuspendState;
-        // bhibernate=false (sleep), bforce=false, bwakeupeventsdisabled=false (keep WoL armed).
+        use windows::Win32::System::Power::{
+            SetSuspendState, SetThreadExecutionState, ES_CONTINUOUS,
+        };
+        if is_windows_modern_standby() {
+            // Clear execution-state assertions and power off the display to enter S0 Modern
+            // Standby instead of SetSuspendState(false) which falls back to S4 Hibernate on AoAc.
+            unsafe {
+                let _ = SetThreadExecutionState(ES_CONTINUOUS);
+            }
+            const HWND_BROADCAST: isize = 0xFFFF;
+            const WM_SYSCOMMAND: u32 = 0x0112;
+            const SC_MONITORPOWER: usize = 0xF170;
+            const SMTO_ABORTIFHUNG: u32 = 0x0002;
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn SendMessageTimeoutW(
+                    hwnd: isize,
+                    msg: u32,
+                    wparam: usize,
+                    lparam: isize,
+                    fu_flags: u32,
+                    u_timeout: u32,
+                    lpdw_result: *mut usize,
+                ) -> isize;
+                fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+            }
+            let mut result = 0usize;
+            let sent = unsafe {
+                SendMessageTimeoutW(
+                    HWND_BROADCAST,
+                    WM_SYSCOMMAND,
+                    SC_MONITORPOWER,
+                    2,
+                    SMTO_ABORTIFHUNG,
+                    1500,
+                    &mut result,
+                )
+            };
+            if sent != 0 {
+                return Ok(());
+            }
+            let posted = unsafe { PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2) };
+            if posted != 0 {
+                return Ok(());
+            }
+            return Err(format!(
+                "Modern Standby monitor-off failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+
+        // Traditional S3 systems: bhibernate=false (sleep), bforce=false, bwakeupeventsdisabled=false.
         let ok = unsafe { SetSuspendState(false, false, false) };
         if ok {
             Ok(())
@@ -1700,5 +1767,10 @@ My External Drive                    976556032 632000000 344000000    65%    /Vo
     fn is_pid_alive_detects_current_process_and_rejects_zero() {
         assert!(!is_pid_alive(0));
         assert!(is_pid_alive(std::process::id()));
+    }
+
+    #[test]
+    fn modern_standby_probe_runs_cleanly() {
+        let _ = is_windows_modern_standby();
     }
 }
