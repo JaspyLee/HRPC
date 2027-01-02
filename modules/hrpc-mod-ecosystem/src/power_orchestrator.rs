@@ -308,6 +308,21 @@ impl PowerOrchestratorModule {
     }
 }
 
+fn is_peer_tcp_reachable(peer: &hrpc_proto::PeerInfo, timeout: std::time::Duration) -> bool {
+    let port = if peer.port == 0 { 7472 } else { peer.port };
+    if let Ok(ip) = peer.address.parse::<std::net::IpAddr>() {
+        let addr = std::net::SocketAddr::new(ip, port);
+        return std::net::TcpStream::connect_timeout(&addr, timeout).is_ok();
+    }
+    use std::net::ToSocketAddrs;
+    let Ok(addrs) = (peer.address.as_str(), port).to_socket_addrs() else {
+        return false;
+    };
+    addrs
+        .into_iter()
+        .any(|addr| std::net::TcpStream::connect_timeout(&addr, timeout).is_ok())
+}
+
 impl HrpcModule for PowerOrchestratorModule {
     fn descriptor(&self) -> ModuleDescriptor {
         basic_descriptor(
@@ -345,12 +360,15 @@ impl HrpcModule for PowerOrchestratorModule {
             "power_orchestrator.ensure_awake" => {
                 let target = params.get("target").and_then(|v| v.as_str()).map(str::trim);
                 let cap = params.get("capability").and_then(|v| v.as_str()).map(str::trim);
+                let probe_timeout = std::time::Duration::from_millis(600);
 
                 if let Some(c) = cap {
                     if self.ctx.local_has_module(c) {
                         return Ok(json!({ "ok": true, "status": "already_online", "node": self.ctx.hostname, "capability": c }));
                     }
-                    if let Some(p) = self.ctx.find_peer_with_module(c) {
+                    if let Some(p) = self.ctx.find_peer_with_module(c)
+                        && is_peer_tcp_reachable(&p, probe_timeout)
+                    {
                         return Ok(json!({ "ok": true, "status": "already_online", "node": p.name, "capability": c }));
                     }
                 }
@@ -360,6 +378,7 @@ impl HrpcModule for PowerOrchestratorModule {
                     }
                     if let Some(p) = self.ctx.resolve_peer(t)
                         && p.online
+                        && is_peer_tcp_reachable(&p, probe_timeout)
                     {
                         return Ok(json!({ "ok": true, "status": "already_online", "node": p.name }));
                     }
@@ -832,5 +851,89 @@ mod tests {
         assert_eq!(res["status"], json!("waking"));
         assert_eq!(res["target"], json!("mac-mini-m4"));
         assert_eq!(woke_names.lock().as_slice(), &["mac-mini-m4".to_string()]);
+    }
+
+    fn make_wake_test_orch(peer: hrpc_proto::PeerInfo) -> (Arc<PowerOrchestratorModule>, Arc<Mutex<Vec<String>>>) {
+        let woke_names = Arc::new(Mutex::new(Vec::<String>::new()));
+        let woke_names_cb = Arc::clone(&woke_names);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mgr = Arc::new(ModuleManager::new(SlotRole::Active));
+        mgr.register(
+            Arc::new(MockModule {
+                id: "wake_broker",
+                handler: Arc::new(move |m, p| match m {
+                    "wake_broker.status" => Ok(json!({
+                        "ok": true,
+                        "count": 3,
+                        "targets": [
+                            { "name": "TEST_DESKTOP" },
+                            { "name": "mac-mini-m4" },
+                            { "name": "player-2" }
+                        ]
+                    })),
+                    "wake_broker.wake" => {
+                        let name = p.get("name").and_then(|v| v.as_str()).unwrap().to_string();
+                        woke_names_cb.lock().push(name.clone());
+                        Ok(json!({ "ok": true, "target": name }))
+                    }
+                    _ => Err(format!("unexpected wake_broker rpc {m}")),
+                }),
+            }),
+            true,
+        );
+        let ctx = EcosystemContext {
+            node_id: "n_pc".into(),
+            hostname: "TEST_DESKTOP".into(),
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            modules: mgr,
+            peers: Arc::new(parking_lot::RwLock::new(vec![peer])),
+            rt: rt.handle().clone(),
+            is_busy: Arc::new(|| false),
+            is_active: Arc::new(AtomicBool::new(true)),
+        };
+        let orch = Arc::new(PowerOrchestratorModule {
+            ctx,
+            path: None,
+            state: Mutex::new(PowerOrchState::default()),
+            running: AtomicBool::new(true),
+        });
+        (orch, woke_names)
+    }
+
+    #[test]
+    fn ensure_awake_wakes_stale_online_peer_when_tcp_unreachable() {
+        let (orch, woke_names) = make_wake_test_orch(make_tailscale_mac_peer(true));
+        let res = orch
+            .handle_rpc(
+                "power_orchestrator.ensure_awake",
+                json!({ "target": "Example Mac mini" }),
+            )
+            .unwrap();
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["status"], json!("waking"));
+        assert_eq!(res["target"], json!("mac-mini-m4"));
+        assert_eq!(woke_names.lock().as_slice(), &["mac-mini-m4".to_string()]);
+    }
+
+    #[test]
+    fn ensure_awake_returns_already_online_when_peer_tcp_reachable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut peer = make_tailscale_mac_peer(true);
+        peer.port = port;
+        let (orch, woke_names) = make_wake_test_orch(peer);
+        let res = orch
+            .handle_rpc(
+                "power_orchestrator.ensure_awake",
+                json!({ "target": "Example Mac mini" }),
+            )
+            .unwrap();
+        drop(listener);
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["status"], json!("already_online"));
+        assert!(woke_names.lock().is_empty());
     }
 }
