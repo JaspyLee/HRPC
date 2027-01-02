@@ -398,6 +398,7 @@ pub fn register_macos_modules(
                 "launchd".into(),
                 "keep_awake".into(),
                 "audio_devices".into(),
+                "power_suspend".into(),
                 "logs".into(),
             ]
         }
@@ -475,6 +476,26 @@ pub fn register_macos_modules(
                 "ops.logs" => Ok(json!({
                     "lines": self.hub.logs.lock().iter().cloned().collect::<Vec<_>>(),
                 })),
+                "ops.suspend" => {
+                    let _ = self.hub.keep_awake.lock().take();
+                    self.hub
+                        .log("System suspend requested via HRPC (pmset sleepnow)");
+                    let hub = Arc::clone(&self.hub);
+                    std::thread::Builder::new()
+                        .name("hrpc-suspend".into())
+                        .spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(350));
+                            if let Err(e) = hrpc_hal::trigger_system_suspend() {
+                                hub.log(format!("System suspend failed: {e}"));
+                            }
+                        })
+                        .map_err(|e| format!("spawn suspend thread: {e}"))?;
+                    Ok(json!({
+                        "ok": true,
+                        "suspending": true,
+                        "method": "macos_pmset_sleepnow",
+                    }))
+                }
                 _ => Err(format!("unknown method '{method}'")),
             }
         }

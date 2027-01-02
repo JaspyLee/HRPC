@@ -51,6 +51,33 @@ pub struct PowerOrchestratorModule {
     running: AtomicBool,
 }
 
+fn has_active_heavy_workload(compute_status: &Value) -> bool {
+    if compute_status
+        .get("heavy_holder")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    compute_status
+        .get("leases")
+        .and_then(|v| v.as_array())
+        .is_some_and(|leases| {
+            leases.iter().any(|l| {
+                l.get("tier")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|t| t.eq_ignore_ascii_case("exclusive_heavy"))
+            })
+        })
+}
+
+fn is_wol_registered(target: &str, aliases: &[String], wol_targets: &[String]) -> bool {
+    wol_targets.iter().any(|entry| {
+        entry.eq_ignore_ascii_case(target)
+            || aliases.iter().any(|alias| entry.eq_ignore_ascii_case(alias))
+    })
+}
+
 impl PowerOrchestratorModule {
     pub fn new(ctx: EcosystemContext) -> Arc<Self> {
         let p = state_dir().join("power_orchestrator.json");
@@ -307,14 +334,65 @@ impl HrpcModule for PowerOrchestratorModule {
                     .ok_or("missing 'target'")?;
                 let force = params.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
                 if !force {
-                    let quiet = self
+                    let heavy_busy = self
                         .ctx
-                        .call_target(target, "compute.quiesce_status", json!({}), 2000)
+                        .call_target(target, "compute.status", json!({}), 2000)
                         .ok()
-                        .and_then(|v| v.get("quiesced").and_then(|b| b.as_bool()))
-                        .unwrap_or(false);
-                    if quiet {
-                        return Err(format!("refusing to sleep '{target}': active workload detected (pass force=true to override)"));
+                        .is_some_and(|v| has_active_heavy_workload(&v));
+                    if heavy_busy {
+                        return Err(format!(
+                            "refusing to sleep '{target}': active heavy compute workload detected (pass force=true to override)"
+                        ));
+                    }
+
+                    let broker_target = if self.ctx.local_has_module("wake_broker") {
+                        Some("local".to_string())
+                    } else {
+                        self.ctx.find_peer_with_module("wake_broker").map(|p| p.name)
+                    };
+                    let Some(broker) = broker_target else {
+                        return Err(format!(
+                            "refusing to sleep '{target}': no online wake_broker to wake it later (pass force=true to override)"
+                        ));
+                    };
+                    let broker_display = if broker == "local" {
+                        self.ctx.hostname.clone()
+                    } else {
+                        broker.clone()
+                    };
+                    let wol_targets: Vec<String> = self
+                        .ctx
+                        .call_target(&broker, "wake_broker.status", json!({}), 2500)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("targets")
+                                .and_then(|t| t.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|item| {
+                                            item.get("name")
+                                                .and_then(|n| n.as_str())
+                                                .map(str::to_string)
+                                        })
+                                        .collect()
+                                })
+                        })
+                        .unwrap_or_default();
+
+                    let mut aliases = Vec::new();
+                    if target.eq_ignore_ascii_case("local") {
+                        aliases.push(self.ctx.hostname.clone());
+                    }
+                    if let Some(p) = self.ctx.resolve_peer(target) {
+                        aliases.push(p.name);
+                        if let Some(d) = p.dns_name {
+                            aliases.push(d);
+                        }
+                    }
+                    if !is_wol_registered(target, &aliases, &wol_targets) {
+                        return Err(format!(
+                            "refusing to sleep '{target}': not registered in wake_broker '{broker_display}' (cannot be woken via WoL; pass force=true to override)"
+                        ));
                     }
                 }
                 let r = self
@@ -351,5 +429,221 @@ impl HrpcModule for PowerOrchestratorModule {
             }
             _ => Err(format!("unknown power_orchestrator method: {method}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hrpc_core::ModuleManager;
+    use std::sync::atomic::AtomicUsize;
+
+    struct MockModule {
+        id: &'static str,
+        handler: Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>,
+    }
+
+    impl HrpcModule for MockModule {
+        fn descriptor(&self) -> ModuleDescriptor {
+            basic_descriptor(self.id, self.id, "mock")
+        }
+        fn capabilities(&self) -> Vec<String> {
+            vec![self.id.into()]
+        }
+        fn state(&self) -> ModuleState {
+            ModuleState::Active
+        }
+        fn start(&self, _role: SlotRole) -> Result<(), String> {
+            Ok(())
+        }
+        fn stop(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+            (self.handler)(method, params)
+        }
+    }
+
+    fn make_orch(
+        hostname: &str,
+        compute_status: Value,
+        wol_targets: Option<Vec<&'static str>>,
+        suspend_calls: Arc<AtomicUsize>,
+    ) -> Arc<PowerOrchestratorModule> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mgr = Arc::new(ModuleManager::new(SlotRole::Active));
+        mgr.register(
+            Arc::new(MockModule {
+                id: "compute",
+                handler: Arc::new(move |m, _| {
+                    if m == "compute.status" {
+                        Ok(compute_status.clone())
+                    } else {
+                        Err(format!("unexpected compute rpc {m}"))
+                    }
+                }),
+            }),
+            true,
+        );
+        if let Some(targets) = wol_targets {
+            mgr.register(
+                Arc::new(MockModule {
+                    id: "wake_broker",
+                    handler: Arc::new(move |m, _| {
+                        if m == "wake_broker.status" {
+                            let arr: Vec<Value> =
+                                targets.iter().map(|n| json!({ "name": n })).collect();
+                            Ok(json!({ "ok": true, "count": arr.len(), "targets": arr }))
+                        } else {
+                            Err(format!("unexpected wake_broker rpc {m}"))
+                        }
+                    }),
+                }),
+                true,
+            );
+        }
+        mgr.register(
+            Arc::new(MockModule {
+                id: "ops",
+                handler: Arc::new(move |m, _| {
+                    if m == "ops.suspend" {
+                        suspend_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(json!({ "ok": true, "suspending": true }))
+                    } else {
+                        Err(format!("unexpected ops rpc {m}"))
+                    }
+                }),
+            }),
+            true,
+        );
+
+        let ctx = EcosystemContext {
+            node_id: "n1".into(),
+            hostname: hostname.into(),
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            modules: mgr,
+            peers: Arc::new(parking_lot::RwLock::new(Vec::new())),
+            rt: rt.handle().clone(),
+            is_busy: Arc::new(|| false),
+            is_active: Arc::new(AtomicBool::new(true)),
+        };
+        Arc::new(PowerOrchestratorModule {
+            ctx,
+            path: None,
+            state: Mutex::new(PowerOrchState::default()),
+            running: AtomicBool::new(true),
+        })
+    }
+
+    #[test]
+    fn heavy_workload_helper_checks_exclusive_heavy_only() {
+        assert!(!has_active_heavy_workload(&json!({
+            "heavy_holder": null,
+            "leases": []
+        })));
+        assert!(!has_active_heavy_workload(&json!({
+            "heavy_holder": null,
+            "leases": [{ "id": "tiny-1", "tier": "always_on_tiny" }]
+        })));
+        assert!(has_active_heavy_workload(&json!({
+            "heavy_holder": "comfyui-render",
+            "leases": []
+        })));
+        assert!(has_active_heavy_workload(&json!({
+            "heavy_holder": null,
+            "leases": [{ "id": "llm", "tier": "exclusive_heavy" }]
+        })));
+    }
+
+    #[test]
+    fn wol_registered_matches_case_insensitively_with_aliases() {
+        let roster = vec!["JASPERS_PC".into(), "mac-mini-m4".into(), "player-2".into()];
+        assert!(is_wol_registered("jaspers_pc", &[], &roster));
+        assert!(is_wol_registered("local", &["PLAYER-2".into()], &roster));
+        assert!(!is_wol_registered("rog-flow-z13", &[], &roster));
+        assert!(!is_wol_registered("bazzite", &["rog-ally-x".into()], &roster));
+    }
+
+    #[test]
+    fn sleep_node_blocks_heavy_workload_and_allows_force() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let orch = make_orch(
+            "player-2",
+            json!({
+                "heavy_holder": "comfy-job",
+                "leases": [{ "id": "comfy-job", "tier": "exclusive_heavy" }]
+            }),
+            Some(vec!["player-2"]),
+            Arc::clone(&calls),
+        );
+        let err = orch
+            .handle_rpc("power_orchestrator.sleep_node", json!({ "target": "local" }))
+            .unwrap_err();
+        assert!(err.contains("active heavy compute workload"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let ok = orch
+            .handle_rpc(
+                "power_orchestrator.sleep_node",
+                json!({ "target": "local", "force": true }),
+            )
+            .unwrap();
+        assert_eq!(ok["ok"], json!(true));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sleep_node_blocks_unregistered_wol_and_allows_registered() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let unreg = make_orch(
+            "rog-flow-z13",
+            json!({ "heavy_holder": null, "leases": [] }),
+            Some(vec!["JASPERS_PC", "player-2"]),
+            Arc::clone(&calls),
+        );
+        let err = unreg
+            .handle_rpc("power_orchestrator.sleep_node", json!({ "target": "local" }))
+            .unwrap_err();
+        assert!(err.contains("not registered in wake_broker"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let no_broker = make_orch(
+            "player-2",
+            json!({ "heavy_holder": null, "leases": [] }),
+            None,
+            Arc::clone(&calls),
+        );
+        let err2 = no_broker
+            .handle_rpc("power_orchestrator.sleep_node", json!({ "target": "local" }))
+            .unwrap_err();
+        assert!(err2.contains("no online wake_broker"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let forced = unreg
+            .handle_rpc(
+                "power_orchestrator.sleep_node",
+                json!({ "target": "local", "force": true }),
+            )
+            .unwrap();
+        assert_eq!(forced["ok"], json!(true));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let reg = make_orch(
+            "player-2",
+            json!({
+                "heavy_holder": null,
+                "leases": [{ "id": "tiny", "tier": "always_on_tiny" }]
+            }),
+            Some(vec!["JASPERS_PC", "mac-mini-m4", "PLAYER-2"]),
+            Arc::clone(&calls),
+        );
+        let ok = reg
+            .handle_rpc("power_orchestrator.sleep_node", json!({ "target": "local" }))
+            .unwrap();
+        assert_eq!(ok["ok"], json!(true));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

@@ -1821,7 +1821,12 @@ pub fn register_platform_modules(
             }
         }
         fn capabilities(&self) -> Vec<String> {
-            vec!["os_services".into(), "driver_updates".into(), "logs".into()]
+            vec![
+                "os_services".into(),
+                "driver_updates".into(),
+                "power_suspend".into(),
+                "logs".into(),
+            ]
         }
         fn state(&self) -> ModuleState {
             if !self.running.load(Ordering::Relaxed) {
@@ -1905,6 +1910,23 @@ pub fn register_platform_modules(
                     Ok(json!({ "started": true }))
                 }
                 "ops.logs" => Ok(json!({ "lines": logger::recent_lines() })),
+                "ops.suspend" => {
+                    logger::log_line("System suspend requested via HRPC (WoL ready)");
+                    std::thread::Builder::new()
+                        .name("hrpc-suspend".into())
+                        .spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(350));
+                            if let Err(e) = hrpc_hal::trigger_system_suspend() {
+                                logger::log_line(format!("System suspend failed: {e}"));
+                            }
+                        })
+                        .map_err(|e| format!("spawn suspend thread: {e}"))?;
+                    Ok(json!({
+                        "ok": true,
+                        "suspending": true,
+                        "method": "win32_set_suspend_state",
+                    }))
+                }
                 _ => Err(format!("unknown method '{method}'")),
             }
         }

@@ -1669,6 +1669,7 @@ pub fn register_z13_modules(
                 "os_services".into(),
                 "driver_updates".into(),
                 "keep_awake".into(),
+                "power_suspend".into(),
             ]
         }
         fn state(&self) -> ModuleState {
@@ -1775,6 +1776,21 @@ pub fn register_z13_modules(
                             .ok();
                     }
                     Ok(json!({ "started": true }))
+                }
+                "ops.suspend" => {
+                    self.hub.apply_keep_awake(false);
+                    std::thread::Builder::new()
+                        .name("hrpc-suspend".into())
+                        .spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(350));
+                            let _ = hrpc_hal::trigger_system_suspend();
+                        })
+                        .map_err(|e| format!("spawn suspend thread: {e}"))?;
+                    Ok(json!({
+                        "ok": true,
+                        "suspending": true,
+                        "method": "win32_set_suspend_state",
+                    }))
                 }
                 _ => Err(format!("unknown method '{method}'")),
             }

@@ -1485,6 +1485,44 @@ pub fn detect_fullscreen_game() -> Option<&'static str> {
     }
 }
 
+/// Requests OS sleep/suspend while preserving wake events (e.g., Wake-on-LAN).
+pub fn trigger_system_suspend() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::Power::SetSuspendState;
+        // bhibernate=false (sleep), bforce=false, bwakeupeventsdisabled=false (keep WoL armed).
+        let ok = unsafe { SetSuspendState(false, false, false) };
+        if ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "SetSuspendState failed: {}",
+                std::io::Error::last_os_error()
+            ))
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = Command::new("pmset")
+            .arg("sleepnow")
+            .status()
+            .map_err(|e| format!("failed to run pmset sleepnow: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("pmset sleepnow exited with status {status}"))
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        bazzite::trigger_system_suspend()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        Err("system suspend not supported on this OS".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
