@@ -462,11 +462,21 @@ pub fn register_linux_handheld_modules(
         fn surfaces_status_json(&self) -> Value {
             let aura = self.ally_cfg.lock().aura.clone();
             let det = sysfs::has_joystick_rgb();
+            let is_sync = matches!(
+                aura.mode.trim().to_ascii_lowercase().as_str(),
+                "surfacesync" | "surface_sync" | "ryuosync" | "ryuo_sync" | "sync"
+            );
             json!({
                 "matrix_detected": false,
                 "aura_detected": det,
                 "available_matrix_modes": [],
-                "available_aura_modes": ["Static", "Breathe", "ColorCycle", "Rainbow", "Strobe", "Off"],
+                "available_aura_modes": ["Static", "Breathe", "ColorCycle", "Rainbow", "Strobe", "SurfaceSync", "Off"],
+                "surface_sync": {
+                    "role": "subscriber",
+                    "active": is_sync,
+                    "port": hrpc_proto::SURFACE_SYNC_PORT,
+                    "multicast": format!("239.255.74.72:{}", hrpc_proto::SURFACE_SYNC_PORT),
+                },
                 "aura": {
                     "mode": aura.mode,
                     "speed": aura.speed,
@@ -1096,6 +1106,66 @@ pub fn register_linux_handheld_modules(
             let worker = std::thread::Builder::new()
                 .name("hrpc-ally-rgb".into())
                 .spawn(move || {
+                    if matches!(
+                        mode_l.as_str(),
+                        "surfacesync" | "surface_sync" | "ryuosync" | "ryuo_sync" | "sync"
+                    ) {
+                        let rx = match hrpc_core::surface_sync::SurfaceSyncReceiver::bind(
+                            hrpc_proto::SURFACE_SYNC_PORT,
+                        ) {
+                            Ok(r) => r,
+                            Err(_) => return,
+                        };
+                        let mut last_zones: Option<[[u8; 3]; 4]> = None;
+                        let mut last_rx = Instant::now();
+                        let mut fell_back = false;
+                        while !stop_bg.load(Ordering::Relaxed) {
+                            let a = hub.ally_cfg.lock().aura.clone();
+                            if let Some(frame) = rx.recv_latest() {
+                                last_rx = Instant::now();
+                                fell_back = false;
+                                if !frame.is_active() {
+                                    let blk = [[0u8; 3]; 4];
+                                    if last_zones != Some(blk) {
+                                        let _ = sysfs::write_joystick_rgb(
+                                            0,
+                                            blk,
+                                            Some(a.sleep_animation),
+                                        );
+                                        last_zones = Some(blk);
+                                    }
+                                } else {
+                                    let zones = frame.sample_quad_zones();
+                                    let changed = last_zones.is_none_or(|prev| {
+                                        prev.iter().zip(zones.iter()).any(|(p, n)| {
+                                            p[0].abs_diff(n[0]) >= 3
+                                                || p[1].abs_diff(n[1]) >= 3
+                                                || p[2].abs_diff(n[2]) >= 3
+                                        })
+                                    });
+                                    if changed {
+                                        let _ = sysfs::write_joystick_rgb(
+                                            a.brightness_pct,
+                                            zones,
+                                            Some(a.sleep_animation),
+                                        );
+                                        last_zones = Some(zones);
+                                    }
+                                }
+                            } else if !fell_back && last_rx.elapsed() > Duration::from_millis(3500) {
+                                let fallback = [a.color1; 4];
+                                let _ = sysfs::write_joystick_rgb(
+                                    a.brightness_pct,
+                                    fallback,
+                                    Some(a.sleep_animation),
+                                );
+                                last_zones = Some(fallback);
+                                fell_back = true;
+                            }
+                        }
+                        return;
+                    }
+
                     let t0 = Instant::now();
                     while !stop_bg.load(Ordering::Relaxed) {
                         let a = hub.ally_cfg.lock().aura.clone();
@@ -1161,7 +1231,7 @@ pub fn register_linux_handheld_modules(
         }
         fn capabilities(&self) -> Vec<String> {
             if sysfs::has_joystick_rgb() {
-                vec!["aura_rgb".into()]
+                vec!["aura_rgb".into(), "surface_sync_rx".into()]
             } else {
                 Vec::new()
             }
@@ -1206,7 +1276,12 @@ pub fn register_linux_handheld_modules(
                     {
                         let mut c = self.hub.ally_cfg.lock();
                         if let Some(m) = params.get("mode").and_then(|v| v.as_str()) {
-                            c.aura.mode = m.trim().to_string();
+                            let norm = m.trim().to_ascii_lowercase().replace(['_', '-', ' '], "");
+                            c.aura.mode = if matches!(norm.as_str(), "surfacesync" | "ryuosync" | "sync") {
+                                "SurfaceSync".to_string()
+                            } else {
+                                m.trim().to_string()
+                            };
                         }
                         if let Some(s) = params.get("speed").and_then(|v| v.as_str()) {
                             c.aura.speed = s.trim().to_string();

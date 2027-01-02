@@ -87,12 +87,13 @@ pub fn register_platform_modules(
     use surface_hooks::{
         decode_base64, HookBlend, SurfaceAnimationOverlay, SurfaceHookRegistry, SurfaceRasterFrame,
     };
+    use hrpc_core::surface_sync::SurfaceSyncBroadcaster;
     use hrpc_core::HrpcModule;
     use hrpc_mod_power::PowerModuleConfig;
-    use hrpc_proto::{ModuleDescriptor, ModuleState, SlotRole};
+    use hrpc_proto::{ModuleDescriptor, ModuleState, SlotRole, SURFACE_SYNC_PORT};
     use parking_lot::Mutex;
     use serde_json::{json, Value};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -815,6 +816,7 @@ pub fn register_platform_modules(
         preview_grid: Arc<Mutex<[[[u8; 3]; MATRIX_COLS]; MATRIX_ROWS]>>,
         optics: Arc<Mutex<SurfaceOpticsProfile>>,
         hooks: Arc<SurfaceHookRegistry>,
+        sync_packets_sent: Arc<AtomicU64>,
     }
 
     impl SurfacesModule {
@@ -860,15 +862,30 @@ pub fn register_platform_modules(
                 .spawn({
                     let preview_grid = Arc::clone(&self.preview_grid);
                     let hooks = Arc::clone(&self.hooks);
+                    let sync_packets_sent = Arc::clone(&self.sync_packets_sent);
                     move || {
                     let mut renderer = MatrixRenderer::new();
                     let mut ryuo_sync = RyuoAuraSyncState::new();
+                    let mut broadcaster = SurfaceSyncBroadcaster::new(SURFACE_SYNC_PORT).ok();
+                    let mut sync_seq: u32 = 0;
+                    let mut last_sync_targets: Option<Vec<String>> = None;
                     let start = Instant::now();
                     let mut last_aura_sig: Option<(AuraMode, u8, u8, bool, [u8; 3])> = None;
                     let mut last_matrix_was_on = false;
 
                     while !stop_anim.load(Ordering::Relaxed) {
-                        let (m_cfg, a_mode, a_speed, a_color, a_bright, a_sat, a_hyper, a_style) = {
+                        let (
+                            m_cfg,
+                            a_mode,
+                            a_speed,
+                            a_color,
+                            a_bright,
+                            a_sat,
+                            a_hyper,
+                            a_style,
+                            sync_bcast,
+                            sync_targets,
+                        ) = {
                             let c = hub.cfg.lock();
                             (
                                 c.matrix.clone(),
@@ -879,6 +896,8 @@ pub fn register_platform_modules(
                                 c.aura_saturation_pct,
                                 c.aura_hyper_saturation,
                                 c.aura_ryuo_style,
+                                c.surface_sync_broadcast,
+                                c.surface_sync_targets.clone(),
                             )
                         };
                         let snap = hub.sensors.lock().clone();
@@ -886,7 +905,12 @@ pub fn register_platform_modules(
                         let matrix_active = m_cfg.enabled && m_cfg.mode != MatrixMode::Off;
                         let mut grid = [[[0u8; 3]; MATRIX_COLS]; MATRIX_ROWS];
 
-                        if matrix_active || a_mode == AuraMode::RyuoSync {
+                        let local_ryuo = aura_ctrl.is_connected() && a_mode == AuraMode::RyuoSync;
+                        let need_bcast = sync_bcast
+                            && (matrix_active
+                                || broadcaster.as_ref().is_some_and(|b| b.packets_sent() > 0));
+
+                        if matrix_active || local_ryuo || need_bcast {
                             grid = renderer.render_grid(&m_cfg, &snap);
                         }
                         let has_overlay = hooks.composite_into_grid(
@@ -910,37 +934,63 @@ pub fn register_platform_modules(
                             }
                         }
 
-                        if aura_ctrl.is_connected() {
-                            if a_mode == AuraMode::RyuoSync {
-                                let leds = ryuo_sync.render_frame(
-                                    &grid,
-                                    m_cfg.rotation_deg,
-                                    m_cfg.flip_h,
+                        let need_sync_analysis = local_ryuo
+                            || (sync_bcast
+                                && (effective_active
+                                    || broadcaster.as_ref().is_some_and(|b| b.packets_sent() > 0)));
+                        if need_sync_analysis {
+                            let led_count = if local_ryuo { AURA_DIRECT_LEDS_PER_CH } else { 0 };
+                            let leds = ryuo_sync.render_frame(
+                                &grid,
+                                m_cfg.rotation_deg,
+                                m_cfg.flip_h,
+                                effective_active,
+                                m_cfg.mode,
+                                a_style,
+                                a_speed,
+                                a_bright,
+                                a_sat,
+                                a_hyper,
+                                t_secs,
+                                led_count,
+                            );
+                            if local_ryuo {
+                                let _ = aura_ctrl.send_direct_frame(&leds);
+                                last_aura_sig = None;
+                            }
+                            if sync_bcast && let Some(ref mut b) = broadcaster {
+                                if last_sync_targets.as_ref() != Some(&sync_targets) {
+                                    b.set_extra_targets(&sync_targets, SURFACE_SYNC_PORT);
+                                    last_sync_targets = Some(sync_targets);
+                                }
+                                let frame = ryuo_sync.snapshot_sync_frame(
+                                    sync_seq,
                                     effective_active,
                                     m_cfg.mode,
                                     a_style,
+                                    a_bright.max(m_cfg.brightness_pct),
+                                    a_sat,
+                                    a_hyper,
+                                );
+                                if b.publish(frame) {
+                                    sync_seq = sync_seq.wrapping_add(1);
+                                    sync_packets_sent.store(b.packets_sent(), Ordering::Relaxed);
+                                }
+                            }
+                        }
+
+                        if aura_ctrl.is_connected() && a_mode != AuraMode::RyuoSync {
+                            let sig = (a_mode, a_bright, a_sat, a_hyper, a_color);
+                            if last_aura_sig != Some(sig) {
+                                let _ = aura_ctrl.apply(
+                                    a_mode,
                                     a_speed,
+                                    a_color,
                                     a_bright,
                                     a_sat,
                                     a_hyper,
-                                    t_secs,
-                                    AURA_DIRECT_LEDS_PER_CH,
                                 );
-                                let _ = aura_ctrl.send_direct_frame(&leds);
-                                last_aura_sig = None;
-                            } else {
-                                let sig = (a_mode, a_bright, a_sat, a_hyper, a_color);
-                                if last_aura_sig != Some(sig) {
-                                    let _ = aura_ctrl.apply(
-                                        a_mode,
-                                        a_speed,
-                                        a_color,
-                                        a_bright,
-                                        a_sat,
-                                        a_hyper,
-                                    );
-                                    last_aura_sig = Some(sig);
-                                }
+                                last_aura_sig = Some(sig);
                             }
                         }
 
@@ -983,6 +1033,7 @@ pub fn register_platform_modules(
                 "aura_rgb".into(),
                 "hud_udp".into(),
                 "surface_hooks".into(),
+                "surface_sync_tx".into(),
             ]
         }
         fn state(&self) -> ModuleState {
@@ -1068,6 +1119,14 @@ pub fn register_platform_modules(
                         },
                         "available_matrix_modes": MatrixMode::ALL.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>(),
                         "available_aura_modes": AuraMode::ALL.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>(),
+                        "surface_sync": {
+                            "role": "broadcaster",
+                            "broadcast_enabled": c.surface_sync_broadcast,
+                            "multicast": format!("239.255.74.72:{SURFACE_SYNC_PORT}"),
+                            "extra_targets": c.surface_sync_targets,
+                            "packets_sent": self.sync_packets_sent.load(Ordering::Relaxed),
+                            "active": c.matrix.enabled && c.matrix.mode != MatrixMode::Off,
+                        },
                     }))
                 }
                 "surfaces.preview" => {
@@ -1314,13 +1373,26 @@ pub fn register_platform_modules(
                 "surfaces.set_aura" => {
                     let mut c = self.hub.cfg.lock();
                     if let Some(ms) = params.get("mode").and_then(|x| x.as_str()) {
-                        if let Some(m) = AuraMode::ALL
+                        let norm = ms.trim().to_ascii_lowercase().replace(['_', '-', ' '], "");
+                        if matches!(norm.as_str(), "surfacesync" | "ryuosync" | "sync") {
+                            c.aura_mode = AuraMode::RyuoSync;
+                        } else if let Some(m) = AuraMode::ALL
                             .iter()
                             .copied()
                             .find(|m| format!("{m:?}").eq_ignore_ascii_case(ms))
                         {
                             c.aura_mode = m;
                         }
+                    }
+                    if let Some(b) = params.get("surface_sync_broadcast").and_then(|x| x.as_bool()) {
+                        c.surface_sync_broadcast = b;
+                    }
+                    if let Some(arr) = params.get("surface_sync_targets").and_then(|x| x.as_array()) {
+                        c.surface_sync_targets = arr
+                            .iter()
+                            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                            .filter(|s| !s.is_empty())
+                            .collect();
                     }
                     if let Some(ss) = params.get("ryuo_style").and_then(|x| x.as_str()) {
                         if let Some(s) = config::AuraRyuoStyle::ALL
@@ -1982,6 +2054,7 @@ pub fn register_platform_modules(
                 preview_grid: Arc::new(Mutex::new([[[0u8; 3]; MATRIX_COLS]; MATRIX_ROWS])),
                 optics: Arc::new(Mutex::new(SurfaceOpticsProfile::load())),
                 hooks: Arc::new(SurfaceHookRegistry::new()),
+                sync_packets_sent: Arc::new(AtomicU64::new(0)),
             }),
             hrpc_cfg.default_module_enabled("surfaces", is_x3d_like),
         );

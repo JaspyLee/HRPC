@@ -1,7 +1,12 @@
 //! Pure, zero-IO protocol types shared across `hrpc-edge`, `hrpcd`, `hrpc-tray`, `hrpcctl`, and peers.
 
+pub mod surface_sync;
 pub mod wire;
 
+pub use surface_sync::{
+    SurfaceSyncFrame, SURFACE_SYNC_FLAG_ACTIVE, SURFACE_SYNC_FLAG_FIRE, SURFACE_SYNC_FLAG_FLASH,
+    SURFACE_SYNC_FRAME_BYTES, SURFACE_SYNC_MAGIC, SURFACE_SYNC_MULTICAST_IPV4, SURFACE_SYNC_PORT,
+};
 pub use wire::{
     decode_wire_packet, encode_wire_packet, format_lora_emergency_text, truncate_utf8,
     WireChannel, WirePacket, WirePriority, MAX_LORA_TEXT_BYTES, MAX_WIRE_BODY_BYTES,

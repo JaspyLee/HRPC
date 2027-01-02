@@ -1,6 +1,7 @@
 //! Core HRPC runtime: `HrpcModule` trait, crash-isolated `ModuleManager`, `HrpcConfig`, and `NodeIdentity`.
 
 pub mod compute;
+pub mod surface_sync;
 
 pub use compute::{
     ComputeArbiter, ComputeConfig, ComputeLease, ComputeLeaseRequest, ComputeModule, ComputeTier,

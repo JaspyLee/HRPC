@@ -125,15 +125,17 @@ pub enum AuraMode {
     ColorCycle = 2,
     Rainbow = 3,
     Strobe = 10,
+    SurfaceSync = 250,
 }
 
 impl AuraMode {
-    pub const ALL: [AuraMode; 5] = [
+    pub const ALL: [AuraMode; 6] = [
         AuraMode::Static,
         AuraMode::Breathe,
         AuraMode::ColorCycle,
         AuraMode::Rainbow,
         AuraMode::Strobe,
+        AuraMode::SurfaceSync,
     ];
 
     pub fn key(self) -> &'static str {
@@ -143,6 +145,7 @@ impl AuraMode {
             AuraMode::ColorCycle => "ColorCycle",
             AuraMode::Rainbow => "Rainbow",
             AuraMode::Strobe => "Strobe",
+            AuraMode::SurfaceSync => "SurfaceSync",
         }
     }
 
@@ -153,6 +156,7 @@ impl AuraMode {
             AuraMode::ColorCycle => "Color Cycle",
             AuraMode::Rainbow => "Rainbow",
             AuraMode::Strobe => "Strobe",
+            AuraMode::SurfaceSync => "Surface Sync",
         }
     }
 
@@ -163,6 +167,7 @@ impl AuraMode {
             "colorcycle" | "cycle" => Some(AuraMode::ColorCycle),
             "rainbow" => Some(AuraMode::Rainbow),
             "strobe" => Some(AuraMode::Strobe),
+            "surfacesync" | "ryuosync" | "sync" => Some(AuraMode::SurfaceSync),
             _ => None,
         }
     }

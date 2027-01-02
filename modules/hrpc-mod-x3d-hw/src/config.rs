@@ -756,6 +756,8 @@ pub struct AppConfig {
     pub aura_color: [u8; 3],
     pub aura_ryuo_style: AuraRyuoStyle,
     pub windows_dynamic_lighting: bool,
+    pub surface_sync_broadcast: bool,
+    pub surface_sync_targets: Vec<String>,
 
     // ROG RYUO III 22x16 Front-Panel Pixel Matrix (0B05:1A51)
     pub matrix: MatrixConfig,
@@ -809,6 +811,8 @@ impl Default for AppConfig {
             aura_color: [235, 38, 60], // ROG crimson
             aura_ryuo_style: AuraRyuoStyle::Harmony,
             windows_dynamic_lighting: false,
+            surface_sync_broadcast: true,
+            surface_sync_targets: Vec::new(),
             matrix: MatrixConfig::default(),
             disable_aspm: false,
             disable_standby_net: false,

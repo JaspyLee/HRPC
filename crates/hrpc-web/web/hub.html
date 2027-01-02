@@ -770,7 +770,7 @@ async function refreshNodeModal(){
 
   const tgt = m.target;
   const activeAdvs = ADVISOR_IDS.filter(id => mods.has(id));
-  const [tel, pwr, tu, surf, periph, ops, ai, lmr, macAi, macGam, lora, en, qst, allMods, ...advRes] = await Promise.all([
+  const [tel, pwr, tu, surf, periph, ops, ai, lmr, macAi, macGam, lora, en, veh, qst, allMods, ...advRes] = await Promise.all([
     mods.has('telemetry') ? safeRpc('telemetry.snapshot',{},tgt) : null,
     mods.has('power') ? safeRpc('power.status',{},tgt) : null,
     mods.has('tuning') ? safeRpc('tuning.status',{},tgt) : null,
@@ -783,6 +783,7 @@ async function refreshNodeModal(){
     mods.has('mac_gaming') ? safeRpc('mac_gaming.status',{},tgt) : null,
     mods.has('lora_mesh') ? safeRpc('lora_mesh.status',{},tgt) : null,
     mods.has('energy') ? safeRpc('energy.status',{},tgt) : null,
+    mods.has('vehicle') ? safeRpc('vehicle.status',{},tgt) : null,
     mods.has('compute') ? safeRpc('compute.quiesce_status',{},tgt) : null,
     safeRpc('modules.list',{},tgt),
     ...activeAdvs.map(id => safeRpc(id+'.status',{},tgt)),
@@ -841,17 +842,23 @@ async function refreshNodeModal(){
   if(surf){
     const mat = surf.matrix || {};
     const aura = surf.aura || {};
+    const sync = surf.surface_sync || null;
+    const syncLabel = !sync ? '' : sync.role === 'broadcaster'
+      ? (sync.broadcast_enabled ? `Broadcasting • ${esc(sync.multicast || '')}` : 'Broadcast Off')
+      : (sync.active ? (sync.receiving ? 'Synced' : 'Listening') : 'Off');
     panels.push(`<div class="panel">
       <h4>ASUS Surfaces</h4>
       <div class="kv">
         <span>Matrix</span><span>${mat.detected?'Detected':'—'} (${mat.enabled?'ON':'OFF'})</span>
         <span>Aura Mode</span><span>${esc(aura.mode || '—')}</span>
+        ${sync ? `<span>Surface Sync</span><span>${syncLabel}</span>` : ''}
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn sm" onclick="nodeAction('surfaces.set_matrix',{enabled:${!mat.enabled}})">${mat.enabled?'Matrix Off':'Matrix On'}</button>
+        ${mat.detected || mat.enabled ? `<button class="btn sm" onclick="nodeAction('surfaces.set_matrix',{enabled:${!mat.enabled}})">${mat.enabled?'Matrix Off':'Matrix On'}</button>` : ''}
         <button class="btn sm" onclick="nodeAction('surfaces.set_aura',{mode:'static'})">Static</button>
         <button class="btn sm" onclick="nodeAction('surfaces.set_aura',{mode:'breathe'})">Breathe</button>
         <button class="btn sm" onclick="nodeAction('surfaces.set_aura',{mode:'rainbow'})">Rainbow</button>
+        ${sync ? `<button class="btn sm ${sync.active?'good':''}" onclick="nodeAction('surfaces.set_aura',{mode:'SurfaceSync'})">Surface Sync</button>` : ''}
       </div>
     </div>`);
   }
@@ -949,6 +956,16 @@ async function refreshNodeModal(){
       inner += `<div class="kv"><span>Power Station</span><span>${s.soc_pct!=null?Number(s.soc_pct).toFixed(1)+'%':'—'} (${esc(en.tier_label||en.tier||'—')})</span></div>`;
     }
     panels.push(`<div class="panel"><h4>Off-Grid Radio &amp; Energy</h4>${inner}</div>`);
+  }
+
+  // EV & NeoCharge Wall Plug
+  if(veh){
+    const v = veh.vehicle || {};
+    const p = veh.wall_plug || {};
+    panels.push(`<div class="panel"><h4>EV &amp; NeoCharge Wall Plug</h4><div class="kv">
+      <span>EV Battery</span><span>${v.soc_pct!=null?Number(v.soc_pct).toFixed(1)+'%':'—'} (${esc(v.charging_state||'—')})</span>
+      <span>NeoCharge Plug</span><span>${esc(p.state||'awaiting')} ${p.ev_power_w!=null?'• '+Math.round(p.ev_power_w)+'W':''}</span>
+    </div></div>`);
   }
 
   $('nm-panels').innerHTML = panels.join('') || '<div class="panel"><div class="tile-sub">No module control surfaces reported.</div></div>';

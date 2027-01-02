@@ -80,7 +80,7 @@ pub fn register_z13_modules(
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::JoinHandle;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use windows::Win32::System::Power::{
         SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
     };
@@ -1165,9 +1165,132 @@ pub fn register_z13_modules(
         lease_held: AtomicBool,
         hotkey_stop: Mutex<Option<Arc<AtomicBool>>>,
         hotkey_threads: Mutex<Vec<JoinHandle<()>>>,
+        sync_stop: Mutex<Option<Arc<AtomicBool>>>,
+        sync_thread: Mutex<Option<JoinHandle<()>>>,
+        sync_receiving: Arc<AtomicBool>,
     }
 
     impl SurfacesModule {
+        fn stop_surface_sync(&self) {
+            if let Some(s) = self.sync_stop.lock().take() {
+                s.store(true, Ordering::SeqCst);
+            }
+            if let Some(h) = self.sync_thread.lock().take() {
+                let _ = h.join();
+            }
+            self.sync_receiving.store(false, Ordering::Relaxed);
+        }
+
+        fn refresh_surface_sync(&self) {
+            self.stop_surface_sync();
+            if *self.role.lock() != SlotRole::Active || !self.running.load(Ordering::Relaxed) {
+                return;
+            }
+            let (want_kb, want_rear) = {
+                let c = self.hub.cfg.lock();
+                (
+                    c.aura_mode == AuraMode::SurfaceSync,
+                    c.rear_mode == AuraMode::SurfaceSync,
+                )
+            };
+            if !want_kb && !want_rear {
+                return;
+            }
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop);
+            let hub = Arc::clone(&self.hub);
+            let receiving = Arc::clone(&self.sync_receiving);
+            if let Ok(h) = std::thread::Builder::new()
+                .name("hrpc-z13-sync".into())
+                .spawn(move || {
+                    let rx = match hrpc_core::surface_sync::SurfaceSyncReceiver::bind(
+                        hrpc_proto::SURFACE_SYNC_PORT,
+                    ) {
+                        Ok(r) => r,
+                        Err(_) => return,
+                    };
+                    let mut session = hid::LiveAuraSession::open();
+                    let mut last_kb: Option<[u8; 3]> = None;
+                    let mut last_rear: Option<[u8; 3]> = None;
+                    let mut last_write = Instant::now() - Duration::from_secs(1);
+                    let mut last_rx = Instant::now();
+                    let mut fell_back = false;
+
+                    while !stop_bg.load(Ordering::Relaxed) {
+                        let (kb_on, rear_on, fb_kb, fb_rear) = {
+                            let c = hub.cfg.lock();
+                            (
+                                c.aura_mode == AuraMode::SurfaceSync,
+                                c.rear_mode == AuraMode::SurfaceSync,
+                                c.aura_color1,
+                                c.rear_color,
+                            )
+                        };
+                        if !kb_on && !rear_on {
+                            break;
+                        }
+                        if let Some(frame) = rx.recv_latest() {
+                            last_rx = Instant::now();
+                            fell_back = false;
+                            receiving.store(frame.is_active(), Ordering::Relaxed);
+                            if last_write.elapsed() < Duration::from_millis(100) {
+                                continue;
+                            }
+                            let (kb_rgb, rear_rgb) = frame.sample_dual_zones();
+                            let send_kb = if kb_on
+                                && last_kb.is_none_or(|p| {
+                                    p[0].abs_diff(kb_rgb[0]) >= 4
+                                        || p[1].abs_diff(kb_rgb[1]) >= 4
+                                        || p[2].abs_diff(kb_rgb[2]) >= 4
+                                }) {
+                                Some(kb_rgb)
+                            } else {
+                                None
+                            };
+                            let send_rear = if rear_on
+                                && last_rear.is_none_or(|p| {
+                                    p[0].abs_diff(rear_rgb[0]) >= 4
+                                        || p[1].abs_diff(rear_rgb[1]) >= 4
+                                        || p[2].abs_diff(rear_rgb[2]) >= 4
+                                }) {
+                                Some(rear_rgb)
+                            } else {
+                                None
+                            };
+                            if send_kb.is_some() || send_rear.is_some() {
+                                session.set_live_colors(send_kb, send_rear);
+                                if let Some(k) = send_kb {
+                                    last_kb = Some(k);
+                                }
+                                if let Some(r) = send_rear {
+                                    last_rear = Some(r);
+                                }
+                                last_write = Instant::now();
+                            }
+                        } else if !fell_back && last_rx.elapsed() > Duration::from_millis(3500) {
+                            receiving.store(false, Ordering::Relaxed);
+                            session.set_live_colors(
+                                kb_on.then_some(fb_kb),
+                                rear_on.then_some(fb_rear),
+                            );
+                            if kb_on {
+                                last_kb = Some(fb_kb);
+                            }
+                            if rear_on {
+                                last_rear = Some(fb_rear);
+                            }
+                            fell_back = true;
+                        }
+                    }
+                    receiving.store(false, Ordering::Relaxed);
+                })
+            {
+                *self.sync_stop.lock() = Some(stop);
+                *self.sync_thread.lock() = Some(h);
+            }
+        }
+
         fn acquire_hid(&self) {
             if self.lease_held.swap(true, Ordering::SeqCst) {
                 return;
@@ -1279,9 +1402,11 @@ pub fn register_z13_modules(
             }
             *self.hotkey_stop.lock() = Some(stop);
             *self.hotkey_threads.lock() = threads;
+            self.refresh_surface_sync();
         }
 
         fn release_hid(&self) {
+            self.stop_surface_sync();
             if let Some(s) = self.hotkey_stop.lock().take() {
                 s.store(true, Ordering::SeqCst);
             }
@@ -1309,6 +1434,7 @@ pub fn register_z13_modules(
                 "keyboard_rgb".into(),
                 "rear_rgb".into(),
                 "side_button".into(),
+                "surface_sync_rx".into(),
             ]
         }
         fn state(&self) -> ModuleState {
@@ -1354,6 +1480,8 @@ pub fn register_z13_modules(
                 "surfaces.status" => {
                     let (kb_eps, rear_eps) = hid::detect_counts();
                     let c = self.hub.cfg.lock();
+                    let sync_active =
+                        c.aura_mode == AuraMode::SurfaceSync || c.rear_mode == AuraMode::SurfaceSync;
                     Ok(json!({
                         "keyboard_detected": kb_eps > 0,
                         "rear_detected": rear_eps > 0,
@@ -1367,6 +1495,20 @@ pub fn register_z13_modules(
                         "aura_color2": c.aura_color2,
                         "rear_mode": c.rear_mode.key(),
                         "rear_color": c.rear_color,
+                        "aura": {
+                            "mode": c.aura_mode.key(),
+                            "speed": c.aura_speed.label(),
+                            "color1": c.aura_color1,
+                            "color2": c.aura_color2,
+                        },
+                        "available_aura_modes": AuraMode::ALL.iter().map(|m| m.key()).collect::<Vec<_>>(),
+                        "surface_sync": {
+                            "role": "subscriber",
+                            "active": sync_active,
+                            "receiving": self.sync_receiving.load(Ordering::Relaxed),
+                            "port": hrpc_proto::SURFACE_SYNC_PORT,
+                            "multicast": format!("239.255.74.72:{}", hrpc_proto::SURFACE_SYNC_PORT),
+                        },
                         "aura_power": c.aura_power,
                         "fn_lock": c.fn_lock,
                         "boot_sound": c.boot_sound,
@@ -1443,13 +1585,73 @@ pub fn register_z13_modules(
                         let _ = c.save();
                         (c.aura_mode, c.aura_speed, c.aura_color1, c.aura_color2)
                     };
-                    let eps = hid::apply_keyboard_aura(mode, speed, color1, color2);
+                    let eps = if mode == AuraMode::SurfaceSync {
+                        0
+                    } else {
+                        hid::apply_keyboard_aura(mode, speed, color1, color2)
+                    };
+                    self.refresh_surface_sync();
                     Ok(json!({
                         "ok": true,
                         "mode": mode.key(),
                         "speed": speed.label(),
                         "color1": color1,
                         "color2": color2,
+                        "endpoints": eps,
+                    }))
+                }
+                "surfaces.set_aura" => {
+                    let (mode, speed, color1, color2, rear_color) = {
+                        let mut c = self.hub.cfg.lock();
+                        if let Some(m) = params
+                            .get("mode")
+                            .and_then(|v| v.as_str())
+                            .and_then(AuraMode::parse)
+                        {
+                            c.aura_mode = m;
+                            c.rear_mode = m;
+                        }
+                        if let Some(s) = params
+                            .get("speed")
+                            .and_then(|v| v.as_str())
+                            .and_then(AuraSpeed::parse)
+                        {
+                            c.aura_speed = s;
+                        }
+                        let col_val = params.get("color1").or_else(|| params.get("color"));
+                        if let Some(arr) = col_val.and_then(|v| v.as_array())
+                            && arr.len() >= 3
+                        {
+                            let rgb = [
+                                arr[0].as_u64().unwrap_or(0).min(255) as u8,
+                                arr[1].as_u64().unwrap_or(0).min(255) as u8,
+                                arr[2].as_u64().unwrap_or(0).min(255) as u8,
+                            ];
+                            c.aura_color1 = rgb;
+                            c.rear_color = rgb;
+                        }
+                        if let Some(arr) = params.get("color2").and_then(|v| v.as_array())
+                            && arr.len() >= 3
+                        {
+                            c.aura_color2 = [
+                                arr[0].as_u64().unwrap_or(0).min(255) as u8,
+                                arr[1].as_u64().unwrap_or(0).min(255) as u8,
+                                arr[2].as_u64().unwrap_or(0).min(255) as u8,
+                            ];
+                        }
+                        let _ = c.save();
+                        (c.aura_mode, c.aura_speed, c.aura_color1, c.aura_color2, c.rear_color)
+                    };
+                    let mut eps = 0usize;
+                    if mode != AuraMode::SurfaceSync {
+                        eps += hid::apply_keyboard_aura(mode, speed, color1, color2);
+                        eps += hid::apply_rear_window_aura(mode, speed, rear_color);
+                    }
+                    self.refresh_surface_sync();
+                    Ok(json!({
+                        "ok": true,
+                        "mode": mode.key(),
+                        "speed": speed.label(),
                         "endpoints": eps,
                     }))
                 }
@@ -1482,7 +1684,12 @@ pub fn register_z13_modules(
                         let _ = c.save();
                         (c.rear_mode, c.aura_speed, c.rear_color)
                     };
-                    let eps = hid::apply_rear_window_aura(mode, speed, color);
+                    let eps = if mode == AuraMode::SurfaceSync {
+                        0
+                    } else {
+                        hid::apply_rear_window_aura(mode, speed, color)
+                    };
+                    self.refresh_surface_sync();
                     Ok(json!({
                         "ok": true,
                         "mode": mode.key(),
@@ -1845,6 +2052,9 @@ pub fn register_z13_modules(
             lease_held: AtomicBool::new(false),
             hotkey_stop: Mutex::new(None),
             hotkey_threads: Mutex::new(Vec::new()),
+            sync_stop: Mutex::new(None),
+            sync_thread: Mutex::new(None),
+            sync_receiving: Arc::new(AtomicBool::new(false)),
         }),
         true,
     );

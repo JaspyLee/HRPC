@@ -52,7 +52,11 @@ pub fn build_aura_message(
     msg[0] = AURA_REPORT_ID;
     msg[1] = 0xB3;
     msg[2] = 0x00;
-    msg[3] = mode as u8;
+    let wire_mode = match mode {
+        AuraMode::SurfaceSync => AuraMode::Static as u8,
+        other => other as u8,
+    };
+    msg[3] = wire_mode;
     msg[4] = color1[0];
     msg[5] = color1[1];
     msg[6] = color1[2];
@@ -564,12 +568,92 @@ mod win {
             })
             .ok()
     }
+    /// Persistent volatile HID session for streaming Surface Sync frames without
+    /// MCU EEPROM/flash writes (`MESSAGE_SET 0xB5` is intentionally omitted).
+    pub struct LiveAuraSession {
+        kb_handles: Vec<(HANDLE, usize, usize)>,
+        rear_handles: Vec<(HANDLE, usize, usize)>,
+    }
+
+    unsafe impl Send for LiveAuraSession {}
+
+    impl LiveAuraSession {
+        pub fn open() -> Self {
+            let _g = HID_LOCK.lock();
+            let mut kb_handles = Vec::new();
+            for ep in enumerate_asus_hid(Some(MAIN_AURA_PIDS)) {
+                if let Some(h) = open_rw(&ep.path) {
+                    kb_handles.push((h, ep.output_len, ep.feature_len));
+                }
+            }
+            let mut rear_handles = Vec::new();
+            for ep in enumerate_asus_hid(Some(&[Z13_REAR_LIGHT_PID])) {
+                if let Some(h) = open_rw(&ep.path) {
+                    rear_handles.push((h, ep.output_len, ep.feature_len));
+                }
+            }
+            Self {
+                kb_handles,
+                rear_handles,
+            }
+        }
+
+        fn write_volatile(handles: &[(HANDLE, usize, usize)], rgb: [u8; 3]) {
+            if handles.is_empty() {
+                return;
+            }
+            let msg = build_aura_message(AuraMode::Static, rgb, rgb, AuraSpeed::Normal);
+            for &(h, out_len, feat_len) in handles {
+                for pkt in [&msg[..], MESSAGE_APPLY] {
+                    let ok = if out_len > 0 {
+                        let len = out_len.max(pkt.len());
+                        let mut buf = vec![0u8; len];
+                        let n = pkt.len().min(len);
+                        buf[..n].copy_from_slice(&pkt[..n]);
+                        let mut written = 0u32;
+                        unsafe { WriteFile(h, Some(&buf), Some(&mut written), None).is_ok() }
+                    } else {
+                        false
+                    };
+                    if !ok && feat_len > 0 {
+                        let len = feat_len.max(pkt.len());
+                        let mut buf = vec![0u8; len];
+                        let n = pkt.len().min(len);
+                        buf[..n].copy_from_slice(&pkt[..n]);
+                        unsafe {
+                            let _ = HidD_SetFeature(h, buf.as_ptr().cast(), buf.len() as u32);
+                        }
+                    }
+                }
+            }
+        }
+
+        pub fn set_live_colors(&mut self, kb: Option<[u8; 3]>, rear: Option<[u8; 3]>) {
+            let _g = HID_LOCK.lock();
+            if let Some(rgb) = kb {
+                Self::write_volatile(&self.kb_handles, rgb);
+            }
+            if let Some(rgb) = rear {
+                Self::write_volatile(&self.rear_handles, rgb);
+            }
+        }
+    }
+
+    impl Drop for LiveAuraSession {
+        fn drop(&mut self) {
+            for (h, _, _) in self.kb_handles.drain(..).chain(self.rear_handles.drain(..)) {
+                unsafe {
+                    let _ = CloseHandle(h);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
 pub use win::{
     apply_aura_power, apply_keyboard_aura, apply_rear_window_aura, detect_counts, init_hid,
-    set_keyboard_brightness, spawn_input_listener,
+    set_keyboard_brightness, spawn_input_listener, LiveAuraSession,
 };
 
 #[cfg(test)]

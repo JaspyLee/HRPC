@@ -825,6 +825,7 @@ pub struct RyuoAuraSyncState {
     sectors: [[f32; 3]; 12],
     slow_sector_luma: [f32; 12],
     dom_rgb: [f32; 3],
+    last_comp_rgb: [f32; 3],
     energy: f32,
     mean_luma: f32,
     slow_mean_luma: f32,
@@ -843,6 +844,7 @@ impl RyuoAuraSyncState {
             sectors: [[0.0; 3]; 12],
             slow_sector_luma: [0.0; 12],
             dom_rgb: [0.0; 3],
+            last_comp_rgb: [0.0; 3],
             energy: 0.0,
             mean_luma: 0.0,
             slow_mean_luma: 0.0,
@@ -866,8 +868,8 @@ impl RyuoAuraSyncState {
         t_secs: f32,
         led_count: usize,
     ) -> Vec<[u8; 3]> {
-        if brightness_pct == 0 || led_count == 0 {
-            return vec![[0, 0, 0]; led_count];
+        if brightness_pct == 0 && led_count == 0 {
+            return Vec::new();
         }
 
         let bright = (brightness_pct.min(100) as f32 / 100.0).powf(1.35);
@@ -1032,6 +1034,10 @@ impl RyuoAuraSyncState {
         };
         let comp_v = dv.max(self.energy * 0.85).clamp(0.0, 1.0);
         let comp_rgb = hsv_to_rgb_f32(comp_h, comp_s, comp_v);
+        self.last_comp_rgb = comp_rgb;
+        if led_count == 0 || brightness_pct == 0 {
+            return vec![[0, 0, 0]; led_count];
+        }
 
         let flash_boost = if matrix_mode == MatrixMode::Lightning {
             ((target_mean_luma - 0.38) / 0.42).clamp(0.0, 1.0)
@@ -1156,6 +1162,49 @@ impl RyuoAuraSyncState {
                 quantize_led(rgb, bright, saturation_pct, hyper_sat)
             })
             .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn snapshot_sync_frame(
+        &self,
+        seq: u32,
+        matrix_active: bool,
+        matrix_mode: MatrixMode,
+        style: AuraRyuoStyle,
+        brightness_pct: u8,
+        saturation_pct: u8,
+        hyper_sat: bool,
+    ) -> hrpc_proto::SurfaceSyncFrame {
+        if !matrix_active || brightness_pct == 0 {
+            return hrpc_proto::SurfaceSyncFrame::blackout(seq);
+        }
+        let bright = (brightness_pct.min(100) as f32 / 100.0).powf(1.35);
+        let mut flags = hrpc_proto::SURFACE_SYNC_FLAG_ACTIVE;
+        if matrix_mode == MatrixMode::Fire {
+            flags |= hrpc_proto::SURFACE_SYNC_FLAG_FIRE;
+        } else if matrix_mode == MatrixMode::Lightning {
+            flags |= hrpc_proto::SURFACE_SYNC_FLAG_FLASH;
+        }
+        let style_id = match style {
+            AuraRyuoStyle::Harmony => 0,
+            AuraRyuoStyle::SpatialRing => 1,
+            AuraRyuoStyle::Complementary => 2,
+        };
+        let mut sectors = [[0u8; 3]; 12];
+        for (dst, src) in sectors.iter_mut().zip(self.sectors.iter()) {
+            *dst = quantize_led(*src, bright, saturation_pct, hyper_sat);
+        }
+        hrpc_proto::SurfaceSyncFrame {
+            seq,
+            flags,
+            style: style_id,
+            energy: (self.energy.clamp(0.0, 1.0) * 255.0).round() as u8,
+            mean_luma: (self.mean_luma.clamp(0.0, 1.0) * 255.0).round() as u8,
+            brightness_pct: brightness_pct.min(100),
+            dom_rgb: quantize_led(self.dom_rgb, bright, saturation_pct, hyper_sat),
+            comp_rgb: quantize_led(self.last_comp_rgb, bright, saturation_pct, hyper_sat),
+            sectors,
+        }
     }
 }
 
