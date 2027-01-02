@@ -230,7 +230,7 @@ impl AiPanel {
             if ui.button("Workflows ↗").clicked() {
                 let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, host_target, "workflows"));
             }
-            if ui.button("LoRA Trainer ↗").clicked() {
+            if ui.button("AI LoRA Adapter Trainer ↗").clicked() {
                 let _ = hrpc_hal::open_url_in_browser(&Self::studio_url(ctx, host_target, "trainer"));
             }
             if ui.button("Quick Audit").clicked() {

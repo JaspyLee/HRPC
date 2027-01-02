@@ -313,7 +313,7 @@ impl LmRunnerPanel {
         let target_owned = || host_target.map(str::to_string);
         let trainer = st
             .and_then(|v| v.get("preferred_trainer_peer").and_then(|x| x.as_str()))
-            .unwrap_or("pc-9800x3d-5070");
+            .unwrap_or("auto");
         let eco = st
             .and_then(|v| v.get("eco_fallback_peer").and_then(|x| x.as_str()))
             .unwrap_or("mac-mini-m4");
@@ -336,7 +336,7 @@ impl LmRunnerPanel {
                 );
             });
             ui.secondary(&format!("Trainer Peer: {trainer}  •  Eco LLM Fallback: {eco}"));
-            ui.caption(&format!("Local LoRA Datasets: {ds_count}"));
+            ui.caption(&format!("Local AI LoRA Adapter Datasets: {ds_count}"));
 
             ui.horizontal_wrap(|ui| {
                 if ui

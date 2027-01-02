@@ -168,7 +168,7 @@ mod tests {
 enabled = true
 role = "client"
 library_host = true
-host_peer = "pc-9800x3d-5070"
+host_peer = "primary-gaming-pc"
 
 [modules.library.save_sync]
 min_sync_peers = 1

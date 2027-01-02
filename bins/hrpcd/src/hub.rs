@@ -493,7 +493,7 @@ pub async fn get_hub_overview(State(st): State<Arc<DaemonState>>) -> Response {
 
         let advisors: Vec<String> = enabled_mods
             .iter()
-            .filter(|id| id.ends_with("_updates") || id.as_str() == "oem_updates")
+            .filter(|id| id.ends_with("_updates"))
             .cloned()
             .collect();
 

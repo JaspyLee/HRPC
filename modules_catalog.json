@@ -247,10 +247,10 @@
     },
     {
       "id": "lora_mesh",
-      "name": "Meshtastic LoRa Radio",
+      "name": "RF Mesh Radio (Meshtastic)",
       "class": "hardware",
       "category": "Off-Grid / RF Mesh",
-      "summary": "RX-first Meshtastic LoRa radio bridge providing RF telemetry beacons, neighbor discovery, emergency relays, and compact text messaging.",
+      "summary": "RX-first Meshtastic RF mesh radio bridge for telemetry beacons, neighbor discovery, emergency relays, and off-grid text messaging (distinct from AI LoRA model adapters).",
       "deep_dive": {
         "what_it_does": "Connects Meshtastic-compatible LoRa radios over USB serial, TCP, or BLE to ingest live mesh neighbor lists, channel utilization, SNR/RSSI, text messages, and micro-telemetry packets.",
         "under_the_hood": "Maintains an exclusive serial/radio lease across A/B daemon swaps, exposes the compact `/m.txt` beacon (<220 bytes), and bridges emergency Fleet Wire packets plus optional `@ai` / `?ai` queries to local LLMs.",

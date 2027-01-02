@@ -577,7 +577,7 @@ impl Default for MatrixConfig {
             gta_hud_port: 27645,
             gta_hud_demo: false,
             telemetry_source: MatrixTelemetrySource::Cycle,
-            custom_text: "9800X3D".to_string(),
+            custom_text: "HRPC".to_string(),
             media_path: String::new(),
             screen_center_x: 0.5,
             screen_center_y: 0.5,

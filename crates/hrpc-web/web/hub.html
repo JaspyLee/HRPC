@@ -229,14 +229,15 @@ pre.logs{
       </div>
     </div>
     <div class="nav-links" id="top-nav">
-      <a class="btn hidden" id="nav-models" href="/models">Model Studio</a>
+      <a class="btn hidden" id="nav-models" href="/models">AI Model Studio</a>
       <a class="btn hidden" id="nav-comfy" href="#" target="_blank" rel="noopener">ComfyUI ↗</a>
       <a class="btn hidden" id="nav-lmchat" href="#" target="_blank" rel="noopener">LM-Chat ↗</a>
       <a class="btn hidden" id="nav-games" href="/games">Game Library</a>
-      <a class="btn" href="/modules">Modules</a>
-      <a class="btn hidden" id="nav-mesh" href="/mesh">Mesh Radio</a>
+      <a class="btn" href="/modules">System Modules</a>
+      <a class="btn hidden" id="nav-mesh" href="/mesh">RF Mesh Radio</a>
       <a class="btn hidden" id="nav-lite" href="/m">Lite /m</a>
       <a class="btn" href="/node">Node View</a>
+      <button class="btn primary sm" onclick="openShareModal()">+ Add Machine</button>
     </div>
   </header>
 
@@ -364,10 +365,38 @@ pre.logs{
   </div>
 </div>
 
+<!-- Add Machine / Share Fleet Onboarding Modal -->
+<div class="popover-bg" id="share-modal-bg" onclick="if(event.target===this)closeShareModal()">
+  <div class="glass popover" style="width:min(620px,100%)">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+      <h3 style="font-size:16px">Add a Machine / Share HRPC</h3>
+      <button class="modal-close" onclick="closeShareModal()">✕</button>
+    </div>
+    <div class="tile-sub">Install HRPC on any friend's PC, laptop, handheld, Mac, or Raspberry Pi — zero manual compiling required. Existing <code>hrpc.toml</code> files are never overwritten.</div>
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div class="tile-lbl"><span>Windows 10/11 (PowerShell)</span><button class="btn sm" onclick="copyText('irm https://raw.githubusercontent.com/JaspyLee/HRPC/main/scripts/install.ps1 | iex')">Copy</button></div>
+      <pre class="logs" style="max-height:60px">irm https://raw.githubusercontent.com/JaspyLee/HRPC/main/scripts/install.ps1 | iex</pre>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div class="tile-lbl"><span>Linux / macOS / Raspberry Pi</span><button class="btn sm" onclick="copyText('curl -fsSL https://raw.githubusercontent.com/JaspyLee/HRPC/main/scripts/install.sh | sh')">Copy</button></div>
+      <pre class="logs" style="max-height:60px">curl -fsSL https://raw.githubusercontent.com/JaspyLee/HRPC/main/scripts/install.sh | sh</pre>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div class="tile-lbl"><span>Hand to Any AI Agent</span><button class="btn sm" onclick="copyAgentPrompt()">Copy Prompt</button></div>
+      <pre class="logs" id="share-agent-prompt" style="max-height:92px"></pre>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(255,255,255,.10)">
+      <a class="btn primary sm" href="/welcome">Open Guided Wizard (/welcome)</a>
+      <a class="btn sm" href="/modules">Browse 39 Modules</a>
+      <a class="btn sm" href="https://github.com/JaspyLee/HRPC/blob/main/QUICKSTART.md" target="_blank" rel="noopener">Quickstart Guide ↗</a>
+    </div>
+  </div>
+</div>
+
 <div id="toast"></div>
 <script>
 const $ = id => document.getElementById(id);
-const ADVISOR_IDS = ['asus_updates','nvidia_updates','lvfs_updates','bazzite_updates','macos_updates','oem_updates'];
+const ADVISOR_IDS = ['asus_updates','nvidia_updates','lvfs_updates','bazzite_updates','macos_updates'];
 let overview = null;
 let failStreak = 0;
 let failoverTimer = null;
@@ -542,7 +571,7 @@ function renderOverview(d){
   if(comfy0) pills.push(`<a class="btn sm" href="${esc(comfy0.models)}">Model Studio (${esc(comfy0.node)})</a>`);
   if(llm0?.lmchat) pills.push(`<a class="btn sm" href="${esc(llm0.lmchat)}" target="_blank" rel="noopener">LM-Chat (${esc(llm0.node)}) ↗</a>`);
   if(game0) pills.push(`<a class="btn sm" href="${esc(game0.games)}">Games${game0.total!=null?' ('+game0.total+')':''}</a>`);
-  if(lora0) pills.push(`<a class="btn sm" href="${esc(lora0.mesh)}">LoRa${lora0.neighbors!=null?' ('+lora0.neighbors+'n)':''}</a>`);
+  if(lora0) pills.push(`<a class="btn sm" href="${esc(lora0.mesh)}">RF Mesh${lora0.neighbors!=null?' ('+lora0.neighbors+'n)':''}</a>`);
   $('v-svcs').innerHTML = pills.length ? pills.join('') : '<span class="tile-sub">No optional shared services active.</span>';
 
   // Insights strip
@@ -584,7 +613,7 @@ function renderOverview(d){
     if(mods.has('ai')) tags.push('<span class="badge violet">ComfyUI</span>');
     if(mods.has('lmrunner') || mods.has('macos_ai')) tags.push(`<span class="badge cyan">${t.llm_ready?'LLM Ready':'LLM'}</span>`);
     if(mods.has('library')) tags.push(`<span class="badge ok">Games${t.games_total!=null?' '+t.games_total:''}</span>`);
-    if(mods.has('lora_mesh')) tags.push(`<span class="badge ok">LoRa${t.lora_neighbors!=null?' '+t.lora_neighbors+'n':''}</span>`);
+    if(mods.has('lora_mesh')) tags.push(`<span class="badge ok">RF Radio${t.lora_neighbors!=null?' '+t.lora_neighbors+'n':''}</span>`);
     if(mods.has('mac_gaming')) tags.push('<span class="badge violet">Mac Gaming</span>');
     if(mods.has('surfaces')) tags.push('<span class="badge cyan">Surfaces</span>');
 
@@ -669,7 +698,7 @@ async function openNodeModal(target){
   $('node-modal-bg').classList.add('open');
   await refreshNodeModal();
   clearInterval(modalTimer);
-  modalTimer = setInterval(()=>{ if(!dragging) refreshNodeModal(); }, 4000);
+  modalTimer = setInterval(()=>{ if(!dragging && !document.hidden) refreshNodeModal(); }, 4000);
 }
 function closeNodeModal(){
   activeNodeTarget = null;
@@ -679,10 +708,23 @@ function closeNodeModal(){
 }
 document.addEventListener('keydown', e => {
   if(e.key === 'Escape'){
-    if($('chain-bg').classList.contains('open')) closeChainPopover();
+    if($('share-modal-bg').classList.contains('open')) closeShareModal();
+    else if($('chain-bg').classList.contains('open')) closeChainPopover();
     else if($('node-modal-bg').classList.contains('open')) closeNodeModal();
   }
 });
+function copyText(txt){
+  navigator.clipboard?.writeText(txt).then(()=>toast('Copied to clipboard')).catch(()=>toast('Copy failed — select manually'));
+}
+function openShareModal(){
+  const origin = window.location.origin;
+  const prompt = `Set up HRPC on this machine by following https://raw.githubusercontent.com/JaspyLee/HRPC/main/AGENT_SETUP.md — install via the matching OS script (install.ps1 on Windows, install.sh on Linux/macOS/RPi), inspect hardware to pick the best role and modules, configure hrpc.toml without overwriting existing settings, enable Tailscale HTTPS Serve, and verify health. Existing Hub reference: ${origin}/`;
+  const el = $('share-agent-prompt');
+  if(el) el.textContent = prompt;
+  $('share-modal-bg').classList.add('open');
+}
+function closeShareModal(){ $('share-modal-bg').classList.remove('open'); }
+function copyAgentPrompt(){ const el = $('share-agent-prompt'); if(el) copyText(el.textContent||''); }
 
 async function safeRpc(method, params, target){
   try{ return await rpc(method, params, target); }catch{ return null; }
@@ -900,7 +942,7 @@ async function refreshNodeModal(){
   if(lora || en){
     let inner = '';
     if(lora){
-      inner += `<div class="kv"><span>LoRa Radio</span><span>${lora.connected?'Connected':'Offline'} • ${lora.neighbor_count??0}n</span><span>TX Mode</span><span>${lora.tx_enabled?'TX Armed':'RX-Only (Safe)'}</span></div>`;
+      inner += `<div class="kv"><span>RF Mesh Radio (915 MHz)</span><span>${lora.connected?'Connected':'Offline'} • ${lora.neighbor_count??0}n</span><span>TX Mode</span><span>${lora.tx_enabled?'TX Armed':'RX-Only (Safe)'}</span></div>`;
     }
     if(en){
       const s = en.snapshot || {};
@@ -971,7 +1013,8 @@ async function loadNodeLogs(){
 }
 
 pollOverview();
-setInterval(()=>{ if(!dragging) pollOverview(); }, 6000);
+setInterval(()=>{ if(!dragging && !document.hidden) pollOverview(); }, 6000);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && !dragging){ pollOverview(); if(activeNodeTarget) refreshNodeModal(); } });
 
 // ================= Ecosystem Suite Controller =================
 let activeEcoTab = null;

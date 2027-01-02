@@ -30,7 +30,7 @@ const PRESET_KEYS: &[&str] = &[
     "AppleSiliconDesktop",
 ];
 const PRESET_LABELS: &[&str] = &[
-    "Desktop 9800X3D",
+    "High-End Desktop",
     "ROG Flow Z13",
     "ROG Ally X",
     "Generic Desktop",
@@ -1315,7 +1315,6 @@ impl ControlPanel {
             "lvfs_updates",
             "bazzite_updates",
             "macos_updates",
-            "oem_updates",
         ];
         let active_ids: Vec<&'static str> = ADVISOR_IDS
             .iter()
@@ -1614,7 +1613,6 @@ impl GlassPanel for ControlPanel {
             ("lvfs_updates", "lvfs_updates.status"),
             ("bazzite_updates", "bazzite_updates.status"),
             ("macos_updates", "macos_updates.status"),
-            ("oem_updates", "oem_updates.status"),
         ] {
             if snap.module_enabled(id) {
                 v.push(method);
@@ -1847,7 +1845,7 @@ impl GlassPanel for ControlPanel {
                 min_width_pt: 280.0,
             });
         }
-        if ["asus_updates", "nvidia_updates", "lvfs_updates", "bazzite_updates", "macos_updates", "oem_updates"]
+        if ["asus_updates", "nvidia_updates", "lvfs_updates", "bazzite_updates", "macos_updates"]
             .iter()
             .any(|id| ctx.snap.module_enabled(id))
         {

@@ -239,6 +239,29 @@ async fn serve_index(State(st): State<Arc<DaemonState>>) -> Response {
     }
 }
 
+async fn serve_welcome(State(st): State<Arc<DaemonState>>) -> Response {
+    #[cfg(feature = "web")]
+    {
+        if !st.web_enabled {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "web UI disabled in hrpc.toml" })),
+            )
+                .into_response();
+        }
+        return Html(hrpc_web::WELCOME_HTML).into_response();
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = st.web_enabled;
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "web UI not compiled in this build" })),
+        )
+            .into_response()
+    }
+}
+
 async fn serve_models_studio(State(st): State<Arc<DaemonState>>) -> Response {
     #[cfg(feature = "web")]
     {
@@ -1824,6 +1847,7 @@ async fn main() {
     let app = Router::new()
         .route("/", get(serve_hub))
         .route("/hub", get(serve_hub))
+        .route("/welcome", get(serve_welcome))
         .route("/hub/go", get(hub::redirect_to_leader))
         .route("/node", get(serve_index))
         .route("/hrpc/v1/hub/status", get(hub::get_hub_status))

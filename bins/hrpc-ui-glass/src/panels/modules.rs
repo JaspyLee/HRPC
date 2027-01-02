@@ -200,15 +200,60 @@ fn verbose_module_overview(id: &str, category: &str, exclusive_hw: bool) -> Modu
             lifecycle: "Reads cached system update state in milliseconds without invoking background network scans unless explicitly triggered or opted in.",
             surface_hint: "View advisories in Control -> Firmware & Driver Advisors or across peers in Fleet.",
         },
-        "oem_updates" => ModuleOverview {
-            summary: "Legacy combined firmware/driver advisor retained for compatibility with older peers upgrading to the split single-purpose advisor modules.",
-            lifecycle: "Superseded by `asus_updates`, `nvidia_updates`, `lvfs_updates`, `bazzite_updates`, and `macos_updates`.",
-            surface_hint: "Enable only the specific hardware/OS advisor modules matching each node.",
-        },
         "lora_mesh" => ModuleOverview {
-            summary: "Bridges Meshtastic-compatible LoRa mesh radios over USB serial, TCP, or BLE for low-power telemetry beacons, emergency relays, and micro-RPCs.",
+            summary: "Bridges Meshtastic-compatible RF mesh radios over USB serial, TCP, or BLE for low-power telemetry beacons, emergency relays, and micro-RPCs (unrelated to AI LoRA model adapters).",
             lifecycle: if exclusive_hw { lifecycle_excl } else { lifecycle_std },
-            surface_hint: "Keeps transmit gated until antenna confirmation is explicitly set in node configuration.",
+            surface_hint: "Keeps RF transmit gated until antenna confirmation is explicitly set in node configuration.",
+        },
+        "mesh_clipboard" => ModuleOverview {
+            summary: "Cross-OS clipboard ring buffer and intent drop shared across fleet devices with automatic secret filtering.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Open Fleet Hub -> Ecosystem Suite -> Clipboard to push snippets or trigger smart intent chips.",
+        },
+        "fleet_scenes" => ModuleOverview {
+            summary: "One-tap multi-node rituals (Couch Co-Op, AI Forge, Eco Night, Off-Grid Survival) resolved dynamically by module capability.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Open Fleet Hub -> Ecosystem Suite -> Scenes & Voice (supports dry-run previews).",
+        },
+        "ambient_aura" => ModuleOverview {
+            summary: "Quiet-hours-aware ambient room lighting and peripheral status feedback bridged across connected devices.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Broadcast calm color presets from Fleet Hub -> Ecosystem Suite -> Scenes & Voice.",
+        },
+        "power_orchestrator" => ModuleOverview {
+            summary: "Wake-on-Intent brokering, idle-waste detection, and 15A circuit / backup battery governance.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Inspect live wattage headroom and wake sleeping peers in Fleet Hub -> Ecosystem Suite -> Power & Wake.",
+        },
+        "ai_router" => ModuleOverview {
+            summary: "Unified OpenAI-compatible router across eco and heavy LLM tiers plus durable ComfyUI render spooling.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Exposes /hrpc/v1/ai/models and /hrpc/v1/ai/chat/completions; manage queued prompts in Fleet Hub.",
+        },
+        "play_continuum" => ModuleOverview {
+            summary: "One-tap cross-device game handoff, save checkpointing, and display-matched Moonlight stream brokering.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Resolve local vs streamed launch plans in Fleet Hub -> Ecosystem Suite -> Play & Captures.",
+        },
+        "capture_studio" => ModuleOverview {
+            summary: "Bounded screenshot, clip, and creative vault with starring, tagging, safe ID streaming, and ComfyUI remix handoff.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Browse indexed captures and trigger remixes in Fleet Hub -> Ecosystem Suite -> Play & Captures.",
+        },
+        "fleet_historian" => ModuleOverview {
+            summary: "Rolling JSONL power ledger, kWh cost tracker, thermal drift baseline, and daily AI Fleet Briefs.",
+            lifecycle: lifecycle_std,
+            surface_hint: "View 24h/7d energy cost and generate briefs in Fleet Hub -> Ecosystem Suite -> Historian & Doctor.",
+        },
+        "fleet_doctor" => ModuleOverview {
+            summary: "Self-healing drift detector for duplicate peers, missing HTTPS Serve, version skew, and degraded modules.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Run diagnostics and 1-click safe fixes in Fleet Hub -> Ecosystem Suite -> Historian & Doctor.",
+        },
+        "voice_desk" => ModuleOverview {
+            summary: "100% local push-to-talk intent router translating natural commands into fleet scenes, power checks, wakes, and renders.",
+            lifecycle: lifecycle_std,
+            surface_hint: "Run text or browser mic commands in Fleet Hub -> Ecosystem Suite -> Scenes & Voice.",
         },
         "wire" => ModuleOverview {
             summary: "Meshtastic-inspired <=195B binary packet event bus spanning every HRPC node with hop-limit flooding, deduplication, autonomous thermal/power/update/peer watchdog alerts, and opt-in RF-interlocked emergency phone relay.",

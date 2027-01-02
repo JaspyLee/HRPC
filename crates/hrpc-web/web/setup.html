@@ -13,6 +13,7 @@
   --r:18px;
 }
 *{box-sizing:border-box;margin:0;padding:0}
+html,body{overflow-x:clip}
 body{
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
   color:var(--txt);background:
@@ -20,7 +21,7 @@ body{
     radial-gradient(840px 600px at 92% 6%, rgba(167,139,250,.22), transparent 58%),
     radial-gradient(760px 540px at 50% 108%, rgba(52,211,153,.16), transparent 60%),
     linear-gradient(160deg,var(--bg0),var(--bg1));
-  min-height:100vh;padding:14px;line-height:1.45;
+  min-height:100vh;padding:calc(env(safe-area-inset-top,0px) + 12px) max(14px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 28px) max(14px,env(safe-area-inset-left,0px));line-height:1.45;
 }
 .shell{max-width:1320px;margin:0 auto;display:flex;flex-direction:column;gap:14px;padding-bottom:32px}
 .glass{
@@ -213,11 +214,11 @@ td.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px
     </div>
     <div class="step" id="step-energy" onclick="scrollToCard('card-energy')">
       <div class="orb">4</div>
-      <div><div class="st-t">Bluetti Energy</div><div class="st-s" id="step-energy-s">Optional</div></div>
+      <div><div class="st-t">Power Station</div><div class="st-s" id="step-energy-s">Optional</div></div>
     </div>
     <div class="step" id="step-lora" onclick="scrollToCard('card-lora')">
       <div class="orb">5</div>
-      <div><div class="st-t">Station G3 LoRa</div><div class="st-s" id="step-lora-s">Optional</div></div>
+      <div><div class="st-t">RF Mesh Radio</div><div class="st-s" id="step-lora-s">Optional</div></div>
     </div>
   </section>
 
@@ -357,9 +358,9 @@ td.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px
 
     <!-- 5. BLUETTI ELITE 300 & 12V DC ENERGY -->
     <section class="glass card" id="card-energy">
-      <h3>Bluetti Elite 300 &amp; 12V DC Energy <span class="badge off" id="en-badge">Standby</span></h3>
+      <h3>Off-Grid Power Station (Modbus / BLE) <span class="badge off" id="en-badge">Standby</span></h3>
       <div class="callout">
-        <strong>Anti-Brick Interlock:</strong> Keep <code>self_powered_rail = true</code> whenever this Pi rides the Bluetti 12V XT90 rail. Output switching defaults OFF.
+        <strong>Anti-Brick Interlock:</strong> Keep <code>self_powered_rail = true</code> whenever this SBC runs directly off the power station DC rail. Output switching defaults OFF.
       </div>
       <div class="row">
         <label class="chk"><input type="checkbox" id="en-enabled" class="write-ctrl" disabled /> Enable Module Config</label>
@@ -403,7 +404,7 @@ td.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px
 
     <!-- 6. B&Q STATION G3 LORA MESH -->
     <section class="glass card" id="card-lora">
-      <h3>B&amp;Q Station G3 LoRa Mesh <span class="badge off" id="lora-badge">RF Gated</span></h3>
+      <h3>RF Mesh Radio (Meshtastic) <span class="badge off" id="lora-badge">RF Gated</span></h3>
       <div class="callout danger">
         <strong>RF Safety Gate:</strong> Never key the 35 dBm PA without a matched external SMA antenna. Supply: <strong>9V–19V DC5521</strong> (never &gt;19V) or <strong>15V USB-C PD</strong>.
       </div>
@@ -438,7 +439,7 @@ td.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px
         <label class="chk"><input type="checkbox" id="lora-ant" class="write-ctrl" disabled /> antenna_confirmed (SMA attached)</label>
       </div>
       <div class="row" style="justify-content:flex-end">
-        <button class="btn good sm write-ctrl" onclick="saveLoraCfg()" disabled>Save LoRa Config</button>
+        <button class="btn good sm write-ctrl" onclick="saveLoraCfg()" disabled>Save RF Radio Config</button>
       </div>
     </section>
 
@@ -761,7 +762,7 @@ function renderStatus(d){
   const extIds = [
     ['wake_broker','Wake-on-LAN Broker','L2 magic packet & ARP'],
     ['net_sentinel','Net Sentinel','WAN watchdog & RTT'],
-    ['ble_beacon','BLE Radar','Bluetti/G3 presence'],
+    ['ble_beacon','BLE Radar','Power station / RF radio presence'],
     ['gpio_bridge','GPIO/I2C Bridge','Sensors, LED & brownout'],
     ['fleet_beacon','Fleet Beacon','Clipboard, alerts, quorum'],
   ];
@@ -862,7 +863,7 @@ async function tsLogin(useKey){
       document.getElementById('ts-auth-link').href = r.auth_url;
       document.getElementById('ts-auth-box').style.display = '';
       toast('Browser sign-in link ready! Click "Open Tailscale Login →"','ok');
-      if(!tsPollTimer) tsPollTimer = setInterval(refreshStatus, 4000);
+      if(!tsPollTimer) tsPollTimer = setInterval(()=>{ if(!document.hidden) refreshStatus(); }, 4000);
     } else if(r.tailscale_ip){
       toast(`Tailscale connected: ${r.tailscale_ip}`,'ok');
     } else {
@@ -953,7 +954,7 @@ async function saveEnergyCfg(){
 
 async function saveLoraCfg(){
   const ant = document.getElementById('lora-ant').checked;
-  if(ant && !confirm('Confirm a properly matched external SMA antenna is physically attached to Station G3? Keying the 35 dBm PA unloaded damages the RF stage.')) return;
+  if(ant && !confirm('Confirm a properly matched external SMA antenna is physically attached to the RF transceiver? Keying the PA unloaded damages the RF stage.')) return;
   try{
     await api('/hrpc/v1/setup/config/save', {
       method:'POST',
@@ -1067,8 +1068,9 @@ async function osUpdateApply(){
   }
   await refreshStatus();
   await refreshOsUpdates();
-  setInterval(refreshStatus, 10000);
-  setInterval(refreshOsUpdates, 60000);
+  setInterval(()=>{ if(!document.hidden) refreshStatus(); }, 10000);
+  setInterval(()=>{ if(!document.hidden) refreshOsUpdates(); }, 60000);
+  document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) refreshStatus(); });
 })();
 </script>
 </body>

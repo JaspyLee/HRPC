@@ -467,7 +467,7 @@ impl FleetPanel {
     fn render_fleet_lora_mesh_card(&mut self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         let hosts = collect_lora_hosts(ctx.snap);
         ui.horizontal_wrap(|ui| {
-            ui.heading("LoRa Mesh & Station G3");
+            ui.heading("RF Mesh Radio (Meshtastic)");
             ui.space(6.0);
             badge_pill(
                 ui,
@@ -622,7 +622,7 @@ impl FleetPanel {
     fn render_fleet_energy_card(&self, ui: &mut Ui, ctx: &mut PanelContext<'_>) {
         let hosts = collect_energy_hosts(ctx.snap);
         ui.horizontal_wrap(|ui| {
-            ui.heading("Bluetti Elite 300 / Off-Grid Energy");
+            ui.heading("Off-Grid Power Station & Energy");
             ui.space(6.0);
             badge_pill(
                 ui,
@@ -1362,7 +1362,6 @@ const UPDATE_ADVISOR_IDS: &[&str] = &[
     "lvfs_updates",
     "bazzite_updates",
     "macos_updates",
-    "oem_updates",
 ];
 
 fn advisor_status_method(id: &str) -> &'static str {
@@ -1372,7 +1371,7 @@ fn advisor_status_method(id: &str) -> &'static str {
         "lvfs_updates" => "lvfs_updates.status",
         "bazzite_updates" => "bazzite_updates.status",
         "macos_updates" => "macos_updates.status",
-        _ => "oem_updates.status",
+        _ => "asus_updates.status",
     }
 }
 

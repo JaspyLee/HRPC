@@ -465,13 +465,13 @@ nav button.active{
       <div class="brand">
         <div class="logo">MS</div>
         <div class="brand-text">
-          <div style="font-size:16px">HRPC Model Studio</div>
+          <div style="font-size:16px">HRPC AI Model Studio</div>
           <div class="sub" id="hdr-dir">Loading AI configuration…</div>
         </div>
       </div>
       <div class="hdr-top-actions">
         <button class="btn" id="btn-open-settings" type="button">⚙ Settings <span class="dot-warn" id="settings-key-dot" style="display:none"></span></button>
-        <a class="btn" href="/#ai">← Dashboard</a>
+        <a class="btn" href="/">← Fleet Hub</a>
       </div>
     </div>
     <div class="hdr-bar">
@@ -497,7 +497,7 @@ nav button.active{
     <button data-view="sorter">Smart Sorter</button>
     <button data-view="comfy">ComfyUI Updater</button>
     <button data-view="workflows">Workflows</button>
-    <button data-view="trainer">LoRA Trainer</button>
+    <button data-view="trainer">AI Adapter Trainer</button>
   </nav>
 
   <!-- VIEW 1: LOCAL MODELS -->
@@ -508,8 +508,8 @@ nav button.active{
         <select id="mdl-cat">
           <option value="All">All Categories</option>
           <option value="StableDiffusion">Checkpoints / Diffusion</option>
-          <option value="Lora">LoRAs (incl. LyCORIS &amp; DoRA)</option>
-          <option value="LoraOnly">LoRA Only</option>
+          <option value="Lora">AI Adapters (LoRA / LyCORIS / DoRA)</option>
+          <option value="LoraOnly">AI LoRA Adapter Only</option>
           <option value="LyCORIS">LyCORIS (LoCon / LoHa / LoKr)</option>
           <option value="DoRA">DoRA</option>
           <option value="VAE">VAE</option>
@@ -743,7 +743,7 @@ nav button.active{
     <div class="glass card">
       <div class="row" style="justify-content:space-between">
         <div>
-          <div style="font-weight:700;font-size:15px">Zero-Copy LoRA Trainer Supervisor</div>
+          <div style="font-weight:700;font-size:15px">Zero-Copy AI Adapter Trainer (LoRA)</div>
           <div class="sub" id="trn-summary">Inspecting trainer backends…</div>
         </div>
         <div class="row" id="trn-badges"></div>
@@ -1327,7 +1327,7 @@ function formatModelTypeTag(modelType, category, adapterVariant){
     return `<span class="tag">Checkpoint</span>`;
   }
   if(mtLow === 'lora' || catLow === 'lora'){
-    return `<span class="tag">LoRA</span>`;
+    return `<span class="tag">AI LoRA</span>`;
   }
   if(mtLow === 'textualinversion' || mtLow === 'embedding' || catLow === 'embeddings'){
     return `<span class="tag">Embedding</span>`;
@@ -3126,7 +3126,7 @@ async function pollComfyUpdate(){
 
 function startComfyUpdatePoll(){
   pollComfyUpdate();
-  if(!comfyPollTimer) comfyPollTimer = setInterval(pollComfyUpdate, 1200);
+  if(!comfyPollTimer) comfyPollTimer = setInterval(()=>{ if(!document.hidden) pollComfyUpdate(); }, 1200);
 }
 
 function updateApplyBtn(){

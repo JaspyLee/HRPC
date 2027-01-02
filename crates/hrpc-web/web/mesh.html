@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-<title>HRPC-OS — Off-Grid Mesh &amp; Pocket Link</title>
+<title>HRPC — RF Mesh Radio &amp; Pocket Link</title>
 <style>
 :root{
   --bg0:#050811;--bg1:#0b1224;--glass:rgba(255,255,255,.06);--glass-hi:rgba(255,255,255,.11);
@@ -13,6 +13,7 @@
   --r:18px;
 }
 *{box-sizing:border-box;margin:0;padding:0}
+html,body{overflow-x:clip}
 body{
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
   color:var(--txt);background:
@@ -20,7 +21,7 @@ body{
     radial-gradient(840px 600px at 92% 6%, rgba(167,139,250,.22), transparent 58%),
     radial-gradient(760px 540px at 50% 108%, rgba(52,211,153,.16), transparent 60%),
     linear-gradient(160deg,var(--bg0),var(--bg1));
-  min-height:100vh;padding:14px;line-height:1.42;
+  min-height:100vh;padding:calc(env(safe-area-inset-top,0px) + 12px) max(14px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 28px) max(14px,env(safe-area-inset-left,0px));line-height:1.42;
 }
 .shell{max-width:1380px;margin:0 auto;display:flex;flex-direction:column;gap:14px;padding-bottom:40px}
 .glass{
@@ -289,7 +290,7 @@ tr:hover{background:rgba(255,255,255,.04)}
     <section class="glass card">
       <h3>Live Mesh Chat &amp; Messenger <span class="badge off" id="chat-count">0 msgs</span></h3>
       <div id="tx-lock-banner" class="callout" style="display:none">
-        <strong>RX-Only Safety Interlock:</strong> <code>antenna_confirmed = false</code> blocks TX to protect the Station G3 35 dBm PA. Confirm a matched 915 MHz SMA-Male antenna in <a href="/setup#card-lora">/setup</a> to arm TX.
+        <strong>RX-Only Safety Interlock:</strong> <code>antenna_confirmed = false</code> blocks TX to protect the RF transceiver power amplifier (PA). Confirm a matched 915 MHz SMA-Male antenna in <a href="/setup#card-lora">/setup</a> to arm TX.
       </div>
       <div class="chat-log" id="chat-log"><div class="sub">No text messages received yet.</div></div>
       <div class="row">
@@ -571,8 +572,9 @@ function switchTarget() {
 }
 function toggleAuto() {
   clearInterval(state.autoTimer);
-  if ($('auto-poll').checked) state.autoTimer = setInterval(refreshAll, 5000);
+  if ($('auto-poll').checked) state.autoTimer = setInterval(()=>{ if(!document.hidden) refreshAll(); }, 5000);
 }
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && $('auto-poll')?.checked) refreshAll(); });
 
 function getCenter() {
   const local = state.nodes.find(n => state.status && n.num === state.status.my_node_num);

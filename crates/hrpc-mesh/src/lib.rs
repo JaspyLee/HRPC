@@ -647,7 +647,6 @@ pub async fn forward_rpc(peers: &PeerTable, target: &str, method: &str, params: 
     let timeout = if method.starts_with("update.")
         || method.starts_with("ai.")
         || method.starts_with("lmrunner.")
-        || method.starts_with("oem_updates.")
         || method.starts_with("asus_updates.")
         || method.starts_with("nvidia_updates.")
         || method.starts_with("lvfs_updates.")

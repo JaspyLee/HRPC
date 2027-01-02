@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>HRPC — Guided Fleet Setup</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg0:#050811;--bg1:#0c1324;
+  --glass:rgba(255,255,255,.065);--glass-hi:rgba(255,255,255,.11);--glass-deep:rgba(9,14,28,.94);
+  --border:rgba(255,255,255,.17);--border-hi:rgba(56,189,248,.52);
+  --txt:#f1f5f9;--muted:rgba(226,232,240,.74);--dim:rgba(203,213,225,.54);
+  --cyan:#38bdf8;--violet:#a78bfa;--emerald:#34d399;--amber:#fbbf24;--rose:#fb7185;
+  --r:18px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{overflow-x:clip}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;
+  color:var(--txt);min-height:100vh;line-height:1.45;
+  background:
+    radial-gradient(960px 620px at 10% -10%, rgba(56,189,248,.22), transparent 58%),
+    radial-gradient(880px 600px at 92% 4%, rgba(167,139,250,.20), transparent 56%),
+    radial-gradient(760px 540px at 50% 108%, rgba(52,211,153,.14), transparent 58%),
+    linear-gradient(165deg,var(--bg0),var(--bg1));
+  padding:calc(env(safe-area-inset-top,0px) + 12px) max(14px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 32px) max(14px,env(safe-area-inset-left,0px));
+}
+a{color:inherit;text-decoration:none}
+.shell{max-width:1040px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.glass{
+  background:var(--glass);backdrop-filter:blur(22px) saturate(145%);-webkit-backdrop-filter:blur(22px) saturate(145%);
+  border:1px solid var(--border);border-radius:var(--r);
+  box-shadow:0 12px 38px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.12);
+}
+header{
+  padding:12px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
+}
+.brand{display:flex;align-items:center;gap:11px}
+.logo{
+  width:36px;height:36px;border-radius:11px;display:grid;place-items:center;
+  background:linear-gradient(135deg,#38bdf8,#8b5cf6 60%,#34d399);
+  font-weight:800;font-size:13px;color:#fff;box-shadow:0 6px 20px rgba(56,189,248,.34);
+}
+.sub{font-size:12px;color:var(--muted)}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  padding:8px 13px;border-radius:11px;border:1px solid rgba(255,255,255,.22);
+  background:rgba(255,255,255,.09);color:#f8fafc;font-weight:600;font-size:12.5px;
+  cursor:pointer;min-height:36px;transition:.14s;white-space:nowrap;
+}
+.btn:hover{background:rgba(255,255,255,.17)}
+.btn.primary{background:linear-gradient(135deg,rgba(56,189,248,.46),rgba(139,92,246,.42));border-color:rgba(125,211,252,.65)}
+.btn.good{background:rgba(52,211,153,.20);border-color:rgba(52,211,153,.52);color:#bbf7d0}
+.btn.sm{padding:5px 10px;min-height:30px;font-size:12px}
+.stepper{display:grid;grid-template-columns:repeat(5,1fr);gap:7px;padding:8px}
+@media(max-width:720px){.stepper{grid-template-columns:repeat(2,1fr)}}
+.st{
+  padding:8px 10px;border-radius:12px;border:1px solid rgba(255,255,255,.10);
+  background:rgba(255,255,255,.04);cursor:pointer;display:flex;align-items:center;gap:8px;font-size:12px;font-weight:650;color:var(--muted);
+}
+.st.active{border-color:var(--border-hi);background:rgba(56,189,248,.16);color:#fff}
+.st.done{border-color:rgba(52,211,153,.42);color:#a7f3d0}
+.st .n{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.10);font-size:11px;flex-shrink:0}
+.st.active .n{background:var(--cyan);color:#04101d}
+.st.done .n{background:var(--emerald);color:#041812}
+.card{padding:18px 20px;display:flex;flex-direction:column;gap:14px}
+.card h2{font-size:18px;font-weight:750}
+.roles{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:10px}
+.role{
+  padding:13px;border-radius:14px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);
+  cursor:pointer;display:flex;flex-direction:column;gap:5px;transition:.14s;
+}
+.role:hover{background:rgba(255,255,255,.09)}
+.role.sel{border-color:var(--border-hi);background:rgba(56,189,248,.14);box-shadow:0 0 0 1px rgba(56,189,248,.28)}
+.role b{font-size:13.5px}
+.role span{font-size:11.5px;color:var(--muted)}
+.badge{
+  display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;
+  text-transform:uppercase;letter-spacing:.3px;background:rgba(52,211,153,.18);color:#6ee7b7;border:1px solid rgba(52,211,153,.4);width:fit-content;
+}
+.chips{display:flex;flex-wrap:wrap;gap:7px}
+.chip{
+  padding:6px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.18);
+  background:rgba(255,255,255,.05);font-size:12px;cursor:pointer;color:var(--muted);transition:.12s;
+}
+.chip.on{border-color:rgba(56,189,248,.62);background:rgba(56,189,248,.18);color:#e0f2fe;font-weight:600}
+.field{display:flex;flex-direction:column;gap:5px;flex:1;min-width:220px}
+.field label{font-size:12px;color:var(--muted);font-weight:600}
+input,select{
+  padding:9px 12px;border-radius:11px;border:1px solid rgba(148,163,184,.36);
+  background:rgba(8,14,28,.92);color:#f8fafc;font-size:13.5px;outline:none;width:100%;
+}
+input:focus,select:focus{border-color:var(--cyan);box-shadow:0 0 0 2px rgba(56,189,248,.22)}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
+pre.code{
+  background:rgba(0,0,0,.48);border:1px solid rgba(255,255,255,.13);border-radius:13px;
+  padding:12px 14px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
+  color:#e2e8f0;overflow:auto;max-height:340px;white-space:pre;
+}
+.nav-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(255,255,255,.10)}
+.hidden{display:none!important}
+#toast{
+  position:fixed;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);right:16px;z-index:99;
+  padding:10px 14px;border-radius:12px;font-size:12.5px;display:none;
+  background:rgba(12,18,36,.96);border:1px solid rgba(56,189,248,.5);
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="glass">
+    <div class="brand">
+      <div class="logo">HR</div>
+      <div>
+        <div style="font-size:16px;font-weight:750">HRPC Guided Fleet Setup</div>
+        <div class="sub" id="hw-line">Detecting local machine hardware…</div>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <a class="btn sm" href="/modules">System Modules</a>
+      <a class="btn primary sm" href="/">← Fleet Hub</a>
+    </div>
+  </header>
+
+  <nav class="glass stepper" id="stepper">
+    <div class="st active" onclick="go(0)"><span class="n">1</span>Role</div>
+    <div class="st" onclick="go(1)"><span class="n">2</span>Modules</div>
+    <div class="st" onclick="go(2)"><span class="n">3</span>Mesh &amp; HTTPS</div>
+    <div class="st" onclick="go(3)"><span class="n">4</span>Gaming &amp; AI</div>
+    <div class="st" onclick="go(4)"><span class="n">5</span>Save / Agent</div>
+  </nav>
+
+  <!-- Step 1 -->
+  <section class="glass card" id="step-0">
+    <div>
+      <h2>1. Choose this machine's role</h2>
+      <div class="sub">Determines its default Fleet Hub failover priority and recommended modules. You can change any setting later.</div>
+    </div>
+    <div class="roles" id="role-grid"></div>
+    <div class="nav-foot">
+      <span class="sub" id="role-hint">Detected OS &amp; hardware auto-highlights the best starting fit.</span>
+      <button class="btn primary" onclick="go(1)">Next: Modules →</button>
+    </div>
+  </section>
+
+  <!-- Step 2 -->
+  <section class="glass card hidden" id="step-1">
+    <div>
+      <h2>2. Name &amp; pick modules</h2>
+      <div class="sub">Only enabled modules consume RAM or threads. <b>RF Mesh Radio</b> (Meshtastic 915 MHz hardware) is completely separate from <b>AI LoRA Adapters</b> inside AI Model Studio.</div>
+    </div>
+    <div class="row">
+      <div class="field" style="max-width:340px">
+        <label for="node-name">Friendly Node Name</label>
+        <input id="node-name" placeholder="my-gaming-pc" oninput="renderPreview()" />
+      </div>
+      <div class="field" style="max-width:190px">
+        <label for="hub-prio">Hub Failover Priority</label>
+        <input id="hub-prio" type="number" min="1" max="999" oninput="renderPreview()" />
+      </div>
+    </div>
+    <div>
+      <div class="sub" style="margin-bottom:7px;font-weight:650">Core &amp; Ecosystem Modules</div>
+      <div class="chips" id="mod-chips"></div>
+    </div>
+    <div class="nav-foot">
+      <button class="btn" onclick="go(0)">← Back</button>
+      <button class="btn primary" onclick="go(2)">Next: Mesh &amp; HTTPS →</button>
+    </div>
+  </section>
+
+  <!-- Step 3 -->
+  <section class="glass card hidden" id="step-2">
+    <div>
+      <h2>3. Connect the Fleet Mesh &amp; HTTPS</h2>
+      <div class="sub">Tailscale MagicDNS gives every PC, Mac, handheld, phone, and iPad trusted HTTPS access with zero router port forwarding. Static LAN peers work too if you prefer local-only networking.</div>
+    </div>
+    <div class="sub" id="ts-detect">Tailscale status: checking…</div>
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div class="row" style="justify-content:space-between">
+        <span class="sub" style="font-weight:650">One-time trusted HTTPS Serve (run on this machine)</span>
+        <button class="btn sm" onclick="copyText('tailscale serve --bg --https=443 http://127.0.0.1:7472')">Copy Command</button>
+      </div>
+      <pre class="code" id="ts-cmd">tailscale serve --bg --https=443 http://127.0.0.1:7472</pre>
+      <div class="sub">On Linux, if prompted for sudo once: <code>sudo tailscale set --operator=$USER</code></div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="static-peer">Optional Static LAN Peer (no Tailscale needed)</label>
+        <input id="static-peer" placeholder="e.g. 192.168.1.50:7472" oninput="renderPreview()" />
+      </div>
+      <div class="field" style="max-width:220px">
+        <label for="ts-disc">Tailscale Discovery</label>
+        <select id="ts-disc" onchange="renderPreview()">
+          <option value="true" selected>Enabled (Recommended)</option>
+          <option value="false">Disabled (LAN / static only)</option>
+        </select>
+      </div>
+    </div>
+    <div class="nav-foot">
+      <button class="btn" onclick="go(1)">← Back</button>
+      <button class="btn primary" onclick="go(3)">Next: Gaming &amp; AI →</button>
+    </div>
+  </section>
+
+  <!-- Step 4 -->
+  <section class="glass card hidden" id="step-3">
+    <div>
+      <h2>4. Gaming &amp; Local AI (Optional)</h2>
+      <div class="sub">Leave anything blank to skip it — you can always wire it later inside AI Model Studio, Game Library, or Fleet Hub.</div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="comfy-url">ComfyUI URL (if installed)</label>
+        <input id="comfy-url" placeholder="http://127.0.0.1:8188" oninput="renderPreview()" />
+      </div>
+      <div class="field">
+        <label for="llm-url">Local LLM OpenAI Endpoint (optional)</label>
+        <input id="llm-url" placeholder="http://127.0.0.1:8089" oninput="renderPreview()" />
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="games-dir">Shared Game Library Root (optional)</label>
+        <input id="games-dir" placeholder="D:\Games or ~/Games" oninput="renderPreview()" />
+      </div>
+      <div class="field">
+        <label for="wol-mac">Wired Ethernet MAC for Wake-on-LAN (optional)</label>
+        <input id="wol-mac" placeholder="AA:BB:CC:DD:EE:FF" oninput="renderPreview()" />
+      </div>
+    </div>
+    <div class="nav-foot">
+      <button class="btn" onclick="go(2)">← Back</button>
+      <button class="btn primary" onclick="go(4)">Next: Generate Config →</button>
+    </div>
+  </section>
+
+  <!-- Step 5 -->
+  <section class="glass card hidden" id="step-4">
+    <div>
+      <h2>5. Your ready-to-use <code>hrpc.toml</code> &amp; Agent Prompt</h2>
+      <div class="sub" id="cfg-path-hint">Save this file to your OS HRPC config path, or paste the prompt below to any AI coding agent to apply and verify everything safely.</div>
+    </div>
+    <div class="row" style="justify-content:space-between">
+      <span class="sub" style="font-weight:650">Generated <code>hrpc.toml</code></span>
+      <div style="display:flex;gap:7px">
+        <button class="btn sm" onclick="copyText($('toml-out').textContent)">Copy TOML</button>
+        <button class="btn good sm" onclick="downloadToml()">Download hrpc.toml</button>
+      </div>
+    </div>
+    <pre class="code" id="toml-out"></pre>
+
+    <div class="row" style="justify-content:space-between;margin-top:4px">
+      <span class="sub" style="font-weight:650">Paste to Any AI Agent (Antigravity / Claude Code / Codex / Cursor)</span>
+      <button class="btn primary sm" onclick="copyText($('agent-out').textContent)">Copy Agent Prompt</button>
+    </div>
+    <pre class="code" id="agent-out"></pre>
+
+    <div class="nav-foot">
+      <button class="btn" onclick="go(3)">← Back</button>
+      <a class="btn primary" href="/">Finish &amp; Open Fleet Hub →</a>
+    </div>
+  </section>
+</div>
+<div id="toast"></div>
+<script>
+const $ = id => document.getElementById(id);
+let toastT = null;
+function toast(msg){ const el=$('toast'); el.textContent=msg; el.style.display='block'; clearTimeout(toastT); toastT=setTimeout(()=>el.style.display='none',2800); }
+function copyText(txt){ navigator.clipboard?.writeText(txt).then(()=>toast('Copied!')).catch(()=>toast('Select text manually to copy')); }
+
+const ROLES = [
+  { id:'hub_mini', name:'Always-On Hub / Mini PC', prio:10, tags:['hub-primary','eco'], desc:'Low-power 24/7 host acting as Primary Fleet Hub & eco LLM / archive spool.', mods:['telemetry','power','compute','wire','update','ops','assets','library','mesh_clipboard','fleet_scenes','ambient_aura','power_orchestrator','ai_router','play_continuum','capture_studio','fleet_historian','fleet_doctor','voice_desk'] },
+  { id:'gaming_ai', name:'Primary Gaming & AI Rig', prio:40, tags:['desktop','gpu','ai-forge'], desc:'Fast GPU desktop for ComfyUI, heavy AI models, game library host & streaming.', mods:['telemetry','power','tuning','surfaces','peripherals','av','compute','wire','update','ops','ai','lmrunner','library','mesh_clipboard','fleet_scenes','ambient_aura','power_orchestrator','ai_router','play_continuum','capture_studio','fleet_historian','fleet_doctor','voice_desk'] },
+  { id:'laptop', name:'Portable Laptop / Tablet', prio:30, tags:['portable','ai-director'], desc:'Everyday workstation or AI Director with local chat, save-sync & Hub access.', mods:['telemetry','power','tuning','surfaces','peripherals','av','compute','wire','update','ops','lmrunner','library','mesh_clipboard','fleet_scenes','ambient_aura','power_orchestrator','ai_router','play_continuum','capture_studio','fleet_historian','fleet_doctor','voice_desk'] },
+  { id:'handheld', name:'Gaming Handheld', prio:60, tags:['handheld'], desc:'Battery-aware handheld consumer with synced saves and light controls.', mods:['telemetry','power','tuning','peripherals','compute','wire','update','ops','library','mesh_clipboard','fleet_scenes','play_continuum','capture_studio','fleet_doctor'] },
+  { id:'rpi_edge', name:'Raspberry Pi / Off-Grid Edge', prio:20, tags:['rpi','headless','hub-fallback'], desc:'Ultra-lean always-on Fallback Hub, Wake-on-LAN broker, BLE & RF Mesh Radio.', mods:['telemetry','power','compute','wire','update','ops','wake_broker','net_sentinel','ble_beacon','gpio_bridge','fleet_beacon','lora_mesh','energy'] },
+];
+
+let manifest = null;
+let catalog = [];
+let selRole = ROLES[1];
+let selMods = new Set(selRole.mods);
+let curStep = 0;
+
+function go(n){
+  curStep = n;
+  for(let i=0;i<5;i++) $('step-'+i).classList.toggle('hidden', i!==n);
+  document.querySelectorAll('#stepper .st').forEach((el,i)=>{
+    el.classList.toggle('active', i===n);
+    el.classList.toggle('done', i<n);
+  });
+  if(n===4) renderPreview();
+}
+
+function selectRole(id){
+  const r = ROLES.find(x=>x.id===id);
+  if(!r) return;
+  selRole = r;
+  selMods = new Set(r.mods);
+  $('hub-prio').value = r.prio;
+  renderRoles();
+  renderChips();
+  renderPreview();
+}
+
+function renderRoles(){
+  const os = (manifest?.os||'').toLowerCase();
+  const arch = (manifest?.arch||'').toLowerCase();
+  $('role-grid').innerHTML = ROLES.map(r => {
+    const rec = (os==='macos' && r.id==='hub_mini') || (os==='linux' && arch==='aarch64' && r.id==='rpi_edge') || (os==='windows' && r.id==='gaming_ai');
+    return `<div class="role ${selRole.id===r.id?'sel':''}" onclick="selectRole('${r.id}')">
+      ${rec?'<span class="badge">Best Fit</span>':''}
+      <b>${r.name}</b>
+      <span>${r.desc}</span>
+      <span style="color:var(--dim);margin-top:auto">hub_priority = ${r.prio}</span>
+    </div>`;
+  }).join('');
+}
+
+function renderChips(){
+  const os = (manifest?.os||'').toLowerCase();
+  const items = catalog.length ? catalog : [...selMods].map(id=>({id,name:id,os_support:[os||'windows']}));
+  const compat = items.filter(m => !os || !(m.os_support||[]).length || m.os_support.includes(os));
+  $('mod-chips').innerHTML = compat.map(m => {
+    const on = selMods.has(m.id);
+    return `<button type="button" class="chip ${on?'on':''}" title="${(m.summary||'').replace(/"/g,'&quot;')}" onclick="toggleMod('${m.id}')">${on?'✓ ':''}${m.name || m.id}</button>`;
+  }).join('');
+}
+
+function toggleMod(id){
+  if(selMods.has(id)) selMods.delete(id); else selMods.add(id);
+  renderChips();
+  renderPreview();
+}
+
+function cfgPathForOs(os){
+  if(os==='windows') return '%APPDATA%\\hrpc\\hrpc.toml';
+  if(os==='macos') return '~/Library/Application Support/hrpc/hrpc.toml';
+  return '~/.config/hrpc/hrpc.toml';
+}
+
+function buildToml(){
+  const name = ($('node-name').value || manifest?.hostname || 'my-node').trim();
+  const prio = Number($('hub-prio').value || selRole.prio || 40);
+  const tsDisc = $('ts-disc').value === 'true';
+  const staticPeer = ($('static-peer').value||'').trim();
+  const tags = JSON.stringify(selRole.tags);
+  let out = `# Generated by HRPC Guided Fleet Setup (/welcome)\n[node]\nname = "${name}"\ntags = ${tags}\n\n[mesh]\nlisten = "0.0.0.0:7472"\n\n[mesh.discovery]\ntailscale = ${tsDisc}\nmdns = true\n`;
+  if(staticPeer){
+    out += `\n[[mesh.static_peers]]\nname = "fleet-peer"\naddress = "${staticPeer.split(':')[0]}"\nport = ${Number(staticPeer.split(':')[1]||7472)}\n`;
+  }
+  out += `\n[web]\nenabled = true\nhub_priority = ${prio}\n`;
+  if($('comfy-url').value.trim()){
+    out += `\n# Optional AI endpoint note: ${$('comfy-url').value.trim()}\n`;
+  }
+  if($('games-dir').value.trim()){
+    out += `\n# Shared game library root hint: ${$('games-dir').value.trim()}\n`;
+  }
+  if($('wol-mac').value.trim()){
+    out += `\n# Register this wired MAC on your Wake-on-LAN broker: ${$('wol-mac').value.trim()}\n`;
+  }
+  out += `\n# Enabled modules\n`;
+  const list = [...selMods].sort();
+  for(const id of list){
+    out += `[modules.${id}]\nenabled = true\n`;
+  }
+  return out;
+}
+
+function renderPreview(){
+  const os = (manifest?.os||'').toLowerCase();
+  const arch = (manifest?.arch||'').toLowerCase();
+  $('cfg-path-hint').innerHTML = `Save to <code>${cfgPathForOs(os)}</code> (never overwrite an existing config without backing it up), or paste the prompt below to any AI agent.`;
+  $('toml-out').textContent = buildToml();
+  const mac = $('wol-mac').value.trim();
+  const comfy = $('comfy-url').value.trim();
+  const llm = $('llm-url').value.trim();
+  const games = $('games-dir').value.trim();
+  const prompt = [
+    `Configure this HRPC node using https://raw.githubusercontent.com/JaspyLee/HRPC/main/AGENT_SETUP.md.`,
+    `Detected platform: ${os||'unknown'}/${arch||'unknown'} | Role: ${selRole.name} (hub_priority=${$('hub-prio').value||selRole.prio})`,
+    `Node name: ${($('node-name').value||manifest?.hostname||'my-node').trim()}`,
+    `Config path: ${cfgPathForOs(os)}`,
+    `Target modules: ${[...selMods].sort().join(', ')}`,
+    comfy ? `Wire ComfyUI at: ${comfy}` : null,
+    llm ? `Wire Local LLM endpoint at: ${llm}` : null,
+    games ? `Game Library root: ${games}` : null,
+    mac ? `Register Wake-on-LAN MAC on wake_broker: ${mac}` : null,
+    `Enable Tailscale HTTPS Serve (tailscale serve --bg --https=443 http://127.0.0.1:7472), restart hrpc-edge, and verify http://127.0.0.1:7472/ returns HTTP 200 with 0 degraded modules.`,
+  ].filter(Boolean).join('\n');
+  $('agent-out').textContent = prompt;
+}
+
+function downloadToml(){
+  const blob = new Blob([buildToml()], {type:'text/plain;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'hrpc.toml';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast('Downloaded hrpc.toml');
+}
+
+async function init(){
+  try{ manifest = await (await fetch('/hrpc/v1/manifest')).json(); }catch{}
+  try{ const c = await (await fetch('/hrpc/v1/module-catalog')).json(); catalog = c.modules || []; }catch{}
+  const os = (manifest?.os||'').toLowerCase();
+  const arch = (manifest?.arch||'').toLowerCase();
+  $('hw-line').textContent = manifest
+    ? `${manifest.hostname} • ${manifest.os}/${manifest.arch} • ${manifest.hardware?.cpu||''}`
+    : 'Ready to generate configuration';
+  $('node-name').value = manifest?.hostname || 'my-node';
+  if(os==='macos') selRole = ROLES[0];
+  else if(os==='linux' && arch==='aarch64') selRole = ROLES[4];
+  else selRole = ROLES[1];
+  selMods = new Set(selRole.mods);
+  $('hub-prio').value = selRole.prio;
+  if(manifest?.fleet_dns_name){
+    $('ts-detect').innerHTML = `Tailscale MagicDNS detected: <b style="color:#6ee7b7">${manifest.fleet_dns_name}</b>`;
+  } else {
+    $('ts-detect').textContent = 'Tailscale not detected yet — install Tailscale for zero-config HTTPS across your devices, or enter a static LAN peer below.';
+  }
+  renderRoles();
+  renderChips();
+  renderPreview();
+}
+init();
+</script>
+</body>
+</html>

@@ -624,28 +624,15 @@ fn main() {
                 }
             }
 
-            // Pre-v0.1.36 fallback (e.g. ROG Ally X before it reconnects and upgrades).
-            let mut used_legacy = false;
             if results.is_empty() {
-                let legacy_method = format!("oem_updates.{suffix}");
-                let v: Value = client
-                    .post(format!("{base}/hrpc/v1/call"))
-                    .json(&json!({ "target": target, "method": legacy_method, "params": params }))
-                    .send()
-                    .expect("oem rpc failed")
-                    .json()
-                    .expect("bad rpc response");
-                if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
-                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
-                    std::process::exit(1);
-                }
-                if let Some(data) = v.get("result").cloned() {
-                    results.push(("oem_updates", data));
-                    used_legacy = true;
-                }
+                eprintln!(
+                    "no split update advisor responded on target '{target}' (expected one of: {})",
+                    ADVISORS.join(", ")
+                );
+                std::process::exit(1);
             }
 
-            if suffix == "status" && !results.is_empty() {
+            if suffix == "status" {
                 let first = &results[0].1;
                 let plat = first.get("platform");
                 let vendor = plat.and_then(|p| p.get("vendor")).and_then(|x| x.as_str()).unwrap_or("—");
@@ -667,12 +654,7 @@ fn main() {
                             let upd = p.get("update_count").and_then(|x| x.as_u64()).unwrap_or(0);
                             let chk = p.get("checked_count").and_then(|x| x.as_u64()).unwrap_or(0);
                             let note = p.get("note").and_then(|x| x.as_str()).unwrap_or("");
-                            let prefix = if used_legacy {
-                                format!("  [{st}]")
-                            } else {
-                                format!("  [{id}] [{st}]")
-                            };
-                            println!("{prefix} {lbl}: {upd} update(s) / {chk} checked {}", if note.is_empty() { String::new() } else { format!("({note})") });
+                            println!("  [{id}] [{st}] {lbl}: {upd} update(s) / {chk} checked {}", if note.is_empty() { String::new() } else { format!("({note})") });
                         }
                     }
                     if let Some(items) = data.get("items").and_then(|x| x.as_array()) {
@@ -692,9 +674,6 @@ fn main() {
                         println!("  [{id}] last_error: {err}");
                     }
                 }
-            } else if used_legacy {
-                let (_, data) = results.into_iter().next().unwrap();
-                println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "result": data })).unwrap());
             } else {
                 let mut advisors_map = serde_json::Map::new();
                 for (id, data) in results {

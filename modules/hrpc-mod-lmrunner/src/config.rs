@@ -109,7 +109,7 @@ impl Default for LmRunnerConfig {
             llama_server_bin: String::new(),
             sidecar_dirs: Vec::new(),
             datasets_dir: String::new(),
-            preferred_trainer_peer: "pc-9800x3d-5070".to_string(),
+            preferred_trainer_peer: "auto".to_string(),
             eco_fallback_peer: "mac-mini-m4".to_string(),
             off_grid_offload: true,
             vram_mode_gb: 96,

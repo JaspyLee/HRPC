@@ -246,7 +246,7 @@ pre.log{
         </div>
       </div>
       <div class="glass card hidden" id="card-lora">
-        <h3>LoRa Mesh <span class="badge stopped" id="lr-badge">—</span></h3>
+        <h3>RF Mesh Radio (915 MHz) <span class="badge stopped" id="lr-badge">—</span></h3>
         <div class="big" id="lr-neigh">— neighbors</div>
         <div class="sub" id="lr-node">—</div>
         <div class="kv">
@@ -477,7 +477,7 @@ pre.log{
 <script>
 const $ = id => document.getElementById(id);
 const RPI_EXT_IDS = ['wake_broker','net_sentinel','ble_beacon','gpio_bridge','fleet_beacon'];
-const UPDATE_ADVISOR_IDS = ['asus_updates','nvidia_updates','lvfs_updates','bazzite_updates','macos_updates','oem_updates'];
+const UPDATE_ADVISOR_IDS = ['asus_updates','nvidia_updates','lvfs_updates','bazzite_updates','macos_updates'];
 let nodeCaps = new Set();
 let nodeMods = new Set();
 let fleetAiHosts = [];
@@ -1069,7 +1069,8 @@ async function refreshAll(){
 }
 if(location.hash==='#ai'){ document.querySelector('[data-tab="ai"]').click(); }
 refreshAll();
-setInterval(refreshAll, 2500);
+setInterval(()=>{ if(!document.hidden) refreshAll(); }, 2500);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) refreshAll(); });
 </script>
 </body>
 </html>

@@ -496,7 +496,6 @@ const UPDATE_ADVISOR_IDS: &[&str] = &[
     "lvfs_updates",
     "bazzite_updates",
     "macos_updates",
-    "oem_updates",
 ];
 
 fn merge_advisor_statuses(responses: Vec<Value>) -> Option<Value> {

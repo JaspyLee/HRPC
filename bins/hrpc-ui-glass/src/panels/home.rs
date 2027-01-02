@@ -144,10 +144,10 @@ fn service_badges_for_caps(caps: &[String]) -> Vec<&'static str> {
         out.push("LLM");
     }
     if caps.iter().any(|c| c == "bluetti_elite_300" || c == "energy_telemetry") {
-        out.push("Bluetti");
+        out.push("Energy");
     }
     if caps.iter().any(|c| c == "lora_mesh" || c == "bq_station_g3") {
-        out.push("LoRa");
+        out.push("RF Radio");
     }
     if caps.iter().any(|c| c == "gpu_metal") {
         out.push("Metal");
@@ -407,7 +407,7 @@ impl HomePanel {
         ui.horizontal_wrap(|ui| {
             badge_pill(
                 ui,
-                if relay_on { "Emergency -> LoRa ON" } else { "Emergency -> LoRa OFF" },
+                if relay_on { "Emergency -> RF Radio ON" } else { "Emergency -> RF Radio OFF" },
                 if relay_on { WARN_COLOR } else { Color::gray(0.6) },
             );
             ui.caption(&format!("Gateway: {gw_host}"));
@@ -688,7 +688,7 @@ impl HomePanel {
                 badge_pill(
                     ui,
                     &format!(
-                        "LoRa {} · {} nbrs · RX {} / TX {}",
+                        "RF Radio {} · {} nbrs · RX {} / TX {}",
                         if lr.tx_enabled { "TX Armed" } else { "RX-Only" },
                         lr.neighbor_count,
                         lr.packets_rx,

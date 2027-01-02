@@ -643,7 +643,6 @@ pub fn is_allowed_ai_rpc(method: &str, params: &Value, allow_actions: bool) -> R
         "bazzite_updates.status",
         "macos_updates.status",
         "mac_gaming.status",
-        "oem_updates.status",
         "update.status",
         "wire.status",
         "wire.feed",
@@ -840,7 +839,7 @@ pub async fn run_mesh_ai_agent(
     let sys_prompt = format!(
         "You are HRPC Mesh AI over an ultra-low-bandwidth LoRa link.\n\
 Online fleet nodes:\n{}\n{}\
-Allowed read RPCs: kb.status, kb.snapshot, kb.insights, telemetry.snapshot, power.status, energy.status, lora_mesh.status, lora_mesh.nodes, asus_updates.status, nvidia_updates.status, lvfs_updates.status, bazzite_updates.status, macos_updates.status, mac_gaming.status, oem_updates.status, update.status, wire.status, wire.feed, ai.status, lmrunner.status, modules.list, ops.status.\n\
+Allowed read RPCs: kb.status, kb.snapshot, kb.insights, telemetry.snapshot, power.status, energy.status, lora_mesh.status, lora_mesh.nodes, asus_updates.status, nvidia_updates.status, lvfs_updates.status, bazzite_updates.status, macos_updates.status, mac_gaming.status, update.status, wire.status, wire.feed, ai.status, lmrunner.status, modules.list, ops.status.\n\
 {}\n\
 RULES:\n\
 1) To inspect a node or run an allowed command, reply ONLY with JSON: {{\"tool\":{{\"target\":\"<node_name|local>\",\"method\":\"<rpc>\",\"params\":{{}}}}}}\n\
@@ -1003,7 +1002,7 @@ button{background:#16324f;cursor:pointer}b{color:#38bdf8}.ok{color:#6ee7b7}.er{c
 
     h.push_str(
         "<form method=post action=/m/ai/ask style=margin:6px 0>\
-<input name=prompt placeholder=\"Ask fleet LLM (e.g. power on Jaspers_PC & EL300)...\" style=width:68% required> \
+<input name=prompt placeholder=\"Ask fleet LLM (e.g. fleet power draw, online nodes, pending updates)...\" style=width:68% required> \
 <label><input type=checkbox name=actions value=1>Act</label> \
 <button type=submit>Ask</button></form>",
     );

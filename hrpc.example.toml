@@ -42,8 +42,52 @@ mdns = true
 [web]
 # Optional embedded Liquid Glass web UI served over the daemon listener
 enabled = true
+# Deterministic Fleet Hub failover priority (lower = preferred Primary Hub):
+#   10 = Always-On Hub / Mini PC   20 = Raspberry Pi Fallback #1
+#   30 = Laptop / Tablet           40 = Standard Desktop   60 = Handheld
+hub_priority = 40
 # Optional Tailscale Serve / reverse proxy public base URL for display in status responses
 public_url = ""
+
+# ---------------------------------------------------------------------------
+# Split Firmware, Driver & OS Update Advisors (auto-detected per hardware/OS)
+# ---------------------------------------------------------------------------
+# [modules.asus_updates]
+# enabled = true
+# poll_interval_hours = 24
+# [modules.nvidia_updates]
+# enabled = true
+# [modules.lvfs_updates]
+# enabled = true
+# [modules.bazzite_updates]
+# enabled = true
+# [modules.macos_updates]
+# enabled = true
+# check_homebrew = true
+
+# ---------------------------------------------------------------------------
+# Cooperative Ecosystem Suite (default-on on desktop/laptop/Mac/handheld; excluded from rpi-minimal)
+# ---------------------------------------------------------------------------
+# [modules.mesh_clipboard]     # Cross-OS clipboard ring buffer + intent chips + secret filtering
+# enabled = true
+# [modules.fleet_scenes]       # One-tap rituals: Couch Co-Op, AI Forge, Eco Night, Off-Grid Survival
+# enabled = true
+# [modules.ambient_aura]       # Quiet-hours-aware room lighting & peripheral status pulses
+# enabled = true
+# [modules.power_orchestrator] # Wake-on-Intent, idle-waste detection & 15A circuit governor
+# enabled = true
+# [modules.ai_router]          # Unified OpenAI-compatible router + durable ComfyUI render spool
+# enabled = true
+# [modules.play_continuum]     # Display-matched Moonlight/local game handoff & save checkpoints
+# enabled = true
+# [modules.capture_studio]     # Bounded screenshot/clip vault + safe ID streaming + remix handoff
+# enabled = true
+# [modules.fleet_historian]    # Rolling JSONL kWh/cost ledger, thermal drift & daily AI Fleet Briefs
+# enabled = true
+# [modules.fleet_doctor]       # Drift detector (duplicate peers, HTTP-only, skew, degraded) + fixes
+# enabled = true
+# [modules.voice_desk]         # Local push-to-talk intent router (scenes, power, wake, render, chat)
+# enabled = true
 
 # ---------------------------------------------------------------------------
 # Opt-in Modules (disabled modules consume zero threads and zero memory)

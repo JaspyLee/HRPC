@@ -188,8 +188,11 @@ pub fn is_compiled_in(id: &str) -> bool {
         "lora_mesh" => cfg!(feature = "lora-mesh"),
         "wire" => cfg!(feature = "wire"),
         "update" => cfg!(feature = "update"),
-        "oem_updates" | "asus_updates" | "nvidia_updates" | "lvfs_updates" | "bazzite_updates"
+        "asus_updates" | "nvidia_updates" | "lvfs_updates" | "bazzite_updates"
         | "macos_updates" => cfg!(feature = "oem-updates"),
+        "mesh_clipboard" | "fleet_scenes" | "ambient_aura" | "power_orchestrator"
+        | "ai_router" | "play_continuum" | "capture_studio" | "fleet_historian"
+        | "fleet_doctor" | "voice_desk" => cfg!(feature = "ecosystem"),
         "telemetry" | "tuning" | "surfaces" | "peripherals" | "av" | "ops" | "ds_bt_mic"
         | "macos_ai" | "mac_gaming" => cfg!(feature = "desktop-hw"),
         "wake_broker" | "net_sentinel" | "ble_beacon" | "gpio_bridge" | "fleet_beacon" => {
