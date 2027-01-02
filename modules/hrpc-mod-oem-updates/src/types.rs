@@ -117,7 +117,7 @@ impl AdvisorKind {
     pub fn is_applicable(self, platform: &OemPlatformInfo) -> bool {
         match self {
             Self::Asus => platform.is_asus(),
-            Self::Nvidia => platform.has_nvidia_gpu(),
+            Self::Nvidia => self.is_os_compatible(&platform.os) && platform.has_nvidia_gpu(),
             Self::Lvfs => platform.os.eq_ignore_ascii_case("linux") && has_binary("fwupdmgr"),
             Self::Bazzite => {
                 platform.os.eq_ignore_ascii_case("linux")
@@ -268,7 +268,8 @@ impl OemPlatformInfo {
         self.gpus
             .iter()
             .any(|g| g.to_ascii_uppercase().contains("NVIDIA"))
-            || std::path::Path::new("/proc/driver/nvidia/version").exists()
+            || (self.os.eq_ignore_ascii_case("linux")
+                && std::path::Path::new("/proc/driver/nvidia/version").exists())
     }
 }
 

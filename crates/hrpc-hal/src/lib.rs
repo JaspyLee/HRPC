@@ -1515,7 +1515,7 @@ pub fn trigger_system_suspend() -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        bazzite::trigger_system_suspend()
+        bazzite::trigger_system_suspend().map(|_| ())
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
