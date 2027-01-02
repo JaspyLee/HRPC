@@ -786,6 +786,20 @@ impl SurfacesPanel {
             .unwrap_or(false);
 
         {
+            let sync_role = st.pointer("/surface_sync/role").and_then(|v| v.as_str());
+            let sync_bcast = st
+                .pointer("/surface_sync/broadcast_enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let sync_active = st
+                .pointer("/surface_sync/active")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let sync_rx = st
+                .pointer("/surface_sync/receiving")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
             ui.horizontal(|ui| {
                 ui.heading("Addressable RGB Controller");
                 ui.space(8.0);
@@ -798,6 +812,21 @@ impl SurfacesPanel {
                         Color::gray(0.6)
                     },
                 );
+                if sync_role == Some("broadcaster") && sync_bcast {
+                    ui.space(6.0);
+                    badge_pill(ui, "SYNC TX", Color::hex(0x38BDF8));
+                } else if sync_role == Some("subscriber") && sync_active {
+                    ui.space(6.0);
+                    badge_pill(
+                        ui,
+                        if sync_rx { "SYNCED" } else { "LISTENING" },
+                        if sync_rx {
+                            Color::hex(0x34D399)
+                        } else {
+                            Color::hex(0x38BDF8)
+                        },
+                    );
+                }
             });
 
             let mut changed = false;
@@ -957,6 +986,18 @@ impl SurfacesPanel {
             .get("rear_detected")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let sync_rx = st
+            .pointer("/surface_sync/receiving")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let z13_modes: &[(&str, &str)] = &[
+            ("Static", "Static"),
+            ("Breathe", "Breathe"),
+            ("ColorCycle", "Color Cycle"),
+            ("Rainbow", "Rainbow"),
+            ("Strobe", "Strobe"),
+            ("SurfaceSync", "Surface Sync"),
+        ];
 
         let presets: &[(&str, [u8; 3])] = &[
             ("Crimson", [255, 32, 32]),
@@ -979,6 +1020,18 @@ impl SurfacesPanel {
                         Color::gray(0.6)
                     },
                 );
+                if aura_mode.eq_ignore_ascii_case("SurfaceSync") {
+                    ui.space(6.0);
+                    badge_pill(
+                        ui,
+                        if sync_rx { "SYNCED" } else { "LISTENING" },
+                        if sync_rx {
+                            Color::hex(0x34D399)
+                        } else {
+                            Color::hex(0x38BDF8)
+                        },
+                    );
+                }
             });
             ui.horizontal_wrap(|ui| {
                 ui.caption("Backlight Level:");
@@ -1001,17 +1054,17 @@ impl SurfacesPanel {
             });
             ui.horizontal_wrap(|ui| {
                 ui.caption("Effect:");
-                for m in ["Static", "Breathe", "ColorCycle", "Rainbow"] {
+                for &(m, label) in z13_modes {
                     let btn = if aura_mode.eq_ignore_ascii_case(m) {
-                        ui.prominent_button(m)
+                        ui.prominent_button(label)
                     } else {
-                        ui.button(m)
+                        ui.button(label)
                     };
                     if btn.clicked() {
                         ctx.client.call_rpc(
                             "surfaces.set_keyboard_rgb",
                             json!({ "mode": m }),
-                            Some(format!("Keyboard mode -> {m}")),
+                            Some(format!("Keyboard mode -> {label}")),
                             true,
                         );
                     }
@@ -1068,20 +1121,32 @@ impl SurfacesPanel {
                         Color::gray(0.6)
                     },
                 );
+                if rear_mode.eq_ignore_ascii_case("SurfaceSync") {
+                    ui.space(6.0);
+                    badge_pill(
+                        ui,
+                        if sync_rx { "SYNCED" } else { "LISTENING" },
+                        if sync_rx {
+                            Color::hex(0x34D399)
+                        } else {
+                            Color::hex(0x38BDF8)
+                        },
+                    );
+                }
             });
             ui.horizontal_wrap(|ui| {
                 ui.caption("Effect:");
-                for m in ["Static", "Breathe", "ColorCycle", "Rainbow"] {
+                for &(m, label) in z13_modes {
                     let btn = if rear_mode.eq_ignore_ascii_case(m) {
-                        ui.prominent_button(m)
+                        ui.prominent_button(label)
                     } else {
-                        ui.button(m)
+                        ui.button(label)
                     };
                     if btn.clicked() {
                         ctx.client.call_rpc(
                             "surfaces.set_rear_rgb",
                             json!({ "mode": m }),
-                            Some(format!("Rear lighting -> {m}")),
+                            Some(format!("Rear lighting -> {label}")),
                             true,
                         );
                     }
