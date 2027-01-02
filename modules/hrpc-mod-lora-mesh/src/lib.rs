@@ -20,10 +20,11 @@ use hrpc_core::{HrpcConfig, HrpcModule};
 use hrpc_proto::{ModuleDescriptor, ModuleState, SlotRole};
 use parking_lot::Mutex;
 use proto::{
-    decode_from_radio, decode_position, decode_telemetry, decode_user_info,
-    encode_to_radio_heartbeat, encode_to_radio_packet, encode_to_radio_want_config, FromRadioEvent,
-    StreamDeframer, BROADCAST_ADDR, PORT_NODEINFO, PORT_POSITION, PORT_PRIVATE_APP, PORT_TELEMETRY,
-    PORT_TEXT_MESSAGE,
+    decode_admin_passkey_and_display, decode_from_radio, decode_position, decode_telemetry,
+    decode_user_info, encode_admin_get_display_config, encode_admin_set_display_config,
+    encode_to_radio_heartbeat, encode_to_radio_packet, encode_to_radio_want_config,
+    patch_display_screen_on_secs, FromRadioEvent, StreamDeframer, BROADCAST_ADDR, PORT_ADMIN,
+    PORT_NODEINFO, PORT_POSITION, PORT_PRIVATE_APP, PORT_TELEMETRY, PORT_TEXT_MESSAGE,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -46,6 +47,11 @@ struct MeshRuntime {
     messages: VecDeque<MeshTextMessage>,
     micro_rpcs: VecDeque<MicroRpcFrame>,
     oled_lines: Vec<String>,
+    local_admin_queue: VecDeque<Vec<u8>>,
+    display_config_raw: Option<Vec<u8>>,
+    saved_screen_on_secs: Option<u32>,
+    admin_session_passkey: Option<Vec<u8>>,
+    screen_off: bool,
     tx_queue: VecDeque<Vec<u8>>,
     next_packet_id: u32,
     next_seq: u16,
@@ -67,6 +73,11 @@ impl Default for MeshRuntime {
             messages: VecDeque::new(),
             micro_rpcs: VecDeque::new(),
             oled_lines: Vec::new(),
+            local_admin_queue: VecDeque::new(),
+            display_config_raw: None,
+            saved_screen_on_secs: None,
+            admin_session_passkey: None,
+            screen_off: false,
             tx_queue: VecDeque::new(),
             next_packet_id: 0x4852_0001,
             next_seq: 1,
@@ -253,12 +264,32 @@ impl LoraMeshModule {
                             }
                         }
                     }
+                    PORT_ADMIN => {
+                        let (pk, disp) = decode_admin_passkey_and_display(&pkt.payload);
+                        if pk.is_some() {
+                            rt.admin_session_passkey = pk;
+                        }
+                        if disp.is_some() {
+                            rt.display_config_raw = disp;
+                        }
+                    }
                     _ => {}
                 }
+            }
+            FromRadioEvent::DisplayConfig(raw) => {
+                rt.display_config_raw = Some(raw);
             }
             FromRadioEvent::ConfigComplete(_) => {
                 rt.config_complete = true;
                 rt.last_rx_epoch_s = Some(now_s);
+                if rt.admin_session_passkey.is_none()
+                    && let Some(my_num) = rt.my_node_num
+                {
+                    let pkt_id = rt.next_packet_id;
+                    rt.next_packet_id = rt.next_packet_id.wrapping_add(1);
+                    rt.local_admin_queue
+                        .push_back(encode_admin_get_display_config(my_num, pkt_id));
+                }
             }
             FromRadioEvent::Rebooted(true) => {
                 rt.config_complete = false;
@@ -319,12 +350,29 @@ impl LoraMeshModule {
                     let mut last_hb = Instant::now();
 
                     while running.load(Ordering::Relaxed) {
+                        // Drain local-only USB-serial admin frames first (zero RF TX; do not bump packets_tx).
+                        let pending_admin: Vec<Vec<u8>> = {
+                            let mut rt = runtime.lock();
+                            rt.local_admin_queue.drain(..).collect()
+                        };
+                        let mut broken = false;
+                        for pkt in pending_admin {
+                            if let Err(e) = tr.send_frame(&pkt) {
+                                let mut rt = runtime.lock();
+                                rt.last_error = Some(e);
+                                broken = true;
+                                break;
+                            }
+                        }
+                        if broken {
+                            break;
+                        }
+
                         // Drain queued outbound TX packets first.
                         let pending: Vec<Vec<u8>> = {
                             let mut rt = runtime.lock();
                             rt.tx_queue.drain(..).collect()
                         };
-                        let mut broken = false;
                         for pkt in pending {
                             if let Err(e) = tr.send_frame(&pkt) {
                                 let mut rt = runtime.lock();
@@ -442,6 +490,10 @@ impl LoraMeshModule {
             "packets_tx": rt.packets_tx,
             "last_rx_epoch_s": rt.last_rx_epoch_s,
             "oled_lines": rt.oled_lines,
+            "screen_off": rt.screen_off,
+            "saved_screen_on_secs": rt.saved_screen_on_secs,
+            "has_display_config": rt.display_config_raw.is_some(),
+            "has_admin_passkey": rt.admin_session_passkey.is_some(),
             "advisories": advisories,
             "last_error": rt.last_error,
             "available_serial_ports": transport::probe_serial_ports(),
@@ -566,6 +618,59 @@ impl HrpcModule for LoraMeshModule {
                     .unwrap_or_default();
                 self.runtime.lock().oled_lines = lines.clone();
                 Ok(json!({ "ok": true, "lines": lines }))
+            }
+            "lora_mesh.set_screen" => {
+                let on = if let Some(off) = params.get("off").and_then(|v| v.as_bool()) {
+                    !off
+                } else {
+                    params.get("on").and_then(|v| v.as_bool()).unwrap_or(false)
+                };
+                let req_secs = params
+                    .get("screen_on_secs")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32);
+
+                let mut rt = self.runtime.lock();
+                if !rt.connected {
+                    return Err("Meshtastic radio is not connected".into());
+                }
+                let my_num = rt
+                    .my_node_num
+                    .ok_or_else(|| "local Meshtastic node num not yet received".to_string())?;
+                let target_secs = if on {
+                    req_secs.or(rt.saved_screen_on_secs).unwrap_or(600)
+                } else {
+                    req_secs.unwrap_or(1).max(1)
+                };
+                let (patched, prev_secs) = patch_display_screen_on_secs(
+                    rt.display_config_raw.as_deref().unwrap_or(&[]),
+                    target_secs,
+                );
+                if !on && rt.saved_screen_on_secs.is_none() {
+                    rt.saved_screen_on_secs = prev_secs.filter(|&s| s > 1).or(Some(600));
+                }
+                rt.display_config_raw = Some(patched.clone());
+                rt.screen_off = !on;
+                let pkt_id = rt.next_packet_id;
+                rt.next_packet_id = rt.next_packet_id.wrapping_add(1);
+                let frame = encode_admin_set_display_config(
+                    my_num,
+                    &patched,
+                    rt.admin_session_passkey.as_deref(),
+                    pkt_id,
+                );
+                // Strictly local USB-serial admin frame (to = my_node_num, hop_limit = 0): no RF TX check.
+                rt.local_admin_queue.push_back(frame);
+                Ok(json!({
+                    "ok": true,
+                    "on": on,
+                    "screen_off": !on,
+                    "screen_on_secs": target_secs,
+                    "saved_screen_on_secs": rt.saved_screen_on_secs,
+                    "my_node_id": MeshNodeInfo::format_id(my_num),
+                    "local_serial_only": true,
+                    "rf_tx": false,
+                }))
             }
             "lora_mesh.send_text" => {
                 let text = params
@@ -831,6 +936,56 @@ mod tests {
             )
             .unwrap();
         assert_eq!(alert["ok"], true);
+    }
+
+    #[test]
+    fn patch_display_screen_on_secs_preserves_other_fields() {
+        // field 1 (varint 600) + field 3 (varint 1, gps_format/bool)
+        let orig = [0x08, 0xD8, 0x04, 0x18, 0x01];
+        let (patched, prev) = patch_display_screen_on_secs(&orig, 1);
+        assert_eq!(prev, Some(600));
+        assert_eq!(patched, vec![0x18, 0x01, 0x08, 0x01]);
+
+        let (restored, prev2) = patch_display_screen_on_secs(&patched, prev.unwrap());
+        assert_eq!(prev2, Some(1));
+        assert_eq!(restored, vec![0x18, 0x01, 0x08, 0xD8, 0x04]);
+    }
+
+    #[test]
+    fn set_screen_works_in_rx_only_mode_without_rf_tx() {
+        let m = LoraMeshModule::new(LoraMeshConfig {
+            transport: "mock".into(),
+            antenna_confirmed: false,
+            ..Default::default()
+        });
+        {
+            let mut rt = m.runtime.lock();
+            rt.connected = true;
+            rt.my_node_num = Some(0x3FB5_D308);
+            rt.display_config_raw = Some(vec![0x08, 0xAC, 0x02, 0x18, 0x01]); // screen_on_secs=300
+        }
+        let off = m
+            .handle_rpc("lora_mesh.set_screen", json!({ "on": false }))
+            .unwrap();
+        assert_eq!(off["ok"], true);
+        assert_eq!(off["screen_off"], true);
+        assert_eq!(off["screen_on_secs"], 1);
+        assert_eq!(off["saved_screen_on_secs"], 300);
+        assert_eq!(off["local_serial_only"], true);
+        assert_eq!(off["rf_tx"], false);
+        {
+            let rt = m.runtime.lock();
+            assert_eq!(rt.packets_tx, 0);
+            assert_eq!(rt.local_admin_queue.len(), 1);
+            assert!(rt.tx_queue.is_empty());
+        }
+        let on = m
+            .handle_rpc("lora_mesh.set_screen", json!({ "on": true }))
+            .unwrap();
+        assert_eq!(on["ok"], true);
+        assert_eq!(on["screen_off"], false);
+        assert_eq!(on["screen_on_secs"], 300);
+        assert_eq!(m.runtime.lock().packets_tx, 0);
     }
 
     #[test]

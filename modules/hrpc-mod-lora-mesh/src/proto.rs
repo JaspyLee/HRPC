@@ -11,8 +11,10 @@ pub const BROADCAST_ADDR: u32 = 0xFFFF_FFFF;
 pub const PORT_TEXT_MESSAGE: u32 = 1;
 pub const PORT_POSITION: u32 = 3;
 pub const PORT_NODEINFO: u32 = 4;
+pub const PORT_ADMIN: u32 = 6;
 pub const PORT_TELEMETRY: u32 = 67;
 pub const PORT_PRIVATE_APP: u32 = 256;
+pub const CONFIG_TYPE_DISPLAY: u32 = 4;
 
 /// Wraps a serialized `ToRadio` protobuf payload in Meshtastic's 4-byte stream header.
 pub fn frame_encode(payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -256,6 +258,7 @@ pub struct DecodedMeshPacket {
 pub enum FromRadioEvent {
     MyInfo { my_node_num: u32, reboot_count: u32 },
     NodeInfo(MeshNodeInfo),
+    DisplayConfig(Vec<u8>),
     Packet(DecodedMeshPacket),
     ConfigComplete(u32),
     Rebooted(bool),
@@ -482,6 +485,12 @@ pub fn decode_from_radio(buf: &[u8]) -> Result<FromRadioEvent, String> {
                     read_len_delim(buf, &mut pos)?,
                 )?));
             }
+            (5, 2) => {
+                let cfg_bytes = read_len_delim(buf, &mut pos)?;
+                if let Some(display) = extract_display_from_config(cfg_bytes) {
+                    return Ok(FromRadioEvent::DisplayConfig(display));
+                }
+            }
             (7, 0) => {
                 return Ok(FromRadioEvent::ConfigComplete(
                     read_varint(buf, &mut pos)? as u32,
@@ -494,6 +503,113 @@ pub fn decode_from_radio(buf: &[u8]) -> Result<FromRadioEvent, String> {
         }
     }
     Ok(FromRadioEvent::Other(last_field))
+}
+
+fn extract_display_from_config(buf: &[u8]) -> Option<Vec<u8>> {
+    let mut pos = 0;
+    while pos < buf.len() {
+        let tag = read_varint(buf, &mut pos).ok()?;
+        let (field, wt) = ((tag >> 3) as u32, (tag & 0x7) as u8);
+        match (field, wt) {
+            (5, 2) => {
+                return read_len_delim(buf, &mut pos).ok().map(|b| b.to_vec());
+            }
+            _ => skip_field(buf, &mut pos, wt).ok()?,
+        }
+    }
+    None
+}
+
+/// Extracts `session_passkey` (field 101) and `DisplayConfig` (inside `get_config_response` field 6 -> 5)
+/// from a Meshtastic `AdminMessage`.
+pub fn decode_admin_passkey_and_display(buf: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let mut passkey = None;
+    let mut display = None;
+    let mut pos = 0;
+    while pos < buf.len() {
+        let Ok(tag) = read_varint(buf, &mut pos) else {
+            break;
+        };
+        let (field, wt) = ((tag >> 3) as u32, (tag & 0x7) as u8);
+        match (field, wt) {
+            (6, 2) => {
+                if let Ok(cfg_bytes) = read_len_delim(buf, &mut pos)
+                    && let Some(d) = extract_display_from_config(cfg_bytes)
+                {
+                    display = Some(d);
+                }
+            }
+            (101, 2) => {
+                if let Ok(pk) = read_len_delim(buf, &mut pos) {
+                    passkey = Some(pk.to_vec());
+                }
+            }
+            _ => {
+                if skip_field(buf, &mut pos, wt).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    (passkey, display)
+}
+
+/// Preserves all existing `DisplayConfig` fields verbatim while updating field 1 (`screen_on_secs`).
+/// Returns `(patched_display_proto, previous_screen_on_secs)`.
+pub fn patch_display_screen_on_secs(
+    existing_display_proto: &[u8],
+    screen_on_secs: u32,
+) -> (Vec<u8>, Option<u32>) {
+    let mut out = Vec::with_capacity(existing_display_proto.len() + 8);
+    let mut prev_secs: Option<u32> = None;
+    let mut pos = 0;
+    while pos < existing_display_proto.len() {
+        let start = pos;
+        let Ok(tag) = read_varint(existing_display_proto, &mut pos) else {
+            break;
+        };
+        let (field, wt) = ((tag >> 3) as u32, (tag & 0x7) as u8);
+        if field == 1 && wt == 0 {
+            if let Ok(v) = read_varint(existing_display_proto, &mut pos) {
+                prev_secs = Some(v as u32);
+            } else {
+                break;
+            }
+        } else if skip_field(existing_display_proto, &mut pos, wt).is_ok() {
+            out.extend_from_slice(&existing_display_proto[start..pos]);
+        } else {
+            break;
+        }
+    }
+    write_uint32(&mut out, 1, screen_on_secs);
+    (out, prev_secs)
+}
+
+/// Local-only (`to = my_node_num, hop_limit = 0, want_ack = false`) `AdminMessage.get_config_request = DISPLAY_CONFIG`.
+pub fn encode_admin_get_display_config(my_node_num: u32, packet_id: u32) -> Vec<u8> {
+    let mut admin = Vec::with_capacity(8);
+    write_uint32(&mut admin, 5, CONFIG_TYPE_DISPLAY);
+    encode_to_radio_packet(my_node_num, 0, PORT_ADMIN, &admin, packet_id, false, 0)
+}
+
+/// Local-only (`to = my_node_num, hop_limit = 0, want_ack = false`) `AdminMessage.set_config.display`.
+pub fn encode_admin_set_display_config(
+    my_node_num: u32,
+    display_proto: &[u8],
+    session_passkey: Option<&[u8]>,
+    packet_id: u32,
+) -> Vec<u8> {
+    let mut cfg = Vec::with_capacity(display_proto.len() + 4);
+    write_bytes(&mut cfg, 5, display_proto);
+
+    let mut admin = Vec::with_capacity(cfg.len() + 16);
+    write_bytes(&mut admin, 34, &cfg);
+    if let Some(pk) = session_passkey
+        && !pk.is_empty()
+    {
+        write_bytes(&mut admin, 101, pk);
+    }
+    encode_to_radio_packet(my_node_num, 0, PORT_ADMIN, &admin, packet_id, false, 0)
 }
 
 // --- Test / Mock Builders (also used by `MockRadioTransport`) ---
