@@ -67,6 +67,35 @@ struct TierEndpoint {
     est_wall_w: u32,
 }
 
+fn resolve_lmrunner_chat_url(
+    status: Option<&Value>,
+    is_local: bool,
+    peer_addr: &str,
+    peer_port: u16,
+) -> String {
+    if is_local {
+        if let Some(base) = status
+            .and_then(|v| v.get("active_openai_url"))
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return format!("{}/chat/completions", base.trim_end_matches('/'));
+        }
+        return "http://127.0.0.1:7472/proxy/openai/v1/chat/completions".to_string();
+    }
+    if let Some(base) = status
+        .and_then(|v| v.get("fleet_openai_url"))
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format!("{}/chat/completions", base.trim_end_matches('/'));
+    }
+    let port = if peer_port == 0 { 7472 } else { peer_port };
+    format!("http://{peer_addr}:{port}/proxy/openai/v1/chat/completions")
+}
+
 pub struct AiRouterModule {
     ctx: EcosystemContext,
     path: Option<PathBuf>,
@@ -116,11 +145,15 @@ impl AiRouterModule {
             });
         }
         if self.ctx.local_has_module("lmrunner") {
+            let st = self
+                .ctx
+                .call_local("lmrunner.status", json!({}))
+                .ok();
             tiers.push(TierEndpoint {
                 tier: "heavy".into(),
                 node: self.ctx.hostname.clone(),
                 module: "lmrunner".into(),
-                chat_url: "http://127.0.0.1:8089/v1/chat/completions".into(),
+                chat_url: resolve_lmrunner_chat_url(st.as_ref(), true, "127.0.0.1", 7472),
                 est_wall_w: 45,
             });
         }
@@ -135,17 +168,15 @@ impl AiRouterModule {
                 });
             }
             if EcosystemContext::peer_has_module(&p, "lmrunner") {
-                let port = self
+                let st = self
                     .ctx
                     .call_peer(&p.name, "lmrunner.status", json!({}), 1800)
-                    .ok()
-                    .and_then(|v| v.get("port").and_then(|x| x.as_u64()))
-                    .unwrap_or(8089);
+                    .ok();
                 tiers.push(TierEndpoint {
                     tier: "heavy".into(),
                     node: p.name.clone(),
                     module: "lmrunner".into(),
-                    chat_url: format!("http://{}:{port}/v1/chat/completions", p.address),
+                    chat_url: resolve_lmrunner_chat_url(st.as_ref(), false, &p.address, p.port),
                     est_wall_w: 45,
                 });
             }
@@ -480,5 +511,27 @@ mod tests {
         let id = r["job"]["id"].as_str().unwrap().to_string();
         let c = m.handle_rpc("ai_router.spool_cancel", json!({ "id": id })).unwrap();
         assert_eq!(c["cancelled"], true);
+    }
+
+    #[test]
+    fn resolve_lmrunner_chat_url_prefers_active_openai_and_proxy() {
+        let local_st = json!({ "active_openai_url": "http://127.0.0.1:13305/api/v1" });
+        assert_eq!(
+            resolve_lmrunner_chat_url(Some(&local_st), true, "127.0.0.1", 7472),
+            "http://127.0.0.1:13305/api/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_lmrunner_chat_url(None, true, "127.0.0.1", 7472),
+            "http://127.0.0.1:7472/proxy/openai/v1/chat/completions"
+        );
+        let peer_st = json!({ "fleet_openai_url": "http://100.104.85.38:7472/proxy/openai/v1" });
+        assert_eq!(
+            resolve_lmrunner_chat_url(Some(&peer_st), false, "100.104.85.38", 7472),
+            "http://100.104.85.38:7472/proxy/openai/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_lmrunner_chat_url(None, false, "100.104.85.38", 0),
+            "http://100.104.85.38:7472/proxy/openai/v1/chat/completions"
+        );
     }
 }

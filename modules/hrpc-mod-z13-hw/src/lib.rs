@@ -41,6 +41,70 @@ pub fn is_asus_portable_hardware() -> bool {
     }
 }
 
+#[cfg(target_os = "windows")]
+mod keep_awake {
+    use std::sync::mpsc;
+    use windows::Win32::System::Power::{
+        SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+        EXECUTION_STATE,
+    };
+
+    pub(crate) fn compute_execution_state_flags(
+        keep_awake: bool,
+        display_required: bool,
+    ) -> EXECUTION_STATE {
+        match (keep_awake, display_required) {
+            (true, true) => ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+            (true, false) => ES_CONTINUOUS | ES_SYSTEM_REQUIRED,
+            (false, _) => ES_CONTINUOUS,
+        }
+    }
+
+    pub(crate) struct KeepAwakeController {
+        tx: crossbeam_channel::Sender<(bool, bool, Option<mpsc::SyncSender<()>>)>,
+    }
+
+    impl KeepAwakeController {
+        pub(crate) fn new() -> Self {
+            let (tx, rx) =
+                crossbeam_channel::unbounded::<(bool, bool, Option<mpsc::SyncSender<()>>)>();
+            let _ = std::thread::Builder::new()
+                .name("hrpc-z13-keep-awake".into())
+                .stack_size(128 * 1024)
+                .spawn(move || {
+                    while let Ok((keep_awake, display_required, ack)) = rx.recv() {
+                        let flags = compute_execution_state_flags(keep_awake, display_required);
+                        unsafe {
+                            let _ = SetThreadExecutionState(flags);
+                        }
+                        if let Some(done) = ack {
+                            let _ = done.send(());
+                        }
+                    }
+                    unsafe {
+                        let _ = SetThreadExecutionState(ES_CONTINUOUS);
+                    }
+                });
+            Self { tx }
+        }
+
+        pub(crate) fn set(&self, keep_awake: bool, display_required: bool, sync: bool) {
+            if sync {
+                let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+                if self
+                    .tx
+                    .send((keep_awake, display_required, Some(ack_tx)))
+                    .is_ok()
+                {
+                    let _ = ack_rx.recv_timeout(std::time::Duration::from_millis(500));
+                }
+            } else {
+                let _ = self.tx.send((keep_awake, display_required, None));
+            }
+        }
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn register_z13_modules(
     _mgr: &ModuleManager,
@@ -81,9 +145,15 @@ pub fn register_z13_modules(
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
-    use windows::Win32::System::Power::{
-        SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
-    };
+
+    #[derive(Debug, Clone)]
+    struct HeadlessSavedState {
+        prev_kb_brightness: u8,
+        prev_rear_mode: AuraMode,
+        prev_rear_color: [u8; 3],
+        prev_aura_speed: AuraSpeed,
+        prev_keep_awake: bool,
+    }
 
     struct Z13Hub {
         sys_info: SystemInfo,
@@ -99,6 +169,11 @@ pub fn register_z13_modules(
         updates_cache: Arc<Mutex<updates::UpdatesSnapshot>>,
         updates_loading: Arc<AtomicBool>,
         keep_awake: AtomicBool,
+        keep_awake_display: AtomicBool,
+        keep_awake_ctrl: keep_awake::KeepAwakeController,
+        ai_headless: AtomicBool,
+        headless_rgb_dimmed: AtomicBool,
+        headless_saved: Mutex<Option<HeadlessSavedState>>,
         power_mod: Arc<PowerModule>,
         active_interval_ms: u64,
         idle_interval_ms: u64,
@@ -170,6 +245,11 @@ pub fn register_z13_modules(
                 updates_cache: Arc::new(Mutex::new(updates::UpdatesSnapshot::default())),
                 updates_loading: Arc::new(AtomicBool::new(false)),
                 keep_awake: AtomicBool::new(init_keep_awake),
+                keep_awake_display: AtomicBool::new(false),
+                keep_awake_ctrl: keep_awake::KeepAwakeController::new(),
+                ai_headless: AtomicBool::new(false),
+                headless_rgb_dimmed: AtomicBool::new(false),
+                headless_saved: Mutex::new(None),
                 power_mod,
                 active_interval_ms,
                 idle_interval_ms,
@@ -185,15 +265,96 @@ pub fn register_z13_modules(
         }
 
         fn apply_keep_awake(&self, on: bool) {
+            self.apply_keep_awake_mode(on, false, false);
+        }
+
+        fn apply_keep_awake_mode(&self, on: bool, display_required: bool, sync: bool) {
+            let disp = on && display_required;
             self.keep_awake.store(on, Ordering::SeqCst);
-            let flags = if on {
-                ES_CONTINUOUS | ES_SYSTEM_REQUIRED
-            } else {
-                ES_CONTINUOUS
-            };
-            unsafe {
-                SetThreadExecutionState(flags);
+            self.keep_awake_display.store(disp, Ordering::SeqCst);
+            self.keep_awake_ctrl.set(on, disp, sync);
+        }
+
+        fn restore_headless_overlays(&self) -> bool {
+            self.headless_rgb_dimmed.store(false, Ordering::SeqCst);
+            if !self.ai_headless.swap(false, Ordering::SeqCst) {
+                return false;
             }
+            if let Some(saved) = self.headless_saved.lock().take() {
+                let _ = hid::set_keyboard_brightness(saved.prev_kb_brightness);
+                if saved.prev_rear_mode != AuraMode::SurfaceSync {
+                    let _ = hid::apply_rear_window_aura(
+                        saved.prev_rear_mode,
+                        saved.prev_aura_speed,
+                        saved.prev_rear_color,
+                    );
+                }
+                self.apply_keep_awake_mode(saved.prev_keep_awake, false, false);
+            } else {
+                let want = self.cfg.lock().keep_awake;
+                self.apply_keep_awake_mode(want, false, false);
+            }
+            true
+        }
+
+        fn enter_ai_headless(&self, dim_rgb: bool) -> Result<Value, String> {
+            let vdd_ready = display::query_builtin_display_state().vdd_backend.is_available();
+            if self.ai_headless.load(Ordering::SeqCst) {
+                return Ok(json!({
+                    "ok": true,
+                    "ai_headless": true,
+                    "rgb_dimmed": dim_rgb,
+                    "keep_awake_display_required": self.keep_awake_display.load(Ordering::Relaxed),
+                    "vdd_ready": vdd_ready,
+                    "message": "AI Headless mode already active",
+                }));
+            }
+
+            let saved = {
+                let c = self.cfg.lock();
+                HeadlessSavedState {
+                    prev_kb_brightness: c.keyboard_brightness,
+                    prev_rear_mode: c.rear_mode,
+                    prev_rear_color: c.rear_color,
+                    prev_aura_speed: c.aura_speed,
+                    prev_keep_awake: self.keep_awake.load(Ordering::SeqCst),
+                }
+            };
+            *self.headless_saved.lock() = Some(saved);
+            self.ai_headless.store(true, Ordering::SeqCst);
+            self.headless_rgb_dimmed.store(dim_rgb, Ordering::SeqCst);
+            self.apply_keep_awake_mode(true, true, true);
+
+            if dim_rgb {
+                let _ = hid::set_keyboard_brightness(0);
+                let _ = hid::apply_rear_window_aura(AuraMode::Static, AuraSpeed::Normal, [0, 0, 0]);
+            }
+
+            match display::set_internal_display_enabled(false) {
+                Ok(msg) => Ok(json!({
+                    "ok": true,
+                    "ai_headless": true,
+                    "rgb_dimmed": dim_rgb,
+                    "keep_awake_display_required": true,
+                    "vdd_ready": vdd_ready,
+                    "message": msg,
+                })),
+                Err(e) => {
+                    self.restore_headless_overlays();
+                    Err(e)
+                }
+            }
+        }
+
+        fn exit_ai_headless(&self) -> Result<Value, String> {
+            self.restore_headless_overlays();
+            let msg = display::set_internal_display_enabled(true)?;
+            let _ = display::cancel_display_off_guard_sync(Duration::from_millis(1500));
+            Ok(json!({
+                "ok": true,
+                "ai_headless": false,
+                "message": msg,
+            }))
         }
 
         fn apply_mode(&self, mode: PerformanceMode) -> Value {
@@ -493,6 +654,14 @@ pub fn register_z13_modules(
                             battery_charge_w,
                             ..Default::default()
                         });
+
+                        // Auto-exit AI Headless on low battery (<= 20%) so an unplugged Z13 never drains holding ES_DISPLAY_REQUIRED.
+                        if hub.ai_headless.load(Ordering::Relaxed)
+                            && snap.power_source == PowerSource::Battery
+                            && snap.battery_percent.is_some_and(|p| p <= 20)
+                        {
+                            let _ = hub.exit_ai_headless();
+                        }
 
                         // Auto-switch performance/refresh profile on AC / USB-C PD / Battery transitions (Active slot only).
                         if hub.telemetry_active.load(Ordering::Relaxed)
@@ -1020,6 +1189,7 @@ pub fn register_z13_modules(
                 "display_hz".into(),
                 "display_overdrive".into(),
                 "panel_power_off".into(),
+                "ai_headless".into(),
             ]
         }
         fn state(&self) -> ModuleState {
@@ -1038,6 +1208,8 @@ pub fn register_z13_modules(
         }
         fn stop(&self) -> Result<(), String> {
             self.running.store(false, Ordering::Relaxed);
+            let _ = self.hub.exit_ai_headless();
+            let _ = display::cancel_display_off_guard_sync(Duration::from_millis(1500));
             Ok(())
         }
         fn acquire_exclusive(&self) -> Result<(), String> {
@@ -1046,6 +1218,8 @@ pub fn register_z13_modules(
         }
         fn yield_exclusive(&self) -> Result<(), String> {
             *self.role.lock() = SlotRole::Standby;
+            let _ = self.hub.exit_ai_headless();
+            let _ = display::cancel_display_off_guard_sync(Duration::from_millis(1500));
             Ok(())
         }
         fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -1086,6 +1260,7 @@ pub fn register_z13_modules(
                         "auto_refresh_rate": c.auto_refresh_rate,
                         "overdrive_supported": self.hub.overdrive_supported,
                         "overdrive": od_state,
+                        "ai_headless": self.hub.ai_headless.load(Ordering::Relaxed),
                     }))
                 }
                 "av.toggle_hz" => {
@@ -1124,6 +1299,27 @@ pub fn register_z13_modules(
                     let want_on = display::is_display_powered_off() || !st.internal_active;
                     let msg = display::set_internal_display_enabled(want_on)?;
                     Ok(json!({ "ok": true, "enabled": want_on, "message": msg }))
+                }
+                "av.ai_headless_enter" => {
+                    let dim_rgb = params
+                        .get("dim_rgb")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    self.hub.enter_ai_headless(dim_rgb)
+                }
+                "av.ai_headless_exit" => self.hub.exit_ai_headless(),
+                "av.ai_headless_status" => {
+                    let b = display::query_builtin_display_state();
+                    Ok(json!({
+                        "ok": true,
+                        "ai_headless": self.hub.ai_headless.load(Ordering::Relaxed),
+                        "powered_off": display::is_display_powered_off(),
+                        "internal_active": b.internal_active,
+                        "vdd_ready": b.vdd_backend.is_available(),
+                        "vdd_label": b.vdd_backend.label(),
+                        "keep_awake": self.hub.keep_awake.load(Ordering::Relaxed),
+                        "keep_awake_display_required": self.hub.keep_awake_display.load(Ordering::Relaxed),
+                    }))
                 }
                 "av.set_overdrive" => {
                     let enabled = params
@@ -1229,6 +1425,13 @@ pub fn register_z13_modules(
                         };
                         if !kb_on && !rear_on {
                             break;
+                        }
+                        if hub.headless_rgb_dimmed.load(Ordering::Relaxed) {
+                            let _ = rx.recv_latest();
+                            last_kb = None;
+                            last_rear = None;
+                            std::thread::sleep(Duration::from_millis(120));
+                            continue;
                         }
                         if let Some(frame) = rx.recv_latest() {
                             last_rx = Instant::now();
@@ -1921,6 +2124,8 @@ pub fn register_z13_modules(
                     let snap = self.hub.updates_cache.lock();
                     Ok(json!({
                         "keep_awake": self.hub.keep_awake.load(Ordering::Relaxed),
+                        "keep_awake_display_required": self.hub.keep_awake_display.load(Ordering::Relaxed),
+                        "ai_headless": self.hub.ai_headless.load(Ordering::Relaxed),
                         "services_running": running_cnt,
                         "services_total": list.len(),
                         "updates_loading": self.hub.updates_loading.load(Ordering::Relaxed),
@@ -1985,7 +2190,9 @@ pub fn register_z13_modules(
                     Ok(json!({ "started": true }))
                 }
                 "ops.suspend" => {
-                    self.hub.apply_keep_awake(false);
+                    let _ = self.hub.exit_ai_headless();
+                    let _ = display::cancel_display_off_guard_sync(Duration::from_millis(1500));
+                    self.hub.apply_keep_awake_mode(false, false, true);
                     std::thread::Builder::new()
                         .name("hrpc-suspend".into())
                         .spawn(move || {
@@ -2010,6 +2217,12 @@ pub fn register_z13_modules(
     }
 
     let hub = Z13Hub::new(power, hrpc_cfg);
+    let hub_weak = Arc::downgrade(&hub);
+    display::set_display_off_exit_callback(Arc::new(move || {
+        if let Some(h) = hub_weak.upgrade() {
+            h.restore_headless_overlays();
+        }
+    }));
     let summary = HardwareSummary {
         cpu: hub.sys_info.cpu_name.clone(),
         board: hub.sys_info.model.clone(),
@@ -2076,4 +2289,32 @@ pub fn register_z13_modules(
     );
 
     summary
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::keep_awake::{compute_execution_state_flags, KeepAwakeController};
+    use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+
+    #[test]
+    fn execution_state_flags_match_keep_awake_and_display_modes() {
+        assert_eq!(compute_execution_state_flags(false, false), ES_CONTINUOUS);
+        assert_eq!(compute_execution_state_flags(false, true), ES_CONTINUOUS);
+        assert_eq!(
+            compute_execution_state_flags(true, false),
+            ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        );
+        assert_eq!(
+            compute_execution_state_flags(true, true),
+            ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+        );
+    }
+
+    #[test]
+    fn keep_awake_controller_handles_sync_toggle_and_clear() {
+        let ctrl = KeepAwakeController::new();
+        ctrl.set(true, true, true);
+        ctrl.set(true, false, true);
+        ctrl.set(false, false, true);
+    }
 }

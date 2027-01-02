@@ -71,6 +71,59 @@ fn has_active_heavy_workload(compute_status: &Value) -> bool {
         })
 }
 
+fn is_ai_headless_active(av_status: &Value) -> bool {
+    av_status
+        .get("ai_headless")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || av_status
+            .pointer("/builtin_display/powered_off")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+}
+
+fn has_active_lmrunner_workload(lm_status: &Value) -> bool {
+    if lm_status
+        .get("busy")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || lm_status
+            .get("keep_awake_active")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    {
+        return true;
+    }
+    lm_status
+        .get("runners")
+        .and_then(|v| v.as_array())
+        .is_some_and(|runners| {
+            runners.iter().any(|r| {
+                r.pointer("/metrics/busy_slots")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    > 0
+                    || r.pointer("/metrics/requests_processing")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0)
+                        > 0
+            })
+        })
+}
+
+fn has_active_comfy_queue(ai_status: &Value) -> bool {
+    ai_status
+        .get("active_downloads")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        > 0
+        || ai_status
+            .pointer("/comfy_stats/queue_running")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            > 0
+}
+
 fn resolve_wol_target_name(
     target: &str,
     aliases: &[String],
@@ -106,6 +159,18 @@ impl PowerOrchestratorModule {
         if let Some(ref p) = self.path {
             let _ = save_json(p, st);
         }
+    }
+
+    fn target_may_have_module(&self, target: &str, module_id: &str) -> bool {
+        if target.eq_ignore_ascii_case("local") || target.eq_ignore_ascii_case(&self.ctx.hostname) {
+            return self.ctx.local_has_module(module_id);
+        }
+        if let Some(peer) = self.ctx.resolve_peer(target) {
+            if !peer.modules.is_empty() {
+                return EcosystemContext::peer_has_module(&peer, module_id);
+            }
+        }
+        true
     }
 
     fn fetch_wol_targets(&self, broker: &str) -> Vec<String> {
@@ -434,6 +499,35 @@ impl HrpcModule for PowerOrchestratorModule {
                     if heavy_busy {
                         return Err(format!(
                             "refusing to sleep '{target}': active heavy compute workload detected (pass force=true to override)"
+                        ));
+                    }
+
+                    if self.target_may_have_module(target, "av")
+                        && let Ok(av_st) = self.ctx.call_target(target, "av.status", json!({}), 1500)
+                        && is_ai_headless_active(&av_st)
+                    {
+                        return Err(format!(
+                            "refusing to sleep '{target}': AI headless / panel-off mode is active (exit headless or pass force=true to override)"
+                        ));
+                    }
+
+                    if self.target_may_have_module(target, "lmrunner")
+                        && let Ok(lm_st) =
+                            self.ctx
+                                .call_target(target, "lmrunner.status", json!({}), 1500)
+                        && has_active_lmrunner_workload(&lm_st)
+                    {
+                        return Err(format!(
+                            "refusing to sleep '{target}': active LLM inference in lmrunner (pass force=true to override)"
+                        ));
+                    }
+
+                    if self.target_may_have_module(target, "ai")
+                        && let Ok(ai_st) = self.ctx.call_target(target, "ai.status", json!({}), 1500)
+                        && has_active_comfy_queue(&ai_st)
+                    {
+                        return Err(format!(
+                            "refusing to sleep '{target}': active ComfyUI render or download in progress (pass force=true to override)"
                         ));
                     }
 
@@ -935,5 +1029,146 @@ mod tests {
         assert_eq!(res["ok"], json!(true));
         assert_eq!(res["status"], json!("already_online"));
         assert!(woke_names.lock().is_empty());
+    }
+
+    #[test]
+    fn sleep_node_blocks_ai_headless_lmrunner_and_comfy_workloads() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let av_st = Arc::new(Mutex::new(json!({
+            "ai_headless": false,
+            "builtin_display": { "powered_off": false }
+        })));
+        let lm_st = Arc::new(Mutex::new(json!({
+            "busy": false,
+            "keep_awake_active": false,
+            "runners": []
+        })));
+        let ai_st = Arc::new(Mutex::new(json!({
+            "active_downloads": 0,
+            "comfy_stats": { "queue_running": 0 }
+        })));
+        let mgr = Arc::new(ModuleManager::new(SlotRole::Active));
+        mgr.register(
+            Arc::new(MockModule {
+                id: "compute",
+                handler: Arc::new(|_, _| Ok(json!({ "heavy_holder": null, "leases": [] }))),
+            }),
+            true,
+        );
+        mgr.register(
+            Arc::new(MockModule {
+                id: "wake_broker",
+                handler: Arc::new(|_, _| {
+                    Ok(json!({ "ok": true, "targets": [{ "name": "rog-flow-z13" }] }))
+                }),
+            }),
+            true,
+        );
+        mgr.register(
+            Arc::new(MockModule {
+                id: "ops",
+                handler: Arc::new(|_, _| Ok(json!({ "ok": true, "suspending": true }))),
+            }),
+            true,
+        );
+        let av_c = Arc::clone(&av_st);
+        mgr.register(
+            Arc::new(MockModule {
+                id: "av",
+                handler: Arc::new(move |_, _| Ok(av_c.lock().clone())),
+            }),
+            true,
+        );
+        let lm_c = Arc::clone(&lm_st);
+        mgr.register(
+            Arc::new(MockModule {
+                id: "lmrunner",
+                handler: Arc::new(move |_, _| Ok(lm_c.lock().clone())),
+            }),
+            true,
+        );
+        let ai_c = Arc::clone(&ai_st);
+        mgr.register(
+            Arc::new(MockModule {
+                id: "ai",
+                handler: Arc::new(move |_, _| Ok(ai_c.lock().clone())),
+            }),
+            true,
+        );
+
+        let ctx = EcosystemContext {
+            node_id: "n_z13".into(),
+            hostname: "rog-flow-z13".into(),
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            modules: mgr,
+            peers: Arc::new(parking_lot::RwLock::new(Vec::new())),
+            rt: rt.handle().clone(),
+            is_busy: Arc::new(|| false),
+            is_active: Arc::new(AtomicBool::new(true)),
+        };
+        let orch = Arc::new(PowerOrchestratorModule {
+            ctx,
+            path: None,
+            state: Mutex::new(PowerOrchState::default()),
+            running: AtomicBool::new(true),
+        });
+
+        // 1. Idle -> dry_run succeeds
+        let ok = orch
+            .handle_rpc(
+                "power_orchestrator.sleep_node",
+                json!({ "target": "local", "dry_run": true }),
+            )
+            .unwrap();
+        assert_eq!(ok["would_suspend"], json!(true));
+
+        // 2. AI headless active -> blocked
+        *av_st.lock() = json!({
+            "ai_headless": true,
+            "builtin_display": { "powered_off": true }
+        });
+        let err = orch
+            .handle_rpc(
+                "power_orchestrator.sleep_node",
+                json!({ "target": "local", "dry_run": true }),
+            )
+            .unwrap_err();
+        assert!(err.contains("AI headless"));
+        *av_st.lock() = json!({ "ai_headless": false, "builtin_display": { "powered_off": false } });
+
+        // 3. lmrunner busy -> blocked
+        *lm_st.lock() = json!({
+            "busy": false,
+            "keep_awake_active": false,
+            "runners": [{ "id": "gufo", "metrics": { "busy_slots": 1 } }]
+        });
+        let err2 = orch
+            .handle_rpc(
+                "power_orchestrator.sleep_node",
+                json!({ "target": "local", "dry_run": true }),
+            )
+            .unwrap_err();
+        assert!(err2.contains("active LLM inference"));
+        *lm_st.lock() = json!({ "busy": false, "keep_awake_active": false, "runners": [] });
+
+        // 4. ComfyUI queue_running -> blocked (unless force=true)
+        *ai_st.lock() = json!({ "active_downloads": 0, "comfy_stats": { "queue_running": 1 } });
+        let err3 = orch
+            .handle_rpc(
+                "power_orchestrator.sleep_node",
+                json!({ "target": "local", "dry_run": true }),
+            )
+            .unwrap_err();
+        assert!(err3.contains("ComfyUI"));
+        let forced = orch
+            .handle_rpc(
+                "power_orchestrator.sleep_node",
+                json!({ "target": "local", "dry_run": true, "force": true }),
+            )
+            .unwrap();
+        assert_eq!(forced["would_suspend"], json!(true));
     }
 }

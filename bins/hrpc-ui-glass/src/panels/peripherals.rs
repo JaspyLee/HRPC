@@ -316,6 +316,9 @@ impl PeripheralsPanel {
             let powered_off = av
                 .and_then(|v| v.pointer("/builtin_display/powered_off").and_then(|x| x.as_bool()))
                 .unwrap_or(false);
+            let ai_headless = av
+                .and_then(|v| v.get("ai_headless").and_then(|x| x.as_bool()))
+                .unwrap_or(false);
             ui.horizontal_wrap(|ui| {
                 badge_pill(
                     ui,
@@ -326,6 +329,10 @@ impl PeripheralsPanel {
                         Color::hex(0xFBBF24)
                     },
                 );
+                if ai_headless {
+                    ui.space(6.0);
+                    badge_pill(ui, "AI HEADLESS", Color::hex(0x38BDF8));
+                }
                 ui.space(6.0);
                 let lbl = if powered_off {
                     "Wake Built-In Panel"
@@ -339,6 +346,25 @@ impl PeripheralsPanel {
                         Some("Toggled built-in panel".into()),
                         true,
                     );
+                }
+                if ctx.snap.has_capability("ai_headless") {
+                    if ai_headless {
+                        if ui.button("Exit AI Headless").clicked() {
+                            ctx.client.call_rpc(
+                                "av.ai_headless_exit",
+                                json!({}),
+                                Some("Exited AI Headless".into()),
+                                true,
+                            );
+                        }
+                    } else if ui.prominent_button("AI Headless").clicked() {
+                        ctx.client.call_rpc(
+                            "av.ai_headless_enter",
+                            json!({ "dim_rgb": true }),
+                            Some("Entered AI Headless".into()),
+                            true,
+                        );
+                    }
                 }
             });
         }

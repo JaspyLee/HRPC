@@ -1452,6 +1452,7 @@ async fn main() {
     #[cfg(feature = "lmrunner")]
     let lmrunner_mod = {
         let m = LmRunnerModule::new(tokio::runtime::Handle::current(), Arc::clone(&peers));
+        m.attach_compute_arbiter(compute_mod.arbiter().clone());
         modules.register(m.clone(), cfg.module_enabled("lmrunner").unwrap_or(true));
         m
     };

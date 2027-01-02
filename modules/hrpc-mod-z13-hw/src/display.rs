@@ -1,11 +1,13 @@
 //! Win32 internal display refresh-rate control and Solo Panel Power-Off via Virtual Display Driver.
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -124,6 +126,30 @@ static SOLO_OFF_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SOLO_OFF_HWND: AtomicIsize = AtomicIsize::new(0);
 static SOLO_OFF_START_MS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_PARSEC_HANDLE: AtomicIsize = AtomicIsize::new(0);
+static SOLO_OFF_EXIT_CALLBACK: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+pub fn set_display_off_exit_callback(cb: Arc<dyn Fn() + Send + Sync>) {
+    *SOLO_OFF_EXIT_CALLBACK.lock() = Some(cb);
+}
+
+fn notify_display_off_exited() {
+    let cb = SOLO_OFF_EXIT_CALLBACK.lock().clone();
+    if let Some(f) = cb {
+        f();
+    }
+}
+
+pub fn cancel_display_off_guard_sync(timeout: Duration) -> bool {
+    cancel_display_off_guard();
+    let deadline = Instant::now() + timeout;
+    while SOLO_OFF_ACTIVE.load(Ordering::SeqCst) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    true
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DisplayInfo {
@@ -867,6 +893,7 @@ fn start_solo_vdd_panel_off(backend: VirtualDisplayBackend) {
                 run_solo_display_blackout();
             }
             SOLO_OFF_ACTIVE.store(false, Ordering::SeqCst);
+            notify_display_off_exited();
         })
         .ok();
 }
@@ -1031,6 +1058,7 @@ fn start_solo_display_blackout() {
         .spawn(|| {
             run_solo_display_blackout();
             SOLO_OFF_ACTIVE.store(false, Ordering::SeqCst);
+            notify_display_off_exited();
         })
         .ok();
 }

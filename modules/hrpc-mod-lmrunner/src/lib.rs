@@ -14,7 +14,7 @@ pub mod config;
 pub mod runtime;
 
 use config::{fits_vram_mode, LmRunnerConfig};
-use hrpc_core::HrpcModule;
+use hrpc_core::{ComputeArbiter, ComputeLeaseRequest, ComputeTier, HrpcModule};
 use hrpc_mesh::PeerTable;
 use hrpc_proto::{ModuleDescriptor, ModuleState, PeerInfo, SlotRole};
 use parking_lot::Mutex;
@@ -102,6 +102,8 @@ pub struct LmRunnerModule {
     watcher_thread: Mutex<Option<JoinHandle<()>>>,
     slot_tracker: Mutex<HashMap<(u16, i64), (i64, u64, Instant)>>,
     keep_awake_active: AtomicBool,
+    busy_active: AtomicBool,
+    compute_arbiter: std::sync::OnceLock<Arc<ComputeArbiter>>,
     self_weak: Mutex<std::sync::Weak<LmRunnerModule>>,
     peers: PeerTable,
     rt: Handle,
@@ -122,6 +124,8 @@ impl LmRunnerModule {
             watcher_thread: Mutex::new(None),
             slot_tracker: Mutex::new(HashMap::new()),
             keep_awake_active: AtomicBool::new(false),
+            busy_active: AtomicBool::new(false),
+            compute_arbiter: std::sync::OnceLock::new(),
             self_weak: Mutex::new(std::sync::Weak::new()),
             peers,
             rt,
@@ -129,6 +133,10 @@ impl LmRunnerModule {
         });
         *arc.self_weak.lock() = Arc::downgrade(&arc);
         arc
+    }
+
+    pub fn attach_compute_arbiter(&self, arbiter: Arc<ComputeArbiter>) {
+        let _ = self.compute_arbiter.set(arbiter);
     }
 
     fn http(&self) -> &reqwest::blocking::Client {
@@ -193,15 +201,33 @@ impl LmRunnerModule {
                         }
                     }
 
-                    // Keep PC awake when any LLM slot is actively generating.
+                    // Keep PC awake & hold ComputeArbiter lease when any LLM slot is actively generating.
                     tick = tick.wrapping_add(1);
                     if tick % 4 == 0 {
+                        let tel = me.probe_all();
+                        let busy = tel.iter().any(|t| {
+                            t.metrics.busy_slots.unwrap_or(0) > 0
+                                || t.metrics.requests_processing.unwrap_or(0) > 0
+                        });
+                        let prev_busy = me.busy_active.swap(busy, Ordering::SeqCst);
+                        if let Some(arb) = me.compute_arbiter.get() {
+                            if busy {
+                                let _ = arb.acquire(ComputeLeaseRequest {
+                                    id: "lmrunner-active".into(),
+                                    owner_module: "lmrunner".into(),
+                                    tier: ComputeTier::ExclusiveHeavy,
+                                    reserved_mb: 0,
+                                    pid: None,
+                                    binary_hash: None,
+                                    idle_unload_secs: Some(60),
+                                });
+                            } else if prev_busy {
+                                let _ = arb.release("lmrunner-active");
+                            }
+                        }
+
                         let keep_cfg = me.cfg.lock().keep_awake_while_busy;
                         if keep_cfg {
-                            let tel = me.probe_all();
-                            let busy = tel
-                                .iter()
-                                .any(|t| t.metrics.busy_slots.unwrap_or(0) > 0);
                             if me.keep_awake_active.swap(busy, Ordering::SeqCst) != busy {
                                 runtime::set_keep_awake(busy);
                             }
@@ -231,6 +257,11 @@ impl LmRunnerModule {
     fn deactivate_control_plane(&self) {
         self.stop_watcher();
         *self.control_mutex.lock() = None;
+        if self.busy_active.swap(false, Ordering::SeqCst)
+            && let Some(arb) = self.compute_arbiter.get()
+        {
+            let _ = arb.release("lmrunner-active");
+        }
         if self.keep_awake_active.swap(false, Ordering::SeqCst) {
             runtime::set_keep_awake(false);
         }
@@ -606,6 +637,7 @@ impl LmRunnerModule {
             "control_mutex_held": self.control_mutex.lock().is_some(),
             "lemond_online": lemond_online,
             "keep_awake_active": self.keep_awake_active.load(Ordering::Relaxed),
+            "busy": self.busy_active.load(Ordering::Relaxed),
             "openai_compat_active": active_openai.is_some(),
             "active_openai_url": active_openai,
             "models_count": models_count,

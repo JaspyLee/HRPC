@@ -215,6 +215,58 @@ pub fn builtin_scenes() -> Vec<SceneDefinition> {
                 },
             ],
         },
+        SceneDefinition {
+            id: "ai_headless".into(),
+            name: "AI Headless".into(),
+            description: "Power off built-in panel via Virtual Display, dim keyboard/rear RGB, hold display-required keep-awake, and verify AI endpoints.".into(),
+            builtin: true,
+            steps: vec![
+                SceneStep {
+                    target: "capability:ai_headless".into(),
+                    method: "av.ai_headless_enter".into(),
+                    params: json!({ "dim_rgb": true }),
+                    optional: true,
+                },
+                SceneStep {
+                    target: "capability:lmrunner".into(),
+                    method: "lmrunner.status".into(),
+                    params: json!({}),
+                    optional: true,
+                },
+                SceneStep {
+                    target: "capability:ai".into(),
+                    method: "ai.status".into(),
+                    params: json!({}),
+                    optional: true,
+                },
+                SceneStep {
+                    target: "self".into(),
+                    method: "wire.emit".into(),
+                    params: json!({ "code": "SCENE", "priority": "info", "body": "Scene activated: AI Headless" }),
+                    optional: true,
+                },
+            ],
+        },
+        SceneDefinition {
+            id: "ai_headless_exit".into(),
+            name: "Exit AI Headless".into(),
+            description: "Wake built-in panel, restore keyboard/rear RGB lighting, and release display-required keep-awake.".into(),
+            builtin: true,
+            steps: vec![
+                SceneStep {
+                    target: "capability:ai_headless".into(),
+                    method: "av.ai_headless_exit".into(),
+                    params: json!({}),
+                    optional: true,
+                },
+                SceneStep {
+                    target: "self".into(),
+                    method: "wire.emit".into(),
+                    params: json!({ "code": "SCENE", "priority": "info", "body": "Scene activated: Exit AI Headless" }),
+                    optional: true,
+                },
+            ],
+        },
     ]
 }
 
@@ -479,5 +531,30 @@ mod tests {
         assert_eq!(r["ok"], true);
         assert_eq!(r["dry_run"], true);
         assert!(r["steps"].as_array().unwrap().len() >= 4);
+    }
+
+    #[test]
+    fn dry_run_activates_ai_headless_scenes() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = EcosystemContext {
+            node_id: "n1".into(),
+            hostname: "host".into(),
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            modules: Arc::new(ModuleManager::new(SlotRole::Active)),
+            peers: Arc::new(parking_lot::RwLock::new(Vec::new())),
+            rt: rt.handle().clone(),
+            is_busy: Arc::new(|| false),
+            is_active: Arc::new(AtomicBool::new(true)),
+        };
+        let m = FleetScenesModule::new_in_memory(ctx);
+        let enter = m
+            .handle_rpc("fleet_scenes.activate", json!({ "id": "ai_headless", "dry_run": true }))
+            .unwrap();
+        assert_eq!(enter["ok"], true);
+        let exit = m
+            .handle_rpc("fleet_scenes.activate", json!({ "id": "ai_headless_exit", "dry_run": true }))
+            .unwrap();
+        assert_eq!(exit["ok"], true);
     }
 }
