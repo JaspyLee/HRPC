@@ -172,8 +172,10 @@ pub fn register_z13_modules(
         keep_awake_display: AtomicBool,
         keep_awake_ctrl: keep_awake::KeepAwakeController,
         ai_headless: AtomicBool,
+        auto_idle_panel_off: AtomicBool,
         headless_rgb_dimmed: AtomicBool,
         headless_saved: Mutex<Option<HeadlessSavedState>>,
+        last_panel_off_exit: Mutex<Option<Instant>>,
         power_mod: Arc<PowerModule>,
         active_interval_ms: u64,
         idle_interval_ms: u64,
@@ -248,8 +250,10 @@ pub fn register_z13_modules(
                 keep_awake_display: AtomicBool::new(false),
                 keep_awake_ctrl: keep_awake::KeepAwakeController::new(),
                 ai_headless: AtomicBool::new(false),
+                auto_idle_panel_off: AtomicBool::new(false),
                 headless_rgb_dimmed: AtomicBool::new(false),
                 headless_saved: Mutex::new(None),
+                last_panel_off_exit: Mutex::new(None),
                 power_mod,
                 active_interval_ms,
                 idle_interval_ms,
@@ -277,9 +281,12 @@ pub fn register_z13_modules(
 
         fn restore_headless_overlays(&self) -> bool {
             self.headless_rgb_dimmed.store(false, Ordering::SeqCst);
-            if !self.ai_headless.swap(false, Ordering::SeqCst) {
+            let was_manual = self.ai_headless.swap(false, Ordering::SeqCst);
+            let was_auto = self.auto_idle_panel_off.swap(false, Ordering::SeqCst);
+            if !was_manual && !was_auto {
                 return false;
             }
+            *self.last_panel_off_exit.lock() = Some(Instant::now());
             if let Some(saved) = self.headless_saved.lock().take() {
                 let _ = hid::set_keyboard_brightness(saved.prev_kb_brightness);
                 if saved.prev_rear_mode != AuraMode::SurfaceSync {
@@ -297,16 +304,41 @@ pub fn register_z13_modules(
             true
         }
 
-        fn enter_ai_headless(&self, dim_rgb: bool) -> Result<Value, String> {
+        fn enter_panel_off_session(&self, manual_headless: bool, dim_rgb: bool) -> Result<Value, String> {
             let vdd_ready = display::query_builtin_display_state().vdd_backend.is_available();
             if self.ai_headless.load(Ordering::SeqCst) {
                 return Ok(json!({
                     "ok": true,
                     "ai_headless": true,
+                    "auto_idle_panel_off": false,
                     "rgb_dimmed": dim_rgb,
                     "keep_awake_display_required": self.keep_awake_display.load(Ordering::Relaxed),
                     "vdd_ready": vdd_ready,
                     "message": "AI Headless mode already active",
+                }));
+            }
+            if self.auto_idle_panel_off.load(Ordering::SeqCst) {
+                if manual_headless {
+                    self.auto_idle_panel_off.store(false, Ordering::SeqCst);
+                    self.ai_headless.store(true, Ordering::SeqCst);
+                    return Ok(json!({
+                        "ok": true,
+                        "ai_headless": true,
+                        "auto_idle_panel_off": false,
+                        "rgb_dimmed": self.headless_rgb_dimmed.load(Ordering::Relaxed),
+                        "keep_awake_display_required": self.keep_awake_display.load(Ordering::Relaxed),
+                        "vdd_ready": vdd_ready,
+                        "message": "Promoted auto-idle panel-off to AI Headless mode",
+                    }));
+                }
+                return Ok(json!({
+                    "ok": true,
+                    "ai_headless": false,
+                    "auto_idle_panel_off": true,
+                    "rgb_dimmed": dim_rgb,
+                    "keep_awake_display_required": self.keep_awake_display.load(Ordering::Relaxed),
+                    "vdd_ready": vdd_ready,
+                    "message": "Auto-idle panel-off already active",
                 }));
             }
 
@@ -321,7 +353,8 @@ pub fn register_z13_modules(
                 }
             };
             *self.headless_saved.lock() = Some(saved);
-            self.ai_headless.store(true, Ordering::SeqCst);
+            self.ai_headless.store(manual_headless, Ordering::SeqCst);
+            self.auto_idle_panel_off.store(!manual_headless, Ordering::SeqCst);
             self.headless_rgb_dimmed.store(dim_rgb, Ordering::SeqCst);
             self.apply_keep_awake_mode(true, true, true);
 
@@ -333,7 +366,8 @@ pub fn register_z13_modules(
             match display::set_internal_display_enabled(false) {
                 Ok(msg) => Ok(json!({
                     "ok": true,
-                    "ai_headless": true,
+                    "ai_headless": manual_headless,
+                    "auto_idle_panel_off": !manual_headless,
                     "rgb_dimmed": dim_rgb,
                     "keep_awake_display_required": true,
                     "vdd_ready": vdd_ready,
@@ -344,6 +378,10 @@ pub fn register_z13_modules(
                     Err(e)
                 }
             }
+        }
+
+        fn enter_ai_headless(&self, dim_rgb: bool) -> Result<Value, String> {
+            self.enter_panel_off_session(true, dim_rgb)
         }
 
         fn exit_ai_headless(&self) -> Result<Value, String> {
@@ -655,12 +693,55 @@ pub fn register_z13_modules(
                             ..Default::default()
                         });
 
-                        // Auto-exit AI Headless on low battery (<= 20%) so an unplugged Z13 never drains holding ES_DISPLAY_REQUIRED.
-                        if hub.ai_headless.load(Ordering::Relaxed)
+                        // Auto-exit AI Headless on low battery (<= 20%), or auto-idle panel-off immediately on battery.
+                        if (hub.ai_headless.load(Ordering::Relaxed)
                             && snap.power_source == PowerSource::Battery
-                            && snap.battery_percent.is_some_and(|p| p <= 20)
+                            && snap.battery_percent.is_some_and(|p| p <= 20))
+                            || (hub.auto_idle_panel_off.load(Ordering::Relaxed)
+                                && snap.power_source == PowerSource::Battery)
                         {
                             let _ = hub.exit_ai_headless();
+                        } else if snap.power_source != PowerSource::Battery
+                            && hub.telemetry_active.load(Ordering::Relaxed)
+                            && !hub.ai_headless.load(Ordering::Relaxed)
+                            && !hub.auto_idle_panel_off.load(Ordering::Relaxed)
+                            && !display::is_display_powered_off()
+                        {
+                            let cooled_down = hub
+                                .last_panel_off_exit
+                                .lock()
+                                .is_none_or(|t| t.elapsed() >= Duration::from_secs(15));
+                            if cooled_down {
+                                let (enabled, override_secs, dim_rgb) = {
+                                    let c = hub.cfg.lock();
+                                    (
+                                        c.auto_panel_off_on_ac_idle,
+                                        c.auto_panel_off_timeout_secs,
+                                        c.auto_panel_off_dim_rgb,
+                                    )
+                                };
+                                if enabled {
+                                    let win_ac = power::read_windows_display_timeout_secs(true);
+                                    if let Some(trigger_secs) =
+                                        power::compute_effective_idle_trigger_secs(
+                                            override_secs,
+                                            win_ac,
+                                        )
+                                        && let Some(idle_secs) = power::user_idle_secs()
+                                        && idle_secs >= trigger_secs
+                                        && !power::is_fullscreen_or_presentation_active()
+                                    {
+                                        let st = display::query_builtin_display_state();
+                                        if st.has_internal
+                                            && st.internal_active
+                                            && !st.external_connected
+                                            && st.vdd_backend.is_available()
+                                        {
+                                            let _ = hub.enter_panel_off_session(false, dim_rgb);
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // Auto-switch performance/refresh profile on AC / USB-C PD / Battery transitions (Active slot only).
@@ -1173,6 +1254,27 @@ pub fn register_z13_modules(
         role: Mutex<SlotRole>,
     }
 
+    impl AvModule {
+        fn auto_panel_off_json(&self) -> Value {
+            let c = self.hub.cfg.lock();
+            let win_ac = power::read_windows_display_timeout_secs(true);
+            let effective = power::compute_effective_idle_trigger_secs(
+                c.auto_panel_off_timeout_secs,
+                win_ac,
+            );
+            let idle = power::user_idle_secs();
+            json!({
+                "enabled": c.auto_panel_off_on_ac_idle,
+                "active": self.hub.auto_idle_panel_off.load(Ordering::Relaxed),
+                "timeout_secs": c.auto_panel_off_timeout_secs,
+                "dim_rgb": c.auto_panel_off_dim_rgb,
+                "windows_ac_timeout_secs": win_ac,
+                "effective_trigger_secs": effective,
+                "idle_secs": idle,
+            })
+        }
+    }
+
     impl HrpcModule for AvModule {
         fn descriptor(&self) -> ModuleDescriptor {
             ModuleDescriptor {
@@ -1190,6 +1292,7 @@ pub fn register_z13_modules(
                 "display_overdrive".into(),
                 "panel_power_off".into(),
                 "ai_headless".into(),
+                "auto_panel_off".into(),
             ]
         }
         fn state(&self) -> ModuleState {
@@ -1228,11 +1331,14 @@ pub fn register_z13_modules(
                     let info = display::find_internal_display();
                     *self.hub.display.lock() = info.clone();
                     let b = display::query_builtin_display_state();
-                    let c = self.hub.cfg.lock();
-                    let od_state = if self.hub.overdrive_supported {
-                        self.hub.acpi.get_overdrive()
-                    } else {
-                        c.overdrive
+                    let (auto_refresh_rate, od_state) = {
+                        let c = self.hub.cfg.lock();
+                        let od = if self.hub.overdrive_supported {
+                            self.hub.acpi.get_overdrive()
+                        } else {
+                            c.overdrive
+                        };
+                        (c.auto_refresh_rate, od)
                     };
                     Ok(json!({
                         "display": info.map(|d| json!({
@@ -1257,10 +1363,11 @@ pub fn register_z13_modules(
                             "vdd_ready": b.vdd_backend.is_available(),
                             "powered_off": display::is_display_powered_off(),
                         },
-                        "auto_refresh_rate": c.auto_refresh_rate,
+                        "auto_refresh_rate": auto_refresh_rate,
                         "overdrive_supported": self.hub.overdrive_supported,
                         "overdrive": od_state,
                         "ai_headless": self.hub.ai_headless.load(Ordering::Relaxed),
+                        "auto_panel_off": self.auto_panel_off_json(),
                     }))
                 }
                 "av.toggle_hz" => {
@@ -1319,6 +1426,30 @@ pub fn register_z13_modules(
                         "vdd_label": b.vdd_backend.label(),
                         "keep_awake": self.hub.keep_awake.load(Ordering::Relaxed),
                         "keep_awake_display_required": self.hub.keep_awake_display.load(Ordering::Relaxed),
+                        "auto_panel_off": self.auto_panel_off_json(),
+                    }))
+                }
+                "av.set_auto_panel_off" => {
+                    {
+                        let mut c = self.hub.cfg.lock();
+                        if let Some(en) = params.get("enabled").and_then(|v| v.as_bool()) {
+                            c.auto_panel_off_on_ac_idle = en;
+                        }
+                        if let Some(secs) = params.get("timeout_secs").and_then(|v| v.as_u64()) {
+                            c.auto_panel_off_timeout_secs = if secs == 0 {
+                                0
+                            } else {
+                                (secs as u32).clamp(30, 7200)
+                            };
+                        }
+                        if let Some(dim) = params.get("dim_rgb").and_then(|v| v.as_bool()) {
+                            c.auto_panel_off_dim_rgb = dim;
+                        }
+                        let _ = c.save();
+                    }
+                    Ok(json!({
+                        "ok": true,
+                        "auto_panel_off": self.auto_panel_off_json(),
                     }))
                 }
                 "av.set_overdrive" => {
@@ -2126,6 +2257,7 @@ pub fn register_z13_modules(
                         "keep_awake": self.hub.keep_awake.load(Ordering::Relaxed),
                         "keep_awake_display_required": self.hub.keep_awake_display.load(Ordering::Relaxed),
                         "ai_headless": self.hub.ai_headless.load(Ordering::Relaxed),
+                        "auto_idle_panel_off": self.hub.auto_idle_panel_off.load(Ordering::Relaxed),
                         "services_running": running_cnt,
                         "services_total": list.len(),
                         "updates_loading": self.hub.updates_loading.load(Ordering::Relaxed),

@@ -367,6 +367,56 @@ impl PeripheralsPanel {
                     }
                 }
             });
+            if ctx.snap.has_capability("auto_panel_off") {
+                let ap = av.and_then(|v| v.get("auto_panel_off"));
+                let ap_en = ap.and_then(|v| v.get("enabled").and_then(|x| x.as_bool())).unwrap_or(false);
+                let ap_timeout = ap.and_then(|v| v.get("timeout_secs").and_then(|x| x.as_u64())).unwrap_or(0);
+                let ap_dim = ap.and_then(|v| v.get("dim_rgb").and_then(|x| x.as_bool())).unwrap_or(true);
+                let eff_secs = ap.and_then(|v| v.get("effective_trigger_secs").and_then(|x| x.as_u64()));
+                let win_secs = ap.and_then(|v| v.get("windows_ac_timeout_secs").and_then(|x| x.as_u64()));
+                ui.horizontal_wrap(|ui| {
+                    let lbl = if ap_en { "Auto AC Idle: ON" } else { "Auto AC Idle: OFF" };
+                    if ui.button(lbl).clicked() {
+                        ctx.client.call_rpc(
+                            "av.set_auto_panel_off",
+                            json!({ "enabled": !ap_en }),
+                            Some(format!("Auto AC Panel-Off -> {}", !ap_en)),
+                            true,
+                        );
+                    }
+                    for (t_val, t_lbl) in [(0u64, "Follow Win"), (120, "2m"), (300, "5m"), (600, "10m")] {
+                        let btn = if ap_timeout == t_val {
+                            ui.prominent_button(t_lbl)
+                        } else {
+                            ui.button(t_lbl)
+                        };
+                        if btn.clicked() {
+                            ctx.client.call_rpc(
+                                "av.set_auto_panel_off",
+                                json!({ "timeout_secs": t_val }),
+                                Some(format!("Auto AC Idle timeout -> {t_lbl}")),
+                                true,
+                            );
+                        }
+                    }
+                    let dim_lbl = if ap_dim { "Dim RGB: ON" } else { "Dim RGB: OFF" };
+                    if ui.button(dim_lbl).clicked() {
+                        ctx.client.call_rpc(
+                            "av.set_auto_panel_off",
+                            json!({ "dim_rgb": !ap_dim }),
+                            Some(format!("Auto Dim RGB -> {}", !ap_dim)),
+                            true,
+                        );
+                    }
+                });
+                if let Some(eff) = eff_secs {
+                    let win_note = win_secs.map(|w| format!(" (Windows AC: {}s)", w)).unwrap_or_default();
+                    ui.caption(&format!(
+                        "Pre-empts Windows S0ix at {}s AC idle via Parsec VDD{}",
+                        eff, win_note
+                    ));
+                }
+            }
         }
         ui.horizontal_wrap(|ui| {
             if ui.prominent_button("Toggle Min / Max Hz").clicked() {

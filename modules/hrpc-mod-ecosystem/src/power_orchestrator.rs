@@ -72,14 +72,24 @@ fn has_active_heavy_workload(compute_status: &Value) -> bool {
 }
 
 fn is_ai_headless_active(av_status: &Value) -> bool {
-    av_status
+    if av_status
         .get("ai_headless")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
-        || av_status
-            .pointer("/builtin_display/powered_off")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
+    {
+        return true;
+    }
+    if av_status
+        .pointer("/auto_panel_off/active")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    av_status
+        .pointer("/builtin_display/powered_off")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 fn has_active_lmrunner_workload(lm_status: &Value) -> bool {
@@ -1137,6 +1147,19 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.contains("AI headless"));
+        // Auto-idle panel-off (not manual AI headless) still allows fleet sleep when idle
+        *av_st.lock() = json!({
+            "ai_headless": false,
+            "auto_panel_off": { "active": true },
+            "builtin_display": { "powered_off": true }
+        });
+        let auto_ok = orch
+            .handle_rpc(
+                "power_orchestrator.sleep_node",
+                json!({ "target": "local", "dry_run": true }),
+            )
+            .unwrap();
+        assert_eq!(auto_ok["would_suspend"], json!(true));
         *av_st.lock() = json!({ "ai_headless": false, "builtin_display": { "powered_off": false } });
 
         // 3. lmrunner busy -> blocked

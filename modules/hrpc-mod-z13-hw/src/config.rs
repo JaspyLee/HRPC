@@ -521,6 +521,9 @@ pub struct Z13Config {
     pub status_led: bool,
     pub side_button_action: SideButtonAction,
     pub keep_awake: bool,
+    pub auto_panel_off_on_ac_idle: bool,
+    pub auto_panel_off_timeout_secs: u32,
+    pub auto_panel_off_dim_rgb: bool,
 }
 
 impl Default for Z13Config {
@@ -556,6 +559,9 @@ impl Default for Z13Config {
             status_led: true,
             side_button_action: SideButtonAction::ToggleWindow,
             keep_awake: false,
+            auto_panel_off_on_ac_idle: true,
+            auto_panel_off_timeout_secs: 0,
+            auto_panel_off_dim_rgb: true,
         }
     }
 }
@@ -762,5 +768,19 @@ mod tests {
         assert_eq!(p.cpu_undervolt, -18);
         assert_eq!(p.igpu_undervolt, -10);
         assert_eq!(p.cpu_temp_limit, 88);
+    }
+
+    #[test]
+    fn auto_panel_off_defaults_and_roundtrip() {
+        let def = Z13Config::default();
+        assert!(def.auto_panel_off_on_ac_idle);
+        assert_eq!(def.auto_panel_off_timeout_secs, 0);
+        assert!(def.auto_panel_off_dim_rgb);
+
+        let raw = serde_json::to_string(&def).unwrap();
+        let parsed: Z13Config = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.auto_panel_off_on_ac_idle);
+        assert_eq!(parsed.auto_panel_off_timeout_secs, 0);
+        assert!(parsed.auto_panel_off_dim_rgb);
     }
 }
